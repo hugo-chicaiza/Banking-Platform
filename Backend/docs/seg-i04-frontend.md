@@ -74,6 +74,28 @@ Si el cliente utiliza directamente la bandeja, enviar una solicitud por clave me
 
 HTTP 202 devuelve `idSolicitud`. Mostrar pendiente y conservar el valor vigente. Otra persona autorizada con `parametros:aprobar` consulta `GET /api/v1/aprobaciones/{idSolicitud}` y decide en la bandeja habitual. Para aprobar usa `POST /api/v1/aprobaciones/{idSolicitud}/aprobar` con `{}` o un comentario. Consultar de nuevo al entrar en vigor. Si el servidor devuelve 422, revisar rango y fechas. Una propuesta futura no modifica la política actual.
 
+### Comparación Antes/Después en E0-08
+
+[Contrato para políticas de acceso](seg-1069.openapi.json) · [Contrato de aprobaciones](../contract/aprobaciones.json). El esquema condicional de OpenAPI 3.1 está en la respuesta 200 de `GET /api/v1/aprobaciones/{idSolicitud}`. Se aplica a `PAR-EDITAR`, objetivo `Parametro`, para las cuatro claves de la tabla. El máximo de intentos aprobado en #1069 es tres. El ejemplo de cinco de la redacción inicial de #1071 quedó desactualizado.
+
+1. Mostrar la clave o su etiqueta una vez en el encabezado. Usar el detalle congelado de la solicitud incluso si ya se ejecutó. Consultar el historial actual del panel por separado.
+2. Tomar la fecha D de `despues.vigenciaDesde`. En `antes.valores` buscar la fila con `vigenciaDesde <= D` y fin nulo o `vigenciaHasta >= D`. Las fechas de parámetros son días de calendario inclusivos en formato AAAA-MM-DD. Evitar conversiones de zona horaria. Una fila programada para el futuro puede ser la aplicable en D.
+3. Si no hay coincidencias, mostrar «Sin valor anterior vigente». Si hay varias o faltan datos obligatorios, informar que no se puede determinar el valor anterior y permitir revisar el historial sin elegir arbitrariamente.
+4. Entregar al comparador únicamente valor, inicio y fin de cada lado. Leer el nuevo valor de `despues.valor`. Interpretar la ausencia de `despues.vigenciaHasta` como «Sin fecha límite» solo al presentar. Mostrar fechas aunque el valor sea igual y señalar únicamente diferencias reales. No duplicar la fila «Valores». Conservar la lista original en una sección de historial.
+5. Una vez ejecutada, la programación cierra la fila solapada el día previo a D. No anticipar ese cierre en la columna Antes. La vigencia de acceso del usuario tiene reglas distintas de las fechas de estos parámetros.
+
+Ejemplo para el historial incluido en OpenAPI
+
+| Campo | Antes | Después |
+|---|---|---|
+| Valor | 3 | 2 |
+| Vigente desde | 01/12/2026 | 30/12/2026 |
+| Vigente hasta | 31/12/2026 | Sin fecha límite |
+
+El panel requiere ADMIN para proponer. Respetar `puedeAprobar`, `puedeRechazar` y `puedeCancelar` del servidor. La decisión exige una persona independiente autorizada. No reenviar el objeto de comparación ni calcular HashContenido en el navegador. Con 403 o 404 retirar las acciones no disponibles. Con 409 por integridad detener la decisión y escalar. Ante un error mostrar y permitir copiar el código de soporte con el componente existente, usando `traceId` de Problem Details o `X-Request-Id`. Evitar registrar el contenido de la solicitud.
+
+Referencias de revisión de #1071 y SEG-I04 · K-ACC-01, K-DAT-06, K-REG-02, K-REG-04, K-SEG-15. La prueba de contrato verifica la respuesta y su integridad. El funcionamiento visual y la recepción de eventos externos requieren evidencia independiente.
+
 ## Consulta y desbloqueo en DetalleUsuarioPage
 
 `GET /api/v1/usuarios/{idUsuario}/acceso` devuelve la política individual y el estado del usuario. Ejemplo durante un bloqueo temporal.

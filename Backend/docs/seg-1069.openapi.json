@@ -243,6 +243,35 @@
         "title": "EventoSolicitud",
         "type": "object"
       },
+      "PersonaSolicitada": {
+        "description": "A quién se daría de alta; solo para quien puede decidirlo.",
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "identificacion": {
+            "title": "Identificacion",
+            "type": "string"
+          },
+          "nombre": {
+            "title": "Nombre",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nombre",
+          "username",
+          "email",
+          "identificacion"
+        ],
+        "title": "PersonaSolicitada",
+        "type": "object"
+      },
       "PoliticaPersonal": {
         "properties": {
           "diasSinUso": {
@@ -534,6 +563,16 @@
             "title": "Idsolicitud",
             "type": "integer"
           },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonaSolicitada"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "puedeAprobar": {
             "default": false,
             "title": "Puedeaprobar",
@@ -663,7 +702,132 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SolicitudDetalle"
+                  "$ref": "#/components/schemas/SolicitudDetalle",
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "codigoTransaccion": {
+                            "const": "PAR-EDITAR"
+                          },
+                          "idObjetivo": {
+                            "enum": [
+                              "SEG_INTENTOS_MAX",
+                              "SEG_BLOQUEO_MIN",
+                              "SEG_DESUSO_DIAS",
+                              "SES_INACTIVIDAD_MIN"
+                            ]
+                          },
+                          "tipoObjetivo": {
+                            "const": "Parametro"
+                          }
+                        },
+                        "required": [
+                          "codigoTransaccion",
+                          "tipoObjetivo",
+                          "idObjetivo"
+                        ]
+                      },
+                      "then": {
+                        "properties": {
+                          "antes": {
+                            "description": "Historial congelado del mismo ámbito. Comparar con el intervalo que cubría despues.vigenciaDesde, extremos incluidos. Una lista vacía o un hueco indican que no había valor aplicable.",
+                            "examples": [
+                              {
+                                "clave": "SEG_INTENTOS_MAX",
+                                "valores": [
+                                  {
+                                    "valor": "3",
+                                    "vigenciaDesde": "2026-12-01",
+                                    "vigenciaHasta": "2026-12-31"
+                                  },
+                                  {
+                                    "valor": "2",
+                                    "vigenciaDesde": "2026-11-01",
+                                    "vigenciaHasta": "2026-11-30"
+                                  }
+                                ]
+                              }
+                            ],
+                            "properties": {
+                              "clave": {
+                                "description": "Misma clave que idObjetivo.",
+                                "type": "string"
+                              },
+                              "valores": {
+                                "items": {
+                                  "properties": {
+                                    "valor": {
+                                      "description": "Valor del parámetro como cadena.",
+                                      "type": "string"
+                                    },
+                                    "vigenciaDesde": {
+                                      "format": "date",
+                                      "type": "string"
+                                    },
+                                    "vigenciaHasta": {
+                                      "anyOf": [
+                                        {
+                                          "format": "date",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Último día incluido. null indica vigencia abierta."
+                                    }
+                                  },
+                                  "required": [
+                                    "valor",
+                                    "vigenciaDesde",
+                                    "vigenciaHasta"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "clave",
+                              "valores"
+                            ],
+                            "type": "object"
+                          },
+                          "despues": {
+                            "description": "Propuesta de vigencia abierta. Se omite vigenciaHasta. No enviar fecha final ni duplicar la propuesta en valores.",
+                            "examples": [
+                              {
+                                "clave": "SEG_INTENTOS_MAX",
+                                "valor": "2",
+                                "vigenciaDesde": "2026-12-30"
+                              }
+                            ],
+                            "properties": {
+                              "clave": {
+                                "description": "Misma clave que idObjetivo.",
+                                "type": "string"
+                              },
+                              "valor": {
+                                "description": "Valor del parámetro como cadena.",
+                                "type": "string"
+                              },
+                              "vigenciaDesde": {
+                                "format": "date",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "clave",
+                              "valor",
+                              "vigenciaDesde"
+                            ],
+                            "type": "object"
+                          }
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             },
