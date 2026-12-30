@@ -25,6 +25,7 @@ from app.core.api.errors import problema
 from app.core.csv import autorizar, celda_csv
 from app.core.database.db import get_engine
 from app.core.pdf.documento import Alineacion
+from app.core.security import exportaciones
 from app.core.security.audit import EventoAuditoria, registrar_en_transaccion
 from app.core.security.auth import Usuario
 from app.core.security.operador import exigir_id_interno
@@ -141,7 +142,7 @@ def _texto(valor: Any) -> str:
     return f"{valor:,.2f}" if isinstance(valor, Decimal) else str(valor)
 
 
-def _pdf(conn: Connection, usuario: Usuario, libro: Libro) -> bytes:
+def _pdf(conn: Connection, usuario: Usuario, libro: Libro, marca: str = "") -> bytes:
     """Encabezado con la entidad, el rango, el usuario y los filtros; el pie repite en
     cada página el usuario y la fecha de emisión."""
     emision = datetime.now(_ECUADOR).strftime("%Y-%m-%d %H:%M")
@@ -152,6 +153,8 @@ def _pdf(conn: Connection, usuario: Usuario, libro: Libro) -> bytes:
         margenes=(10, 20, 10),
     )
     doc.titulo(libro.titulo)
+    if marca:
+        doc.subtitulo("SEG-" + marca)
     doc.campos(
         [
             ("Rango", f"{libro.desde} a {libro.hasta}"),
@@ -192,7 +195,19 @@ def _auditar(usuario: Usuario, ip: str, formato: Formato, libro: Libro) -> None:
 def _entregar(
     conn: Connection, usuario: Usuario, ip: str, formato: Formato, libro: Libro
 ) -> Response:
-    contenido = _csv(libro) if formato == "csv" else _pdf(conn, usuario, libro)
+    marca = exportaciones.controlar(
+        usuario,
+        ip,
+        libro.nombre,
+        formato,
+        len(libro.filas),
+        [libro.filtros, libro.encabezado, libro.filas],
+    )
+    if isinstance(marca, Response):
+        return marca
+    contenido = _csv(libro) if formato == "csv" else _pdf(conn, usuario, libro, marca)
+    if marca and formato == "csv":
+        contenido += f"SEG-{marca}\r\n".encode()
     _auditar(usuario, ip, formato, libro)
     nombre = f"{libro.nombre}_{libro.desde}_{libro.hasta}"
     if formato == "pdf":

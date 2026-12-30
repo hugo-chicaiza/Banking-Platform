@@ -11,7 +11,12 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.modules.auth.politica_roles import nivel_auditado
-from app.modules.creditos import desembolso, plan_versionado, service
+from app.modules.creditos import (
+    calendario_plan,
+    desembolso,
+    plan_versionado,
+    service,
+)
 from app.modules.creditos.amortizacion import _impuesto_total
 from app.modules.creditos.schemas import Simulacion
 from app.modules.transacciones import nucleo, sistema
@@ -161,11 +166,19 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
             )
         self.agencia = orden.agencia
         self.credito.instante = instante
+        primer_vencimiento = desembolso.sumar_meses(fecha, 1)
         self.credito.plan = desembolso.plan_final(
-            orden.aprobado,
+            calendario_plan.al_desembolso(
+                conn,
+                orden.aprobado,
+                fecha=fecha,
+                primer_vencimiento=primer_vencimiento,
+                sistema=actual["SistemaAmortizacion"],
+                agencia=orden.agencia,
+            ),
             orden.neto + orden.impuesto,
             orden.impuesto,
-            desembolso.sumar_meses(fecha, 1),
+            primer_vencimiento,
         )
 
     @override

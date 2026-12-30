@@ -14,13 +14,13 @@ contexto vale 1, igual que el DEFAULT de la fase 1.
 import logging
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import URL, Engine, create_engine, event, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import URL, Connection, Engine, create_engine, event, text
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.pool import NullPool, Pool
 
 from app.core.config.settings import get_settings
@@ -206,6 +206,47 @@ def recorrer_entidades[T](funcion: Callable[[Entidad], T]) -> list[T]:
         with en_entidad(entidad):
             resultados.append(funcion(entidad))
     return resultados
+
+
+def recorrer_en_transaccion(
+    conn: Connection, funcion: Callable[[Entidad], None]
+) -> None:
+    """Escribe un dato común en todas las entidades dentro de la transacción abierta de
+    `conn`: queda en todas o en ninguna. Solo para lo que cambia un administrador de
+    plataforma, y después de exigirlo.
+
+    Pasa la conexión por cada entidad y al salir le devuelve la suya. El registro se lee en
+    el momento, sin la caché: una entidad recién creada no se queda fuera. Van también las
+    inactivas, que al volver necesitan sus datos completos. El orden es siempre el mismo,
+    para que dos recorridos no se bloqueen entre sí.
+    """
+    if not conn.in_transaction():
+        raise RuntimeError("el recorrido exige la transacción abierta de la operación")
+    propia = id_actual()
+    try:
+        entidades = _leer_registro() or [_UNICA]
+    except Exception as exc:  # noqa: BLE001 - cualquier fallo es "no disponible"
+        logger.warning("entidad: sin leer el registro tipo=%s", type(exc).__name__)
+        raise RegistroNoDisponible from None
+    try:
+        for entidad in sorted(entidades, key=lambda e: e.id):
+            conn.exec_driver_sql(_FIJAR, (entidad.id,))
+            with en_entidad(entidad):
+                funcion(entidad)
+    except BaseException:
+        with suppress(SQLAlchemyError):
+            _devolver_entidad(conn, propia)
+        raise
+    _devolver_entidad(conn, propia)
+
+
+def _devolver_entidad(conn: Connection, id_entidad: int) -> None:
+    try:
+        conn.exec_driver_sql(_FIJAR, (id_entidad,))
+    except SQLAlchemyError:
+        # Nada más se ejecuta en esta conexión con la entidad de otra cooperativa
+        conn.invalidate()
+        raise
 
 
 # --- Conexiones --------------------------------------------------------------------

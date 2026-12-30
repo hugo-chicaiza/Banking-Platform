@@ -5,6 +5,7 @@ from sqlalchemy import Connection, text
 
 from app.core.security.hsm import REFERENCIA_HMAC_PAN, VERSION_HMAC_PAN, VERSION_PAN
 from app.core.security.pin_version import PinVersionNoDisponible, version_desde_fecha
+from app.modules.catalogos import vigencia_ubicaciones, vigencias
 
 _COLUMNAS_TARJETA = """
     IdTarjeta AS id_tarjeta,
@@ -231,6 +232,8 @@ def obtener_titular(conn: Connection, id_tarjeta: int) -> dict[str, Any] | None:
 
 
 def existe_ciudad(conn: Connection, id_ciudad: int) -> bool:
+    if vigencias.instalada(conn, "Catalogo.Ciudad"):
+        return vigencia_ubicaciones.ciudad_seleccionable(conn, id_ciudad)
     return bool(
         _rows(
             conn,

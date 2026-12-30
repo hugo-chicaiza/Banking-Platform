@@ -355,7 +355,9 @@ def abono_configurado(conn, monkeypatch):
     monkeypatch.setattr(
         aportes_pago.nucleo, "reloj", Mock(return_value=datetime(2026, 12, 8, 9))
     )
-    monkeypatch.setattr(aportes_pago.nucleo, "fecha_contable", Mock(return_value=202))
+    monkeypatch.setattr(
+        aportes_pago.nucleo, "fijar_fecha_contable", Mock(return_value=202)
+    )
     monkeypatch.setattr(
         aportes_pago.contabilidad_repo,
         "obtener_por_id",

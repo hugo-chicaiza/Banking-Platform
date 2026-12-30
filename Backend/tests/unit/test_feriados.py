@@ -1,4 +1,4 @@
-"""E1-11 (#368): feriados nacionales y su efecto en el calendario contable.
+"""E1-11 (#368): feriados nacionales y locales, y su efecto en el calendario contable.
 
 Sin BD: se monkeypatchean feriados_repository (catálogo y FechaContable en memoria) y,
 de contabilidad, el applock y fecha_modificable. La conexión es un Mock con begin();
@@ -8,6 +8,7 @@ el evento de éxito se encola en la transacción (`_evento_encolado`).
 import json
 from dataclasses import replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -73,7 +74,7 @@ def db(monkeypatch):
         "feriados": {
             # Feriado pasado ya marcado (con vínculo)
             7: _nacional(7, "Día de prueba pasado", date(2026, 12, 1)),
-            # Feriado local de dev (no se edita por ahora)
+            # Feriado local de dev: no está en el calendario contable
             8: {
                 **_nacional(9, "Fundación de Quito", date(2026, 12, 6)),
                 "id_feriado": 8,
@@ -115,20 +116,34 @@ def db(monkeypatch):
             for f in estado["feriados"].values()
         )
 
+    def _solape_local(conn, ciudad, desde, hasta, excepto):
+        return any(
+            f["id_ciudad"] == ciudad
+            and f["fecha_desde"] <= hasta
+            and f["fecha_hasta"] >= desde
+            and f["id_feriado"] != excepto
+            for f in estado["feriados"].values()
+        )
+
     def _insertar(conn, datos):
         estado["orden"].append("insertar")
         id_ = estado["siguiente"]
         estado["siguiente"] += 1
         estado["insertados"].append(datos)
         estado["feriados"][id_] = _nacional(
-            id_, datos["nombre"], datos["fecha_desde"], datos["fecha_hasta"]
+            id_,
+            datos["nombre"],
+            datos["fecha_desde"],
+            datos["fecha_hasta"],
+            festiva_nacional=datos["id_ciudad"] is None,
+            id_ciudad=datos["id_ciudad"],
         )
         return id_
 
     def _actualizar(conn, id_, datos):
         estado["actualizados"].append((id_, datos))
         estado["feriados"][id_].update(
-            {k: datos[k] for k in ("nombre", "fecha_desde", "fecha_hasta")}
+            {k: datos[k] for k in ("nombre", "fecha_desde", "fecha_hasta", "id_ciudad")}
         )
         return 1
 
@@ -174,11 +189,15 @@ def db(monkeypatch):
 
     monkeypatch.setattr(repo, "bloquear", _bloquear)
     monkeypatch.setattr(repo, "hay_solape_nacional", _solape)
+    monkeypatch.setattr(repo, "hay_solape_local", _solape_local)
+    monkeypatch.setattr(feriados, "existe_ciudad", lambda conn, id_: id_ in (17, 18))
     monkeypatch.setattr(repo, "insertar", _insertar)
     monkeypatch.setattr(repo, "actualizar", _actualizar)
     monkeypatch.setattr(repo, "eliminar", _eliminar)
     monkeypatch.setattr(repo, "dias_del_calendario", _dias_calendario)
     monkeypatch.setattr(repo, "dias_marcados_por", _marcados_por)
+    # Los comunes (202612292000) tienen sus pruebas en test_feriados_comunes.py
+    monkeypatch.setattr(repo, "hay_nacionales_comunes", lambda conn: False)
     monkeypatch.setattr(repo, "marcar_dia", _marcar)
     monkeypatch.setattr(repo, "desmarcar_dia", _desmarcar)
 
@@ -255,7 +274,8 @@ def test_alta_registra_y_marca_el_dia(client, conn, db):
         "id_feriado": 50,
     }
     assert db["orden"] == ["applock", "insertar", "marcar:2026-12-28"]
-    conn.begin.assert_called_once()
+    # Una para saber si los nacionales son comunes y otra con toda la escritura
+    assert conn.begin.call_count == 2
     evento = _evento_encolado(conn)
     assert (evento["codigo"], evento["resultado"]) == ("PAR_FERIADO_EDITADO", "Exitoso")
     assert evento["tablaAfectada"] == "Contabilidad.Feriado"
@@ -506,7 +526,6 @@ def test_alta_con_nombre_y_fecha_repetidos_en_la_bd_es_409(client, db, monkeypat
 @pytest.mark.parametrize(
     ("cambios", "code"),
     [
-        ({"idCiudad": 17}, "FERIADO_LOCAL_NO_SOPORTADO"),
         ({"fechaDesde": "2026-12-29", "fechaHasta": "2026-12-28"}, "RANGO_INVALIDO"),
         (
             {"fechaDesde": "2026-12-01", "fechaHasta": "2026-12-16"},
@@ -628,9 +647,10 @@ def test_quitar_el_traslado(client, db):
     ("id_", "cuerpo", "status", "code"),
     [
         (77, {"nombre": "X"}, 404, "FERIADO_NO_ENCONTRADO"),
-        (8, {"nombre": "X"}, 422, "FERIADO_LOCAL_NO_SOPORTADO"),
         (9, {}, 422, "CAMBIO_VACIO"),
-        (9, {"idCiudad": 17}, 422, "FERIADO_LOCAL_NO_SOPORTADO"),
+        (9, {"idCiudad": 17}, 422, "FERIADO_AMBITO_INMUTABLE"),
+        (8, {"idCiudad": None}, 422, "FERIADO_AMBITO_INMUTABLE"),
+        (8, {"idCiudad": 99}, 422, "CIUDAD_NO_ENCONTRADA"),
         (9, {"fechaHasta": "2026-12-24"}, 422, "RANGO_INVALIDO"),
         (9, {"motivoTraslado": "Decreto"}, 422, "TRASLADO_INCOMPLETO"),
         (
@@ -666,7 +686,7 @@ def test_baja_desmarca_y_borra(client, conn, db):
         "id_feriado": None,
     }
     evento = _evento_encolado(conn)
-    assert "accion=baja dias_desmarcados=1" in evento["descripcion"]
+    assert "accion=baja dias_marcados=0 dias_desmarcados=1" in evento["descripcion"]
     assert evento["idObjetivo"] == "9"
 
 
@@ -687,16 +707,115 @@ def test_baja_de_un_feriado_pasado_es_409(client, conn, db):
     assert _sin_evento(conn)
 
 
-@pytest.mark.parametrize(
-    ("id_", "status", "code"),
-    [(77, 404, "FERIADO_NO_ENCONTRADO"), (8, 422, "FERIADO_LOCAL_NO_SOPORTADO")],
-)
-def test_errores_de_la_baja(client, db, id_, status, code):
-    r = client.delete(f"{_BASE}/{id_}")
+def test_baja_de_un_feriado_que_no_existe_es_404(client, db):
+    r = client.delete(f"{_BASE}/77")
 
-    assert r.status_code == status
-    assert r.json()["code"] == code
+    assert r.status_code == 404
+    assert r.json()["code"] == "FERIADO_NO_ENCONTRADO"
     assert db["eliminados"] == []
+
+
+# ---------------------------------------------------------------------------
+# Feriados locales (PAR-I03, #867)
+# ---------------------------------------------------------------------------
+
+
+def test_alta_local_no_toca_el_calendario_contable(client, conn, db):
+    r = client.post(_BASE, json=_alta(idCiudad=17))
+
+    assert r.status_code == 201
+    assert r.json()["idCiudad"] == 17
+    assert r.json()["festivaNacional"] is False
+    assert db["orden"] == ["applock", "insertar"]
+    assert _feriado_del_dia(db, date(2026, 12, 28))["es_feriado"] is False
+    evento = _evento_encolado(conn)
+    assert "accion=alta dias_marcados=0" in evento["descripcion"]
+
+
+def test_un_local_puede_coincidir_con_un_nacional_y_con_el_de_otra_ciudad(client, db):
+    navidad = {"fechaDesde": "2026-12-25", "fechaHasta": "2026-12-25"}
+
+    assert client.post(_BASE, json=_alta(idCiudad=17, **navidad)).status_code == 201
+    assert client.post(_BASE, json=_alta(idCiudad=18, **navidad)).status_code == 201
+    r = client.post(_BASE, json=_alta(idCiudad=17, nombre="Otro", **navidad))
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "FERIADO_DUPLICADO"
+    assert _feriado_del_dia(db, date(2026, 12, 25))["id_feriado"] == 9
+
+
+def test_un_nacional_puede_coincidir_con_un_local(client, db):
+    r = client.post(_BASE, json=_alta(fechaDesde="2026-12-06", fechaHasta="2026-12-06"))
+
+    assert r.status_code == 201
+    assert _feriado_del_dia(db, date(2026, 12, 6))["es_feriado"] is True
+
+
+def test_alta_local_en_una_ciudad_que_no_existe_es_422(client, conn, db):
+    r = client.post(_BASE, json=_alta(idCiudad=99))
+
+    assert r.status_code == 422
+    assert r.json()["code"] == "CIUDAD_NO_ENCONTRADA"
+    assert db["insertados"] == []
+    assert _sin_evento(conn)
+
+
+@pytest.mark.parametrize("fecha", ["2026-11-30", "2026-12-02"])
+def test_alta_local_en_un_dia_pasado_o_vigente_es_409(client, conn, db, fecha):
+    r = client.post(_BASE, json=_alta(idCiudad=17, fechaDesde=fecha, fechaHasta=fecha))
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "FECHA_EN_CURSO"
+    assert _sin_evento(conn)
+
+
+def test_alta_local_sin_fecha_vigente_es_409(client, db):
+    db["vigente"] = None
+
+    r = client.post(_BASE, json=_alta(idCiudad=17))
+
+    assert r.json()["code"] == "FECHA_EN_CURSO"
+
+
+def test_mover_un_local_de_fecha_y_de_ciudad(client, db):
+    r = client.patch(
+        f"{_BASE}/8",
+        json={"fechaDesde": "2026-12-07", "fechaHasta": "2026-12-07", "idCiudad": 18},
+    )
+
+    assert r.status_code == 200
+    assert r.json()["idCiudad"] == 18
+    assert r.json()["festivaNacional"] is False
+    assert db["feriados"][8]["fecha_desde"] == date(2026, 12, 7)
+    assert db["orden"] == ["applock"]
+
+
+def test_un_local_pasado_se_renombra_pero_no_se_mueve_ni_se_borra(client, db):
+    db["feriados"][8].update(
+        fecha_desde=date(2026, 12, 1), fecha_hasta=date(2026, 12, 1)
+    )
+
+    assert client.patch(f"{_BASE}/8", json={"nombre": "Otro"}).status_code == 200
+    movido = client.patch(f"{_BASE}/8", json={"idCiudad": 18})
+    borrado = client.delete(f"{_BASE}/8")
+
+    assert movido.json()["code"] == borrado.json()["code"] == "FECHA_EN_CURSO"
+    assert db["eliminados"] == []
+
+
+def test_baja_de_un_local_no_desmarca_el_calendario(client, db):
+    # El mismo día es feriado nacional: borrar el local no lo toca
+    db["feriados"][8].update(
+        fecha_desde=date(2026, 12, 25), fecha_hasta=date(2026, 12, 25)
+    )
+
+    assert client.delete(f"{_BASE}/8").status_code == 204
+
+    assert db["eliminados"] == [8]
+    assert _feriado_del_dia(db, date(2026, 12, 25)) == {
+        "es_feriado": True,
+        "id_feriado": 9,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -859,7 +978,8 @@ def test_contrato_documenta_los_codigos():
     ]:
         assert code in respuestas["409"]["description"]
     for code in [
-        "FERIADO_LOCAL_NO_SOPORTADO",
+        "CIUDAD_NO_ENCONTRADA",
+        "FERIADO_AMBITO_INMUTABLE",
         "RANGO_INVALIDO",
         "RANGO_DEMASIADO_LARGO",
         "TRASLADO_INCOMPLETO",
@@ -923,8 +1043,23 @@ def test_sql_solape_nacional_bloquea_el_rango():
     }
 
 
-def test_sql_insertar_solo_nacional():
-    resultado, sql, _ = _sql(
+def test_sql_solape_local_mira_solo_la_misma_ciudad():
+    _, sql, params = _sql(
+        lambda c: repo.hay_solape_local(
+            c, 17, date(2026, 12, 6), date(2026, 12, 6), None
+        )
+    )
+
+    assert "Contabilidad.Feriado WITH (UPDLOCK, HOLDLOCK)" in sql
+    assert "FestivaLocal = 1 AND IdCiudad = :ciudad" in sql
+    assert params["ciudad"] == 17
+
+
+@pytest.mark.parametrize(
+    ("ciudad", "nacional", "local"), [(None, True, False), (17, False, True)]
+)
+def test_sql_insertar_deriva_el_ambito_de_la_ciudad(ciudad, nacional, local):
+    resultado, sql, params = _sql(
         lambda c: repo.insertar(
             c,
             {
@@ -933,34 +1068,57 @@ def test_sql_insertar_solo_nacional():
                 "fecha_hasta": date(2026, 12, 28),
                 "fecha_original": None,
                 "motivo_traslado": None,
+                "id_ciudad": ciudad,
                 "actor": 1,
             },
         )
     )
 
     assert resultado == 50
-    assert ":motivo_traslado, 1, 0, NULL, :actor" in sql
+    assert ":motivo_traslado, :nacional, :local, :id_ciudad, :actor" in sql
+    assert (params["nacional"], params["local"]) == (nacional, local)
+    assert params["id_ciudad"] == ciudad
     assert "CASE WHEN :fecha_original IS NULL THEN 0 ELSE 1 END" in sql
     assert "FechaRegistro" not in sql  # usa su default (hora de Ecuador)
 
 
-def test_sql_actualizar_solo_nacionales():
+def test_sql_actualizar_no_cambia_el_ambito():
     _, sql, params = _sql(
         lambda c: repo.actualizar(
             c,
-            9,
+            8,
             {
                 "nombre": "N",
                 "fecha_desde": date(2026, 12, 25),
                 "fecha_hasta": date(2026, 12, 25),
                 "fecha_original": None,
                 "motivo_traslado": None,
+                "id_ciudad": 18,
             },
         )
     )
 
-    assert "WHERE IdFeriado = :id AND FestivaNacional = 1" in sql
-    assert params["id"] == 9
+    assert "IdCiudad = :id_ciudad" in sql
+    assert "FestivaNacional" not in sql
+    assert "FestivaLocal" not in sql
+    assert params["id"] == 8
+
+
+def test_dias_feriados_expande_y_recorta_los_rangos():
+    conn = MagicMock()
+    conn.execute.return_value.all.return_value = [
+        SimpleNamespace(desde=date(2027, 2, 6), hasta=date(2027, 2, 9)),
+        SimpleNamespace(desde=date(2027, 2, 9), hasta=date(2027, 2, 9)),
+        SimpleNamespace(desde=date(2027, 2, 28), hasta=date(2027, 3, 2)),
+    ]
+
+    dias = repo.dias_feriados(conn, date(2027, 2, 8), date(2027, 2, 28), "001")
+
+    assert dias == {date(2027, 2, 8), date(2027, 2, 9), date(2027, 2, 28)}
+    sql = str(conn.execute.call_args.args[0])
+    assert "a.IdAgencia = :agencia AND a.IdCiudad = f.IdCiudad" in sql
+    assert "c.EsFeriado = 1 AND c.IdFeriado IS NULL" in sql
+    assert conn.execute.call_args.args[1]["agencia"] == "001"
 
 
 def test_sql_dias_marcados_incluye_los_sembrados_sin_vinculo():

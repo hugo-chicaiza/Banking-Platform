@@ -27,7 +27,12 @@ from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.creditos import pagos as pagos_credito
 from app.modules.parametros.banderas import requiere_funcion
 from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones import comprobantes, reversos, service
+from app.modules.transacciones import (
+    comprobante_verificacion,
+    comprobantes,
+    reversos,
+    service,
+)
 from app.modules.transacciones.schemas import (
     PageTransaccion,
     Transaccion,
@@ -200,6 +205,37 @@ def imprimir_comprobante(
         conn, usuario, id_transaccion, ip_cliente(request.scope)
     )
     return respuesta_pdf(contenido, f"comprobante-{id_transaccion}")
+
+
+@router.post(
+    "/comprobantes/verificar",
+    operation_id="TRXCOMPROBANTEVERIFICAR",
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-permissions": ["trx-comprobante"]},
+)
+def verificar_comprobante(
+    datos: comprobante_verificacion.VerificarComprobante,
+    usuario: Annotated[Usuario, Depends(require_permiso("trx-comprobante"))],
+    conn: Conexion,
+) -> comprobante_verificacion.Verificacion:
+    return comprobante_verificacion.verificar(conn, usuario, datos)
+
+
+@router.post(
+    "/{idTransaccion}/comprobante/envio-simulado",
+    operation_id="TRXCOMPROBANTEENVIOSIMULADO",
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-permissions": ["trx-comprobante"]},
+)
+def simular_envio_comprobante(
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso("trx-comprobante"))],
+    id_transaccion: IdTransaccion,
+    conn: Conexion,
+) -> comprobante_verificacion.EnvioSimulado:
+    return comprobante_verificacion.simular_envio(
+        conn, usuario, id_transaccion, ip_cliente(request.scope)
+    )
 
 
 # --- TRX-03: reverso de transacciones ----------

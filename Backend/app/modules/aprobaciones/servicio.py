@@ -1173,6 +1173,17 @@ class Servicio:
                     **(delegacion.constancia() if delegacion else {}),
                 },
             )
+            if estado == "Rechazada" and fila["CodigoTransaccion"] == "SEG-EXPORTAR":
+                encolar(
+                    seg,
+                    "SEG_EXPORT_RECHAZADA",
+                    actor,
+                    id_,
+                    fila["IdAgencia"],
+                    contexto,
+                    {"solicitante": fila["IdInternoSolicitante"]},
+                    resultado="Fallido",
+                )
         if operacion is not None and operacion.aplicar_descarte is not None:
             try:
                 with self._motor(operacion).begin() as conn:

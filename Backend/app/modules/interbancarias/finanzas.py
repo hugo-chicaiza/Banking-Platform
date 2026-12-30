@@ -10,6 +10,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.identidad import Actor
+from app.modules.catalogos import instituciones_financieras
 from app.modules.clientes.documentos_identidad import validar as validar_documento
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.asientos import (
@@ -78,7 +79,7 @@ def contexto_registro(
 
 def fecha_operacion(conn: Connection) -> FechaOperacion:
     ahora = nucleo.reloj(conn)
-    id_dia = nucleo.fecha_contable(conn, ahora)
+    id_dia = nucleo.fijar_fecha_contable(conn, ahora)
     dia = contabilidad.obtener_por_id(conn, id_dia)
     if dia is None or not contabilidad.periodo_abierto(conn, dia["fecha"]):
         raise problema(
@@ -166,13 +167,7 @@ def preparar_debito(
     # El autorizador exime del umbral al canal SIS. Esta salida usa un canal operativo.
     if alta.canal == "SIS":
         raise incompleta()
-    if not conn.scalar(
-        text("""
-        SELECT IdInstitucion FROM Catalogo.InstitucionFinanciera WITH (HOLDLOCK)
-        WHERE IdInstitucion=:id AND Activa=1
-    """),
-        {"id": datos.id_institucion},
-    ):
+    if not instituciones_financieras.disponible(conn, datos.id_institucion):
         raise problema(
             422, "INSTITUCION_NO_DISPONIBLE", "La institución no está disponible."
         )

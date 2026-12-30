@@ -10,8 +10,9 @@ from datetime import date
 from decimal import Decimal
 from functools import partial
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, RowMapping, text
 
+from app.core.api.errors import problema
 from app.core.database import entidad
 from app.modules.notificaciones.modelos import Aviso, Categoria, en_una_linea
 
@@ -126,6 +127,62 @@ def rechazo(conn: Connection, id_transaccion: int) -> None:
         monto=fila["Monto"],
         datos={"cuenta": cuenta, "fecha": fecha, "referencia": referencia},
         id_cliente=fila["IdCliente"],
+    )
+
+
+def operacion_por_confirmar(conn: Connection, id_operacion: int) -> None:
+    """Pide al cliente que confirme una operación retenida, con los datos para reconocerla."""
+    telefono = _telefono(conn)
+    if telefono is None:
+        # Sin un número al que llamar el cliente no puede comprobar el aviso.
+        raise problema(
+            503, "CONFIGURACION_INCOMPLETA", "Falta el teléfono de la institución."
+        )
+    fila = _operacion_inusual(conn, id_operacion)
+    comision = fila["ComisionReservada"]
+    _guardar(
+        conn,
+        clave=f"INUSUAL:{id_operacion}",
+        evento="OPERACION_POR_CONFIRMAR",
+        categoria="OPERACION",
+        asunto="Confirme una operación en su cuenta",
+        hecho=(
+            f"El {fila['Creada']:%d/%m/%Y a las %H:%M} recibimos por el canal "
+            f"{_canal_inusual(fila)} una orden de "
+            f"{_tipo(fila['Nombre'], fila['TipoTransaccion'])} por {_dinero(fila['Monto'])}"
+            + (f" más {_dinero(comision)} de comisión" if comision else "")
+            + f" desde su cuenta {_cuenta_inusual(fila)}. Todavía no se ejecuta: el dinero "
+            "está reservado hasta que usted la confirme o la rechace, a más tardar el "
+            f"{fila['Vence']:%d/%m/%Y a las %H:%M}. Referencia: {_referencia(id_operacion)}."
+        ),
+        id_cliente=fila["IdCliente"],
+        telefono=telefono,
+    )
+
+
+def operacion_no_completada(conn: Connection, id_operacion: int) -> None:
+    """La operación se rechazó, venció o falló; el dinero no salió de la cuenta."""
+    fila = _operacion_inusual(conn, id_operacion)
+    motivo = {
+        "Rechazada": "porque usted la rechazó",
+        "Expirada": "porque venció el plazo para confirmarla",
+    }.get(fila["Estado"], "porque no cumplió una validación al ejecutarla")
+    _guardar(
+        conn,
+        clave=f"INUSUAL:{id_operacion}:FIN",
+        evento="OPERACION_NO_COMPLETADA",
+        categoria="OPERACION",
+        asunto="No se ejecutó una operación en su cuenta",
+        hecho=(
+            f"El {fila['Resuelta']:%d/%m/%Y a las %H:%M} se cerró sin ejecutar la orden de "
+            f"{_tipo(fila['Nombre'], fila['TipoTransaccion'])} por {_dinero(fila['Monto'])} "
+            f"recibida por el canal {_canal_inusual(fila)} desde su cuenta "
+            f"{_cuenta_inusual(fila)}, {motivo}. El dinero reservado volvió a estar "
+            f"disponible. Referencia: {_referencia(id_operacion)}."
+        ),
+        id_cliente=fila["IdCliente"],
+        # Un dato faltante no debe impedir que se devuelva el dinero.
+        telefono=_telefono(conn),
     )
 
 
@@ -284,6 +341,7 @@ def _guardar(
     datos: Mapping[str, str] | None = None,
     que: str = "esta operación",
     omitir_si_existe: bool = False,
+    telefono: str | None = None,
 ) -> int | None:
     from app.modules.notificaciones import repository, service
 
@@ -297,7 +355,8 @@ def _guardar(
         asunto=asunto,
         texto=(
             f"{hecho} Si no reconoce {que}, comuníquese de inmediato con "
-            f"{institucion.rstrip('.')}."
+            f"{institucion.rstrip('.')}"
+            f"{f', teléfono {telefono}' if telefono else ''}."
         ),
         id_cliente=id_cliente,
         id_usuario=id_usuario,
@@ -308,6 +367,53 @@ def _guardar(
     actual = entidad.actual() or entidad.Entidad(entidad.id_actual())
     service.programar_despacho(conn, actual)
     return id_envio
+
+
+def _operacion_inusual(conn: Connection, id_operacion: int) -> RowMapping:
+    return (
+        conn.execute(
+            text("""
+            SELECT o.IdCliente, o.TipoTransaccion, o.Monto, o.ComisionReservada, o.Estado,
+                   o.Creada, o.Vence, o.Resuelta, c.NumeroCuenta, ca.NombreCanal, tt.Nombre,
+                   COALESCE(tp.Nombre, p.NombreProducto) AS TipoProducto
+            FROM Transacciones.OperacionInusual o
+            JOIN Cuentas.Cuenta c ON c.IdCuenta = o.IdCuenta
+            JOIN Canal.Canal ca ON ca.IdCanal = o.IdCanal
+            LEFT JOIN Transacciones.TipoTransaccion tt
+              ON tt.CodigoTipo = o.TipoTransaccion
+            LEFT JOIN ProductosFinancieros.Producto p ON p.IdProducto = c.IdProducto
+            LEFT JOIN ProductosFinancieros.TipoProducto tp
+              ON tp.IdTipoProducto = p.IdTipoProducto
+            WHERE o.IdOperacion = :id
+        """),
+            {"id": id_operacion},
+        )
+        .mappings()
+        .one()
+    )
+
+
+def _canal_inusual(fila: RowMapping) -> str:
+    return en_una_linea(fila["NombreCanal"])
+
+
+def _cuenta_inusual(fila: RowMapping) -> str:
+    producto = en_una_linea(fila["TipoProducto"] or "")
+    return _cuenta(fila["NumeroCuenta"]) + (f" ({producto})" if producto else "")
+
+
+def _referencia(id_operacion: int) -> str:
+    return f"OPI-{id_operacion:08d}"
+
+
+def _telefono(conn: Connection) -> str | None:
+    """Teléfono de la institución, leído como su nombre: en esta conexión y sin ocultar
+    errores SQL. None si falta o si no es un número."""
+    from app.modules.organizacion import repository as organizacion
+
+    perfil = organizacion.obtener_entidad(conn)
+    telefono = en_una_linea((perfil or {}).get("telefono") or "")
+    return telefono if sum(c.isdigit() for c in telefono) >= 7 else None
 
 
 def _tarjeta(conn: Connection, id_tarjeta: int) -> tuple[int, str]:

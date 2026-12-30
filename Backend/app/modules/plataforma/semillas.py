@@ -100,6 +100,7 @@ _BIN = ("Tarjeta", "BIN")
 _TIPO_CREDITO = ("Credito", "TipoCredito")
 _TASA = ("Credito", "TasaInteres")
 _CAMPO = ("Parametros", "CampoAdicional")
+_SERIE = ("Parametros", "SerieIndice")
 _SEGURO = ("Credito", "Seguro")
 _IMPUESTO = ("Credito", "Impuesto")
 _CONFIGURACION = ("Credito", "Configuracion")
@@ -225,6 +226,15 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         ("Pantalla", "Idioma", "VersionApp"),
         alcance=("IdEntidad",),
     ),
+    # Una serie con algún valor propio no recibe los de la plantilla
+    TablaSemilla(*_SERIE, ("Codigo",), id="IdSerie"),
+    TablaSemilla(
+        "Parametros",
+        "SerieIndiceValor",
+        ("IdSerie", "Fecha", "Revision"),
+        alcance=("IdSerie",),
+        referencias=(("IdSerie", _SERIE),),
+    ),
     TablaSemilla(*_GRUPO, ("Codigo",), id="IdGrupoProducto"),
     TablaSemilla(*_RED, ("CodigoRed",), id="IdRed"),
     TablaSemilla(*_BIN, ("CodigoBIN",), id="IdBIN", referencias=(("IdRed", _RED),)),
@@ -306,6 +316,13 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         referencias=(("IdSubProducto", _SUBPRODUCTO),),
         # Las pendientes dependen de una solicitud de la plantilla
         filtros=(("Estado", ("Vigente", "Programada")),),
+    ),
+    TablaSemilla(
+        "ProductosFinancieros",
+        "SubProductoCalendario",
+        ("IdSubProducto", "VigenciaDesde", "Revision"),
+        alcance=("IdSubProducto",),
+        referencias=(("IdSubProducto", _SUBPRODUCTO),),
     ),
     TablaSemilla(
         "ProductosFinancieros",
@@ -429,10 +446,26 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
     ),
 )
 
-# De la migración PAR-I07, que un ambiente puede no tener aún: sin ellas se siembra
-# todo lo demás
-_PERSONALIZACION: frozenset[Clave] = frozenset(
-    ("Parametros", t) for t in ("CampoAdicional", "CampoRol", "Etiqueta", "Ayuda")
+# De migraciones que un ambiente puede no tener aún: si a un grupo le falta algo se omite
+# entero y se siembra todo lo demás
+_OPCIONALES: tuple[tuple[str, frozenset[Clave]], ...] = (
+    (
+        "personalización",
+        frozenset(
+            ("Parametros", t)
+            for t in ("CampoAdicional", "CampoRol", "Etiqueta", "Ayuda")
+        ),
+    ),
+    (
+        "calendario y series de índices",
+        frozenset(
+            {
+                ("ProductosFinancieros", "SubProductoCalendario"),
+                _SERIE,
+                ("Parametros", "SerieIndiceValor"),
+            }
+        ),
+    ),
 )
 
 # Exigen un usuario de la propia entidad nueva (FK a Organizacion.Usuarios)
@@ -550,7 +583,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InterbancariaConciliacion InterbancariaEfecto InterbancariaEvento "
             "InterbancariaResolucion InterbancariaResultado InterbancariaTrabajo "
             "InterbancariaTransitoAuxiliar InterbancariaTransitoConciliacion "
-            "InterbancariaTransitoDiferencia LoteInterbancario OrdenInterbancaria "
+            "InterbancariaTransitoDiferencia LoteInterbancario OperacionInusual OrdenInterbancaria "
             "RechazoVentanillaSinCuenta ReintentoVentanilla SecuenciaDiaria "
             "Transaccion TransaccionComision TransaccionPersona "
             "TransferenciaRecibida"
@@ -713,6 +746,7 @@ class _Base:
         if spec.nombre_completo == "Parametros.ParametroValor":
             # Una aprobación de la plantilla no autoriza políticas en otra entidad.
             from app.modules.parametros.personal import INACTIVIDAD, LIMITES
+            from app.modules.transacciones.inusuales import FUNCION
 
             defs = table(
                 "Parametro", column("IdParametro"), column("Clave"), schema="Parametros"
@@ -720,7 +754,8 @@ class _Base:
             claves = dict(
                 self._conn.execute(
                     select(defs.c.Clave, defs.c.IdParametro).where(
-                        defs.c.Clave.in_(list(LIMITES))
+                        # Retener operaciones exige antes activar su tarea en la entidad.
+                        defs.c.Clave.in_([*LIMITES, FUNCION])
                     )
                 )
                 .tuples()
@@ -989,21 +1024,24 @@ def _con_permiso(conn: Connection, clave: Clave) -> bool:
     )
 
 
-def _sin_personalizacion(
+def _sin_opcionales(
     conn: Connection, specs: tuple[TablaSemilla, ...], resumen: Resumen
 ) -> tuple[TablaSemilla, ...]:
-    """Quita las cuatro de personalización si alguna falta, no se ve o no se puede
-    leer y escribir."""
-    if all(
-        _leer_metadatos(conn, *clave) is not None and _con_permiso(conn, clave)
-        for clave in sorted(_PERSONALIZACION)
-    ):
-        return specs
-    for clave in _PERSONALIZACION:
-        resumen.excluidas[".".join(clave)] = (
-            "falta la migración de personalización o sus permisos; repita después"
-        )
-    return tuple(s for s in specs if s.clave not in _PERSONALIZACION)
+    """Quita cada grupo de `_OPCIONALES` si alguna de sus tablas falta, no se ve o no
+    se puede leer y escribir."""
+    omitidas: set[Clave] = set()
+    for nombre, claves in _OPCIONALES:
+        if all(
+            _leer_metadatos(conn, *clave) is not None and _con_permiso(conn, clave)
+            for clave in sorted(claves)
+        ):
+            continue
+        omitidas |= claves
+        for clave in claves:
+            resumen.excluidas[".".join(clave)] = (
+                f"falta la migración de {nombre} o sus permisos; repita después"
+            )
+    return tuple(s for s in specs if s.clave not in omitidas)
 
 
 def _cargar(conn: Connection, specs: tuple[TablaSemilla, ...], plantilla: int) -> _Base:
@@ -1147,7 +1185,7 @@ def sembrar(
 
     with en_entidad(origen):
         with get_engine(cooperativa).connect() as conn:
-            specs_cooperativa = _sin_personalizacion(conn, specs_cooperativa, resumen)
+            specs_cooperativa = _sin_opcionales(conn, specs_cooperativa, resumen)
             base_coop = _cargar(conn, specs_cooperativa, plantilla)
         with get_engine(seguridad).connect() as conn:
             base_seg = _cargar(conn, specs_seguridad, plantilla)
