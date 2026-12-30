@@ -243,6 +243,9 @@ POST /api/v1/cuentas/{idCuenta}/retenciones
 POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion
 POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/liberacion
 POST /api/v1/cuentas/{idCuenta}/subproducto
+POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/atender
+POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar
+POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/tomar
 POST /api/v1/parametros/{clave}/valores
 POST /api/v1/productos/subproductos/{id_sub_producto}/estado
 POST /api/v1/productos/subproductos/{id_sub}/condiciones
@@ -256,6 +259,7 @@ PUT /api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo
 PUT /api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}
 PUT /api/v1/creditos/configuracion/{clase}
 PUT /api/v1/creditos/parametros-politica/{clave}
+PUT /api/v1/notificaciones/reglas-negocio/{codigo}
 PUT /api/v1/productos/subproductos/{id_sub_producto}/cupos
 PUT /api/v1/productos/subproductos/{id_sub_producto}/restricciones
 PUT /api/v1/productos/subproductos/{id_sub}/numeracion
@@ -287,3 +291,10 @@ POST /api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion
 # PAR-I01: pide aprobación; el doble no trae el catálogo de operaciones (SeguridadDB)
 POST /api/v1/organizacion/autorizaciones-operacion
 PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}
+
+# SEG-I05: el doble de SeguridadDB no tiene el esquema de certificación
+POST /api/v1/seguridad/certificaciones/campanas
+GET /api/v1/seguridad/certificaciones/campanas
+GET /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos
+PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion
+PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/retiro
