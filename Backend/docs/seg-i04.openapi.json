@@ -8,11 +8,7 @@
   "paths": {
     "/api/v1/usuarios/directorio/movimientos": {
       "post": {
-        "tags": [
-          "usuarios"
-        ],
-        "summary": "Movimiento Directorio",
-        "description": "Propone un cambio para aprobación independiente. La baja corta el acceso al aprobar.",
+        "description": "Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin\nCAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar\ndecide directamente, sin encargos. El afectado no puede solicitar ni decidir.\nLa baja corta el acceso al aprobar. Altas y cambios requieren sincronización.",
         "operationId": "SEG008Solicitud",
         "requestBody": {
           "content": {
@@ -26,2787 +22,2078 @@
         },
         "responses": {
           "202": {
-            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SolicitudAceptada"
                 }
               }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "400": {
-            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "403": {
-            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "404": {
-            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "409": {
-            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "422": {
-            "description": "Unprocessable Content",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "429": {
-            "description": "Too Many Requests",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "500": {
-            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "503": {
-            "description": "WorkOS no disponible"
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           }
         },
         "security": [
           {
             "APIKeyCookie": []
           }
+        ],
+        "summary": "Movimiento Directorio",
+        "tags": [
+          "usuarios"
         ]
       }
     },
     "/api/v1/usuarios/directorio/sincronizar": {
       "post": {
-        "tags": [
-          "usuarios"
-        ],
-        "summary": "Sincronizar Directorio",
-        "description": "Procesa las decisiones de la entidad autenticada.",
+        "description": "Requiere ADMIN sin CAJERO ni ASESOR y seg:directorio:sincronizar.\nProcesa movimientos de la entidad autenticada. Revalida a ambas personas,\nsus permisos y el comprobante. Un 200 con errores no acredita la aplicación.",
         "operationId": "SEG008Sincronizar",
         "responses": {
           "200": {
-            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Conteo"
                 }
               }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "400": {
-            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "403": {
-            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "404": {
-            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "409": {
-            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "422": {
-            "description": "Unprocessable Content",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "429": {
-            "description": "Too Many Requests",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "500": {
-            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "503": {
-            "description": "WorkOS no disponible"
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           }
         },
         "security": [
           {
             "APIKeyCookie": []
           }
-        ]
-      }
-    },
-    "/api/v1/usuarios/acceso/politica": {
-      "get": {
+        ],
+        "summary": "Sincronizar Directorio",
         "tags": [
           "usuarios"
-        ],
-        "summary": "Politica Personal",
-        "description": "Consulta por entidad. Las propuestas se tramitan con PAR-EDITAR.",
-        "operationId": "SEG011Politica",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PoliticaPersonal"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Unauthorized",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not Found",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflict",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Unprocessable Content",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too Many Requests",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal Server Error",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "WorkOS no disponible"
-          }
-        },
-        "security": [
-          {
-            "APIKeyCookie": []
-          }
         ]
       }
     },
     "/api/v1/usuarios/{idUsuario}/acceso": {
       "get": {
-        "tags": [
-          "usuarios"
-        ],
-        "summary": "Estado Personal",
         "description": "Vigencia y bloqueo temporal. No expone identificadores del proveedor.",
         "operationId": "SEG011Estado",
-        "security": [
-          {
-            "APIKeyCookie": []
-          }
-        ],
         "parameters": [
           {
-            "name": "idUsuario",
             "in": "path",
+            "name": "idUsuario",
             "required": true,
             "schema": {
-              "type": "integer",
               "minimum": 1,
-              "title": "Idusuario"
+              "title": "Idusuario",
+              "type": "integer"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EstadoPersonal"
                 }
               }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "400": {
-            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "403": {
-            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "404": {
-            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "409": {
-            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "422": {
-            "description": "Unprocessable Content",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "429": {
-            "description": "Too Many Requests",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "500": {
-            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "503": {
-            "description": "WorkOS no disponible"
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           }
-        }
-      }
-    },
-    "/api/v1/usuarios/{idUsuario}/acceso/desbloquear": {
-      "post": {
-        "tags": [
-          "usuarios"
-        ],
-        "summary": "Desbloquear Personal",
-        "description": "Solo para un bloqueo por intentos. Requiere autenticación reciente del titular.",
-        "operationId": "SEG011Desbloquear",
+        },
         "security": [
           {
             "APIKeyCookie": []
           }
         ],
+        "summary": "Estado Personal",
+        "tags": [
+          "usuarios"
+        ]
+      }
+    },
+    "/api/v1/usuarios/{idUsuario}/acceso/desbloquear": {
+      "post": {
+        "description": "Requiere otro ADMIN sin CAJERO ni ASESOR, seg:personal:desbloquear\ne identidad reciente del titular. Solo para bloqueo temporal. No revierte bajas.",
+        "operationId": "SEG011Desbloquear",
         "parameters": [
           {
-            "name": "idUsuario",
             "in": "path",
+            "name": "idUsuario",
             "required": true,
             "schema": {
-              "type": "integer",
               "minimum": 1,
-              "title": "Idusuario"
+              "title": "Idusuario",
+              "type": "integer"
             }
           }
         ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DesbloqueoPersonal"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           },
           "400": {
-            "description": "Bad Request",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "401": {
-            "description": "Unauthorized",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "403": {
-            "description": "Forbidden",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "404": {
-            "description": "Not Found",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "409": {
-            "description": "Conflict",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "422": {
-            "description": "Unprocessable Content",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "429": {
-            "description": "Too Many Requests",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "500": {
-            "description": "Internal Server Error",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
+                  "$ref": "#/components/schemas/ProblemaHTTP"
                 }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
           "503": {
-            "description": "WorkOS no disponible"
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Desbloquear Personal",
+        "tags": [
+          "usuarios"
+        ]
+      }
+    },
+    "/api/v1/usuarios/acceso/politica": {
+      "get": {
+        "description": "Consulta por entidad. Las propuestas se tramitan con PAR-EDITAR.",
+        "operationId": "SEG011Politica",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoliticaPersonal"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "503": {
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Politica Personal",
+        "tags": [
+          "usuarios"
+        ]
+      }
+    },
+    "/api/v1/usuarios/{idUsuario}": {
+      "patch": {
+        "description": "Edita nombres, apellidos, email, estado (motivo obligatorio al bloquear) e\nidAgencia. Bloquear o desactivar corta las sesiones del usuario en WorkOS.\nReactivar con baja laboral registrada devuelve 409 BAJA_PERSONAL_REGISTRADA.",
+        "operationId": "AUT08",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idUsuario",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Idusuario",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsuarioUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsuarioDetalle"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "503": {
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Actualizar Usuario",
+        "tags": [
+          "usuarios"
+        ]
+      }
+    },
+    "/api/v1/aprobaciones/{idSolicitud}": {
+      "get": {
+        "description": "En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con\nseg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.\nRespetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.",
+        "operationId": "ficha_api_v1_aprobaciones__idSolicitud__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idSolicitud",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Idsolicitud",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SolicitudDetalle",
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "codigoTransaccion": {
+                            "const": "PAR-EDITAR"
+                          },
+                          "idObjetivo": {
+                            "enum": [
+                              "SEG_INTENTOS_MAX",
+                              "SEG_BLOQUEO_MIN",
+                              "SEG_DESUSO_DIAS",
+                              "SES_INACTIVIDAD_MIN"
+                            ]
+                          },
+                          "tipoObjetivo": {
+                            "const": "Parametro"
+                          }
+                        },
+                        "required": [
+                          "codigoTransaccion",
+                          "tipoObjetivo",
+                          "idObjetivo"
+                        ]
+                      },
+                      "then": {
+                        "properties": {
+                          "antes": {
+                            "description": "Historial congelado del mismo ámbito. Comparar con el intervalo que cubría despues.vigenciaDesde, extremos incluidos. Una lista vacía o un hueco indican que no había valor aplicable.",
+                            "examples": [
+                              {
+                                "clave": "SEG_INTENTOS_MAX",
+                                "valores": [
+                                  {
+                                    "valor": "3",
+                                    "vigenciaDesde": "2026-12-01",
+                                    "vigenciaHasta": "2026-12-31"
+                                  },
+                                  {
+                                    "valor": "2",
+                                    "vigenciaDesde": "2026-11-01",
+                                    "vigenciaHasta": "2026-11-30"
+                                  }
+                                ]
+                              }
+                            ],
+                            "properties": {
+                              "clave": {
+                                "description": "Misma clave que idObjetivo.",
+                                "type": "string"
+                              },
+                              "valores": {
+                                "items": {
+                                  "properties": {
+                                    "valor": {
+                                      "description": "Valor del parámetro como cadena.",
+                                      "type": "string"
+                                    },
+                                    "vigenciaDesde": {
+                                      "format": "date",
+                                      "type": "string"
+                                    },
+                                    "vigenciaHasta": {
+                                      "anyOf": [
+                                        {
+                                          "format": "date",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Último día incluido. null indica vigencia abierta."
+                                    }
+                                  },
+                                  "required": [
+                                    "valor",
+                                    "vigenciaDesde",
+                                    "vigenciaHasta"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "clave",
+                              "valores"
+                            ],
+                            "type": "object"
+                          },
+                          "despues": {
+                            "description": "Propuesta de vigencia abierta. Se omite vigenciaHasta. No enviar fecha final ni duplicar la propuesta en valores.",
+                            "examples": [
+                              {
+                                "clave": "SEG_INTENTOS_MAX",
+                                "valor": "2",
+                                "vigenciaDesde": "2026-12-30"
+                              }
+                            ],
+                            "properties": {
+                              "clave": {
+                                "description": "Misma clave que idObjetivo.",
+                                "type": "string"
+                              },
+                              "valor": {
+                                "description": "Valor del parámetro como cadena.",
+                                "type": "string"
+                              },
+                              "vigenciaDesde": {
+                                "format": "date",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "clave",
+                              "valor",
+                              "vigenciaDesde"
+                            ],
+                            "type": "object"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Ficha",
+        "tags": [
+          "Aprobaciones"
+        ]
+      }
+    },
+    "/api/v1/aprobaciones/{idSolicitud}/aprobar": {
+      "post": {
+        "description": "Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.",
+        "operationId": "aprobar_api_v1_aprobaciones__idSolicitud__aprobar_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idSolicitud",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Idsolicitud",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Aprobacion-Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolucionSolicitud",
+                  "additionalProperties": true,
+                  "title": "Response Aprobar Api V1 Aprobaciones  Idsolicitud  Aprobar Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Aprobar",
+        "tags": [
+          "Aprobaciones"
+        ]
+      }
+    },
+    "/api/v1/aprobaciones/{idSolicitud}/rechazar": {
+      "post": {
+        "operationId": "rechazar_api_v1_aprobaciones__idSolicitud__rechazar_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idSolicitud",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Idsolicitud",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rechazo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolucionSolicitud",
+                  "additionalProperties": true,
+                  "title": "Response Rechazar Api V1 Aprobaciones  Idsolicitud  Rechazar Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Rechazar",
+        "tags": [
+          "Aprobaciones"
+        ]
+      }
+    },
+    "/api/v1/aprobaciones/{idSolicitud}/cancelar": {
+      "post": {
+        "operationId": "cancelar_api_v1_aprobaciones__idSolicitud__cancelar_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idSolicitud",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Idsolicitud",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Cancelacion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolucionSolicitud",
+                  "additionalProperties": true,
+                  "title": "Response Cancelar Api V1 Aprobaciones  Idsolicitud  Cancelar Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Not Found",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Conflict",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Unprocessable Content",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Too Many Requests",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemaHTTP"
+                }
+              }
+            },
+            "description": "Service Unavailable",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Cancelar",
+        "tags": [
+          "Aprobaciones"
+        ]
       }
     }
   },
   "components": {
     "schemas": {
-      "SolicitudAceptada": {
-        "properties": {
-          "idSolicitud": {
-            "type": "integer",
-            "maximum": 9.223372036854776e+18,
-            "exclusiveMinimum": 0.0,
-            "title": "Idsolicitud"
-          },
-          "estado": {
-            "type": "string",
-            "const": "Pendiente",
-            "title": "Estado",
-            "default": "Pendiente"
-          },
-          "requiereAprobacion": {
-            "type": "boolean",
-            "const": true,
-            "title": "Requiereaprobacion",
-            "default": true
-          }
-        },
-        "type": "object",
-        "required": [
-          "idSolicitud"
-        ],
-        "title": "SolicitudAceptada"
-      },
-      "Movimiento": {
-        "properties": {
-          "accion": {
-            "type": "string",
-            "enum": [
-              "Alta",
-              "Cambio",
-              "Baja"
-            ],
-            "title": "Accion"
-          },
-          "alta": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/UsuarioCreate"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "usuario": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "exclusiveMinimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Usuario"
-          },
-          "roles": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "ADMIN",
-                    "ASESOR",
-                    "CAJERO",
-                    "SUPERVISOR",
-                    "APROBADOR_CREDITO",
-                    "CONTADOR",
-                    "AUDITOR",
-                    "CUMPLIMIENTO"
-                  ]
-                },
-                "type": "array",
-                "maxItems": 8,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Roles"
-          },
-          "desde": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Desde"
-          },
-          "hasta": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Hasta"
-          },
-          "soporte": {
-            "type": "boolean",
-            "title": "Soporte",
-            "default": false
-          }
-        },
+      "Aprobacion-Input": {
         "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "accion"
-        ],
-        "title": "Movimiento"
-      },
-      "UsuarioCreate": {
         "properties": {
-          "username": {
-            "type": "string",
-            "maxLength": 50,
-            "minLength": 3,
-            "pattern": "^[A-Za-z0-9._-]+$",
-            "title": "Username"
-          },
-          "nombres": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Nombres"
-          },
-          "apellidos": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Apellidos"
-          },
-          "email": {
-            "type": "string",
-            "maxLength": 100,
-            "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
-            "title": "Email"
-          },
-          "cedula": {
-            "type": "string",
-            "title": "Cedula"
-          },
-          "idAgencia": {
-            "type": "string",
-            "pattern": "^\\d{3}$",
-            "title": "Idagencia"
-          },
-          "rol": {
-            "type": "string",
-            "enum": [
-              "ADMIN",
-              "ASESOR",
-              "CAJERO",
-              "SUPERVISOR",
-              "APROBADOR_CREDITO",
-              "CONTADOR",
-              "AUDITOR",
-              "CUMPLIMIENTO"
-            ],
-            "title": "Rol"
-          },
-          "idAgencias": {
+          "comentario": {
             "anyOf": [
               {
-                "items": {
-                  "type": "string",
-                  "pattern": "^\\d{3}$"
-                },
-                "type": "array",
-                "maxItems": 100
+                "maxLength": 300,
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Idagencias"
+            "title": "Comentario"
+          },
+          "hashPlan": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-fA-F]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Obligatorio solo para CON-CORTE-E201. SHA-256 del manifiesto revisado.",
+            "title": "Hashplan"
           }
         },
-        "additionalProperties": false,
-        "type": "object",
+        "title": "Aprobacion",
+        "type": "object"
+      },
+      "BloqueoVigente": {
+        "properties": {
+          "fechaBloqueo": {
+            "format": "date-time",
+            "title": "Fechabloqueo",
+            "type": "string"
+          },
+          "motivo": {
+            "title": "Motivo",
+            "type": "string"
+          },
+          "observaciones": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observaciones"
+          }
+        },
         "required": [
-          "username",
-          "nombres",
-          "apellidos",
-          "email",
-          "cedula",
-          "idAgencia",
-          "rol"
+          "motivo",
+          "fechaBloqueo",
+          "observaciones"
         ],
-        "title": "UsuarioCreate",
-        "description": "AUT-06. La contraseña no viaja: la define el usuario al aceptar la invitación."
+        "title": "BloqueoVigente",
+        "type": "object"
+      },
+      "Cancelacion": {
+        "additionalProperties": false,
+        "properties": {
+          "comentario": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comentario"
+          }
+        },
+        "title": "Cancelacion",
+        "type": "object"
       },
       "Conteo": {
         "properties": {
-          "procesados": {
-            "type": "integer",
-            "title": "Procesados",
-            "default": 0
+          "errores": {
+            "default": 0,
+            "title": "Errores",
+            "type": "integer"
           },
           "modificados": {
-            "type": "integer",
+            "default": 0,
             "title": "Modificados",
-            "default": 0
+            "type": "integer"
           },
-          "errores": {
-            "type": "integer",
-            "title": "Errores",
-            "default": 0
+          "procesados": {
+            "default": 0,
+            "title": "Procesados",
+            "type": "integer"
           }
         },
-        "type": "object",
-        "title": "Conteo"
+        "title": "Conteo",
+        "type": "object"
       },
       "DesbloqueoPersonal": {
+        "additionalProperties": false,
         "properties": {
           "referencia": {
-            "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{3,59}$",
-            "title": "Referencia"
+            "title": "Referencia",
+            "type": "string"
           }
         },
-        "additionalProperties": false,
-        "type": "object",
         "required": [
           "referencia"
         ],
-        "title": "DesbloqueoPersonal"
-      },
-      "PoliticaPersonal": {
-        "properties": {
-          "intentos": {
-            "type": "integer",
-            "maximum": 3.0,
-            "minimum": 1.0,
-            "title": "Intentos"
-          },
-          "minutosBloqueo": {
-            "type": "integer",
-            "maximum": 32767.0,
-            "minimum": 30.0,
-            "title": "Minutosbloqueo"
-          },
-          "diasSinUso": {
-            "type": "integer",
-            "maximum": 90.0,
-            "minimum": 1.0,
-            "title": "Diassinuso"
-          },
-          "minutosInactividad": {
-            "type": "integer",
-            "maximum": 15.0,
-            "minimum": 5.0,
-            "title": "Minutosinactividad"
-          }
-        },
-        "type": "object",
-        "required": [
-          "intentos",
-          "minutosBloqueo",
-          "diasSinUso",
-          "minutosInactividad"
-        ],
-        "title": "PoliticaPersonal"
+        "title": "DesbloqueoPersonal",
+        "type": "object"
       },
       "EstadoPersonal": {
         "properties": {
-          "idUsuario": {
-            "type": "integer",
-            "title": "Idusuario"
+          "baja": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baja"
+          },
+          "bloqueoHasta": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bloqueohasta"
+          },
+          "bloqueoTemporal": {
+            "title": "Bloqueotemporal",
+            "type": "boolean"
           },
           "estado": {
-            "type": "string",
-            "title": "Estado"
+            "title": "Estado",
+            "type": "string"
+          },
+          "fueraDeVigencia": {
+            "title": "Fueradevigencia",
+            "type": "boolean"
+          },
+          "idUsuario": {
+            "title": "Idusuario",
+            "type": "integer"
+          },
+          "identidadVerificada": {
+            "title": "Identidadverificada",
+            "type": "boolean"
+          },
+          "inactivoPorDesuso": {
+            "title": "Inactivopordesuso",
+            "type": "boolean"
+          },
+          "intentosFallidos": {
+            "title": "Intentosfallidos",
+            "type": "integer"
+          },
+          "politica": {
+            "$ref": "#/components/schemas/PoliticaPersonal"
+          },
+          "soporteTemporal": {
+            "title": "Soportetemporal",
+            "type": "boolean"
           },
           "vigenteDesde": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "format": "date-time",
+                "type": "string"
               },
               {
                 "type": "null"
@@ -2817,68 +2104,16 @@
           "vigenteHasta": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "format": "date-time",
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Vigentehasta"
-          },
-          "baja": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Baja"
-          },
-          "soporteTemporal": {
-            "type": "boolean",
-            "title": "Soportetemporal"
-          },
-          "intentosFallidos": {
-            "type": "integer",
-            "title": "Intentosfallidos"
-          },
-          "bloqueoHasta": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Bloqueohasta"
-          },
-          "bloqueoTemporal": {
-            "type": "boolean",
-            "title": "Bloqueotemporal"
-          },
-          "identidadVerificada": {
-            "type": "boolean",
-            "title": "Identidadverificada"
-          },
-          "fueraDeVigencia": {
-            "type": "boolean",
-            "title": "Fueradevigencia"
-          },
-          "inactivoPorDesuso": {
-            "type": "boolean",
-            "title": "Inactivopordesuso"
-          },
-          "politica": {
-            "$ref": "#/components/schemas/PoliticaPersonal"
           }
         },
-        "type": "object",
         "required": [
           "idUsuario",
           "estado",
@@ -2894,15 +2129,853 @@
           "inactivoPorDesuso",
           "politica"
         ],
-        "title": "EstadoPersonal"
+        "title": "EstadoPersonal",
+        "type": "object"
+      },
+      "EstadoSolicitud": {
+        "enum": [
+          "Pendiente",
+          "Aprobada",
+          "Ejecutada",
+          "Rechazada",
+          "Cancelada",
+          "Fallida"
+        ],
+        "title": "EstadoSolicitud",
+        "type": "string"
+      },
+      "EventoSolicitud": {
+        "properties": {
+          "comentario": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comentario"
+          },
+          "estadoAnterior": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EstadoSolicitud"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estadoNuevo": {
+            "$ref": "#/components/schemas/EstadoSolicitud"
+          },
+          "fechaEvento": {
+            "format": "date-time",
+            "title": "Fechaevento",
+            "type": "string"
+          },
+          "responsable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Responsable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "estadoAnterior",
+          "estadoNuevo",
+          "responsable",
+          "comentario",
+          "fechaEvento"
+        ],
+        "title": "EventoSolicitud",
+        "type": "object"
+      },
+      "Movimiento": {
+        "additionalProperties": false,
+        "properties": {
+          "accion": {
+            "enum": [
+              "Alta",
+              "Cambio",
+              "Baja"
+            ],
+            "title": "Accion",
+            "type": "string"
+          },
+          "alta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsuarioCreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desde": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desde"
+          },
+          "hasta": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hasta"
+          },
+          "roles": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "ADMIN",
+                    "ASESOR",
+                    "CAJERO",
+                    "SUPERVISOR",
+                    "APROBADOR_CREDITO",
+                    "CONTADOR",
+                    "AUDITOR",
+                    "CUMPLIMIENTO"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roles"
+          },
+          "soporte": {
+            "default": false,
+            "title": "Soporte",
+            "type": "boolean"
+          },
+          "usuario": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usuario"
+          }
+        },
+        "required": [
+          "accion"
+        ],
+        "title": "Movimiento",
+        "type": "object"
+      },
+      "PersonaSolicitada": {
+        "description": "A quién se daría de alta; solo para quien puede decidirlo.",
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "identificacion": {
+            "title": "Identificacion",
+            "type": "string"
+          },
+          "nombre": {
+            "title": "Nombre",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nombre",
+          "username",
+          "email",
+          "identificacion"
+        ],
+        "title": "PersonaSolicitada",
+        "type": "object"
+      },
+      "PoliticaPersonal": {
+        "properties": {
+          "diasSinUso": {
+            "maximum": 90.0,
+            "minimum": 1.0,
+            "title": "Diassinuso",
+            "type": "integer"
+          },
+          "intentos": {
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Intentos",
+            "type": "integer"
+          },
+          "minutosBloqueo": {
+            "maximum": 32767.0,
+            "minimum": 30.0,
+            "title": "Minutosbloqueo",
+            "type": "integer"
+          },
+          "minutosInactividad": {
+            "maximum": 15.0,
+            "minimum": 5.0,
+            "title": "Minutosinactividad",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "intentos",
+          "minutosBloqueo",
+          "diasSinUso",
+          "minutosInactividad"
+        ],
+        "title": "PoliticaPersonal",
+        "type": "object"
+      },
+      "Rechazo": {
+        "additionalProperties": false,
+        "properties": {
+          "comentario": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Comentario",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comentario"
+        ],
+        "title": "Rechazo",
+        "type": "object"
+      },
+      "ResolucionSolicitud": {
+        "properties": {
+          "estado": {
+            "$ref": "#/components/schemas/EstadoSolicitud"
+          },
+          "idSolicitud": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Idsolicitud",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "idSolicitud",
+          "estado"
+        ],
+        "title": "ResolucionSolicitud",
+        "type": "object"
+      },
+      "Responsable": {
+        "properties": {
+          "idInterno": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idinterno"
+          },
+          "nombre": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombre"
+          },
+          "sujeto": {
+            "title": "Sujeto",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sujeto"
+        ],
+        "title": "Responsable",
+        "type": "object"
+      },
+      "SolicitudAceptada": {
+        "properties": {
+          "estado": {
+            "const": "Pendiente",
+            "default": "Pendiente",
+            "title": "Estado",
+            "type": "string"
+          },
+          "idSolicitud": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Idsolicitud",
+            "type": "integer"
+          },
+          "requiereAprobacion": {
+            "const": true,
+            "default": true,
+            "title": "Requiereaprobacion",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "idSolicitud"
+        ],
+        "title": "SolicitudAceptada",
+        "type": "object"
+      },
+      "SolicitudDetalle": {
+        "properties": {
+          "antes": {
+            "additionalProperties": true,
+            "title": "Antes",
+            "type": "object"
+          },
+          "codigoError": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigoerror"
+          },
+          "codigoTransaccion": {
+            "title": "Codigotransaccion",
+            "type": "string"
+          },
+          "comentario": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comentario"
+          },
+          "delegante": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Responsable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "despues": {
+            "additionalProperties": true,
+            "title": "Despues",
+            "type": "object"
+          },
+          "estado": {
+            "$ref": "#/components/schemas/EstadoSolicitud"
+          },
+          "eventos": {
+            "items": {
+              "$ref": "#/components/schemas/EventoSolicitud"
+            },
+            "title": "Eventos",
+            "type": "array"
+          },
+          "fechaResolucion": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fecharesolucion"
+          },
+          "fechaSolicitud": {
+            "format": "date-time",
+            "title": "Fechasolicitud",
+            "type": "string"
+          },
+          "idAgencia": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencia"
+          },
+          "idEncargo": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idencargo"
+          },
+          "idObjetivo": {
+            "title": "Idobjetivo",
+            "type": "string"
+          },
+          "idSolicitud": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Idsolicitud",
+            "type": "integer"
+          },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonaSolicitada"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "puedeAprobar": {
+            "default": false,
+            "title": "Puedeaprobar",
+            "type": "boolean"
+          },
+          "puedeCancelar": {
+            "default": false,
+            "title": "Puedecancelar",
+            "type": "boolean"
+          },
+          "puedeRechazar": {
+            "default": false,
+            "title": "Puederechazar",
+            "type": "boolean"
+          },
+          "resolutor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Responsable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "solicitante": {
+            "$ref": "#/components/schemas/Responsable"
+          },
+          "tipoObjetivo": {
+            "title": "Tipoobjetivo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idSolicitud",
+          "codigoTransaccion",
+          "tipoObjetivo",
+          "idObjetivo",
+          "idAgencia",
+          "estado",
+          "fechaSolicitud",
+          "solicitante",
+          "antes",
+          "despues",
+          "eventos"
+        ],
+        "title": "SolicitudDetalle",
+        "type": "object"
+      },
+      "UsuarioCreate": {
+        "additionalProperties": false,
+        "description": "AUT-06. La contraseña no viaja: la define el usuario al aceptar la invitación.",
+        "properties": {
+          "apellidos": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Apellidos",
+            "type": "string"
+          },
+          "cedula": {
+            "title": "Cedula",
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 100,
+            "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+            "title": "Email",
+            "type": "string"
+          },
+          "idAgencia": {
+            "pattern": "^\\d{3}$",
+            "title": "Idagencia",
+            "type": "string"
+          },
+          "idAgencias": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^\\d{3}$",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencias"
+          },
+          "nombres": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Nombres",
+            "type": "string"
+          },
+          "rol": {
+            "enum": [
+              "ADMIN",
+              "ASESOR",
+              "CAJERO",
+              "SUPERVISOR",
+              "APROBADOR_CREDITO",
+              "CONTADOR",
+              "AUDITOR",
+              "CUMPLIMIENTO"
+            ],
+            "title": "Rol",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 50,
+            "minLength": 3,
+            "pattern": "^[A-Za-z0-9._-]+$",
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "nombres",
+          "apellidos",
+          "email",
+          "cedula",
+          "idAgencia",
+          "rol"
+        ],
+        "title": "UsuarioCreate",
+        "type": "object"
+      },
+      "UsuarioDetalle": {
+        "description": "Detalle (AUT-07) y respuesta de AUT-06, AUT-08 y AUT-09.",
+        "properties": {
+          "apellidos": {
+            "title": "Apellidos",
+            "type": "string"
+          },
+          "bloqueo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BloqueoVigente"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cedula": {
+            "title": "Cedula",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "estado": {
+            "enum": [
+              "Activo",
+              "Inactivo",
+              "Bloqueado",
+              "Invitado"
+            ],
+            "title": "Estado",
+            "type": "string"
+          },
+          "estadoInvitacion": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "accepted",
+                  "expired",
+                  "revoked"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estadoinvitacion"
+          },
+          "fechaCreacion": {
+            "format": "date-time",
+            "title": "Fechacreacion",
+            "type": "string"
+          },
+          "idAgencia": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencia"
+          },
+          "idUsuario": {
+            "title": "Idusuario",
+            "type": "integer"
+          },
+          "nombres": {
+            "title": "Nombres",
+            "type": "string"
+          },
+          "rol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rol"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "ultimoAcceso": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ultimoacceso"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "vinculado": {
+            "title": "Vinculado",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "idUsuario",
+          "username",
+          "nombres",
+          "apellidos",
+          "email",
+          "rol",
+          "estado",
+          "idAgencia",
+          "vinculado",
+          "fechaCreacion",
+          "cedula",
+          "ultimoAcceso"
+        ],
+        "title": "UsuarioDetalle",
+        "type": "object"
+      },
+      "UsuarioUpdate": {
+        "additionalProperties": false,
+        "description": "AUT-08. Omitir conserva el valor. username y cedula no se editan.",
+        "properties": {
+          "apellidos": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Apellidos",
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 100,
+            "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+            "title": "Email",
+            "type": "string"
+          },
+          "estado": {
+            "enum": [
+              "Activo",
+              "Inactivo",
+              "Bloqueado"
+            ],
+            "title": "Estado",
+            "type": "string"
+          },
+          "idAgencia": {
+            "pattern": "^\\d{3}$",
+            "title": "Idagencia",
+            "type": "string"
+          },
+          "motivo": {
+            "anyOf": [
+              {
+                "maxLength": 30,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motivo"
+          },
+          "nombres": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Nombres",
+            "type": "string"
+          },
+          "observaciones": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observaciones"
+          }
+        },
+        "title": "UsuarioUpdate",
+        "type": "object"
+      },
+      "ProblemaHTTP": {
+        "properties": {
+          "bloqueos": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "detail",
+          "traceId"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
       "APIKeyCookie": {
-        "type": "apiKey",
         "description": "Sesión de WorkOS AuthKit",
         "in": "cookie",
-        "name": "__Host-session"
+        "name": "__Host-session",
+        "type": "apiKey"
+      },
+      "APIKeyHeader": {
+        "description": "Credencial individual del agente ATM; nunca del frontend.",
+        "in": "header",
+        "name": "X-ATM-Credential",
+        "type": "apiKey"
+      },
+      "SesionATM": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    },
+    "headers": {
+      "TraceId": {
+        "description": "Código de soporte de la petición. Coincide con traceId en errores.",
+        "schema": {
+          "type": "string"
+        }
       }
     }
   }

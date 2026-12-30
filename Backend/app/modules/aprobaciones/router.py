@@ -368,6 +368,10 @@ def _es_lectura_supervision(
 def ficha(
     id_: Id, actor: Actual, cola: Cola, usuario: UsuarioActual, request: Request
 ) -> SolicitudDetalle:
+    """En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con
+    seg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.
+    Respetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.
+    """
     datos = comprobar_agencia(id_, actor, cola, usuario)
     if _es_lectura_supervision(actor, cola, datos):
         audit.registrar(

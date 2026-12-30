@@ -1755,9 +1755,25 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
     if ruta[1].endswith("/directorio/sincronizar"):
         from app.core.tareas.ejecutor import Conteo
+        from app.modules.aprobaciones import identidad
 
         usuario = replace(
-            usuario, permisos=(*usuario.permisos, "seg:directorio:sincronizar")
+            usuario,
+            id_organizacion="org_prueba",
+            permisos=(*usuario.permisos, "seg:directorio:sincronizar"),
+        )
+        monkeypatch.setattr(
+            identidad,
+            "vigente",
+            lambda sujeto, org: identidad.Actor(
+                sujeto,
+                org,
+                None,
+                1,
+                ("ADMIN",),
+                frozenset({"seg:directorio:sincronizar"}),
+                (),
+            ),
         )
         monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
     if ruta in _ESCRIBEN_COMUNES:
