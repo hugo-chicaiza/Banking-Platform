@@ -38,6 +38,10 @@ _EDAD_CONSENTIMIENTO = 15
 _ABRE_COMERCIAL, _CIERRA_COMERCIAL = time(8), time(20)
 _SABADO = 5
 
+# Por cliente, tipo de envío y día. Basta con las altas: cada baja u oposición sigue a
+# una, así que el historial queda acotado sin negar nunca una baja
+MAX_ALTAS = 5
+
 # Acción: desde qué estado se admite. Lo informativo nace activo; lo comercial exige que
 # el cliente lo pida y luego lo confirme.
 _PASOS: dict[TipoEnvio, dict[Accion, tuple[Accion | None, ...]]] = {
@@ -359,6 +363,14 @@ def suscribir(
             409,
             "SUSCRIPCION_NO_ADMITIDA",
             "Esa acción no corresponde al estado actual. Actualice la página.",
+        )
+    # Con el cliente ya bloqueado: dos altas a la vez no pasan del máximo
+    if accion == "ALTA" and datos.altas_recientes(conn, id_cliente, tipo) >= MAX_ALTAS:
+        raise problema(
+            409,
+            "DEMASIADAS_ALTAS",
+            f"El cliente ya tuvo {MAX_ALTAS} altas de este tipo en las últimas 24 horas. "
+            "Intente más tarde.",
         )
     id_representante = None
     if tipo == "COMERCIAL" and accion in ("ALTA", "CONFIRMACION"):

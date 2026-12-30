@@ -589,6 +589,14 @@ entidad DELETE /api/v1/seguridad/roles/{rol}/permisos/{permiso}
 entidad GET /api/v1/seguridad/sesiones
 entidad DELETE /api/v1/seguridad/sesiones/{huella}
 entidad DELETE /api/v1/seguridad/usuarios/{idUsuario}/sesiones
+entidad GET /api/v1/sistema/lotes
+entidad POST /api/v1/sistema/lotes
+entidad GET /api/v1/sistema/lotes/definiciones
+entidad POST /api/v1/sistema/lotes/definiciones
+entidad GET /api/v1/sistema/lotes/programaciones
+entidad POST /api/v1/sistema/lotes/programaciones
+entidad GET /api/v1/sistema/lotes/{idLote}
+entidad POST /api/v1/sistema/lotes/{idLote}/reproceso
 entidad GET /api/v1/sistema/tareas
 entidad GET /api/v1/sistema/tareas/{codigo}/ejecuciones
 entidad POST /api/v1/sistema/tareas/{codigo}/ejecuciones

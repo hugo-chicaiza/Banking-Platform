@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -462,8 +462,10 @@ def abrir_cuenta_pendiente(
     actor: int,
     *,
     registro: RegistroAuditado | None = None,
+    al_confirmar: Callable[[int], None] | None = None,
 ) -> Cuenta:
-    """Apertura E6-01, sin contabilización ni depósito inicial."""
+    """Apertura E6-01, sin contabilización ni depósito inicial. `al_confirmar` escribe en
+    la misma transacción, antes de confirmarla (PAR-I08: marca la fila del lote)."""
     fecha = hoy()
     try:
         # Una apertura por cliente a la vez. El máximo incluye otras pendientes.
@@ -617,6 +619,8 @@ def abrir_cuenta_pendiente(
                 despues["idVersionRepresentacion"] = version
                 despues["idFirmante"] = acreditacion.id_firmante
             registro.confirmar(conn, cambios={"despues": despues})
+        if al_confirmar is not None:
+            al_confirmar(cuenta_id)
         conn.commit()
         return cuenta
     except Exception:

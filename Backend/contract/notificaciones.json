@@ -997,6 +997,17 @@
       },
       "PlantillaDetalle": {
         "properties": {
+          "antesDe": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Antesde"
+          },
           "canal": {
             "enum": [
               "APP",
@@ -1079,7 +1090,8 @@
           "versionVigente",
           "versionAbierta",
           "estadoAbierta",
-          "versiones"
+          "versiones",
+          "antesDe"
         ],
         "title": "PlantillaDetalle",
         "type": "object"
@@ -15668,7 +15680,7 @@
     },
     "/api/v1/notificaciones/plantillas/{idPlantilla}": {
       "get": {
-        "description": "La plantilla con el historial de todas sus versiones.",
+        "description": "La plantilla con sus versiones más recientes y la vigente. Con `antesDe`, las\nanteriores a ese número.",
         "operationId": "NOTPlantillaObtener",
         "parameters": [
           {
@@ -15680,6 +15692,24 @@
               "minimum": 1,
               "title": "Idplantilla",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "antesDe",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Antesde"
             }
           }
         ],

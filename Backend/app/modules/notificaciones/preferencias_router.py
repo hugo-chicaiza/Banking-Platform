@@ -14,6 +14,7 @@ from app.core.security import audit
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.core.security.operador import IdInterno, auditar, exigir_id_interno
 from app.modules.notificaciones import preferencias as service
+from app.modules.notificaciones import ritmo
 from app.modules.notificaciones.plantillas_schemas import (
     Preferencias,
     PreferenciasEdicion,
@@ -49,6 +50,9 @@ _ACCESO: dict[str, Any] = {
     "dependencies": [Depends(require_roles(*_ROLES))],
     "openapi_extra": {"x-roles": list(_ROLES)},
 }
+_ACCION: dict[str, Any] = _ACCESO | {
+    "dependencies": [*_ACCESO["dependencies"], Depends(ritmo.acciones)]
+}
 
 
 def _obtener(conn: Connection, id_cliente: int) -> dict[str, Any]:
@@ -62,7 +66,8 @@ def _obtener(conn: Connection, id_cliente: int) -> dict[str, Any]:
     "/preferencias",
     operation_id="NOTPreferenciasObtener",
     response_model=Preferencias,
-    **_ACCESO,
+    dependencies=[*_ACCESO["dependencies"], Depends(ritmo.consultas)],
+    openapi_extra=_ACCESO["openapi_extra"],
 )
 def obtener_preferencias(
     id_cliente: IdCliente, request: Request, usuario: Actual, conn: Coop
@@ -89,7 +94,7 @@ def obtener_preferencias(
     "/preferencias",
     operation_id="NOTPreferenciasGuardar",
     response_model=Preferencias,
-    **_ACCESO,
+    **_ACCION,
 )
 def guardar_preferencias(
     id_cliente: IdCliente,
@@ -142,6 +147,9 @@ def registrar_suscripcion(
     id_interno: IdInterno,
 ) -> dict[str, Any]:
     """Alta, confirmación, baja u oposición. Rige desde que se guarda."""
+    if datos.accion in ("ALTA", "CONFIRMACION"):
+        # Una baja o una oposición nunca se frena
+        ritmo.contar(usuario, "acciones")
     autor = exigir_id_interno(id_interno)
     with (
         auditar(
@@ -173,7 +181,7 @@ def registrar_suscripcion(
     "/preferencias/simulacion",
     operation_id="NOTPreferenciasSimular",
     response_model=SimulacionAviso,
-    **_ACCESO,
+    **_ACCION,
 )
 def simular(
     id_cliente: IdCliente, datos: SimulacionEntrada, conn: Coop

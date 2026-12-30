@@ -116,6 +116,8 @@ class PlantillaItem(CamelModel):
 
 class PlantillaDetalle(PlantillaItem):
     versiones: list[VersionItem]
+    # Lo que se pide en `antesDe` para ver las anteriores; nulo si no hay más
+    antes_de: int | None
 
 
 class _Texto(CamelModel):

@@ -16,7 +16,7 @@ from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
 from app.core.trazabilidad import en_traza_vigente
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.notificaciones import plantillas_repository as datos
-from app.modules.notificaciones.adjuntos import MAX_ADJUNTOS, Archivo
+from app.modules.notificaciones.adjuntos import MAX_ADJUNTOS, ORIGEN, Archivo
 from app.modules.notificaciones.canales import CANALES
 from app.modules.notificaciones.modelos import DESFASE, Aviso, Canal
 from app.modules.notificaciones.plantillas import (
@@ -40,8 +40,9 @@ from app.modules.organizacion import repository as organizacion
 CODIGO = "NOT-PLANTILLA"
 TIPO = "PlantillaAviso"
 ROLES = ("ADMIN", "SUPERVISOR")
-ORIGEN = "notificaciones"
 _ABIERTAS = ("Borrador", "EnAprobacion")
+# Cuántas versiones se leen de una vez
+_PAGINA = 20
 
 _USUARIO = table(
     "Usuarios",
@@ -188,15 +189,27 @@ def _resumen(filas: list[dict[str, Any]]) -> dict[str, Any]:
 
 def listar(conn: Connection) -> list[dict[str, Any]]:
     grupos: dict[int, list[dict[str, Any]]] = {}
-    for fila in datos.listar(conn):
+    for fila in datos.actuales(conn):
         grupos.setdefault(fila["IdPlantilla"], []).append(fila)
     return [_resumen(g) for g in grupos.values()]
 
 
-def obtener(conn: Connection, id_plantilla: int, id_usuario: int) -> dict[str, Any]:
-    filas = datos.versiones(conn, id_plantilla)
-    if not filas:
+def obtener(
+    conn: Connection, id_plantilla: int, id_usuario: int, antes_de: int | None = None
+) -> dict[str, Any]:
+    """Una página de versiones. La primera incluye siempre la vigente, aunque sea más
+    antigua; la abierta es la última que se creó, así que ya está en ella."""
+    actuales = datos.actuales(conn, id_plantilla)
+    if not actuales:
         raise problema(404, "PLANTILLA_NO_ENCONTRADA", "La plantilla no existe.")
+    filas = datos.versiones(conn, id_plantilla, _PAGINA + 1, antes_de)
+    siguiente = None
+    if len(filas) > _PAGINA:
+        filas = filas[:_PAGINA]
+        siguiente = filas[-1]["Numero"]
+    if antes_de is None:
+        leidas = {f["IdVersion"] for f in filas}
+        filas += [f for f in actuales if f["Vigente"] and f["IdVersion"] not in leidas]
     nombres = _nombres(f[k] for f in filas for k in ("CreadoPor", "AprobadoPor"))
     adjuntos: dict[int, list[dict[str, Any]]] = {}
     for a in datos.adjuntos(conn, [f["IdVersion"] for f in filas]):
@@ -211,7 +224,8 @@ def obtener(conn: Connection, id_plantilla: int, id_usuario: int) -> dict[str, A
     def quien(id_: int | None) -> str | None:
         return None if id_ is None else nombres.get(id_) or f"Usuario {id_}"
 
-    return _resumen(filas) | {
+    return _resumen(actuales) | {
+        "antes_de": siguiente,
         "versiones": [
             {
                 "id_version": f["IdVersion"],
@@ -234,7 +248,7 @@ def obtener(conn: Connection, id_plantilla: int, id_usuario: int) -> dict[str, A
                 "adjuntos": adjuntos.get(f["IdVersion"], []),
             }
             for f in filas
-        ]
+        ],
     }
 
 
@@ -478,7 +492,7 @@ class AprobacionPlantilla:
         _exigir_valida(fila["Evento"], fila["Canal"], fila["Asunto"], fila["Cuerpo"])
         _exigir_vigencia(fila["VigenciaHasta"], hoy)
         vigente = next(
-            (v for v in datos.versiones(conn, fila["IdPlantilla"]) if v["Vigente"]),
+            (v for v in datos.actuales(conn, fila["IdPlantilla"]) if v["Vigente"]),
             None,
         )
         antes = (
