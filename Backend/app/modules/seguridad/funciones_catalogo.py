@@ -78,6 +78,7 @@ FUNCIONES = (
             ("GET", C + "/registro/requisitos"),
             ("GET", C + "/registro/tutores/{idTutor}/correo"),
             ("POST", C + "/validaciones/documento"),
+            ("POST", C + "/validaciones/parecidos"),
             ("POST", C),
             ("POST", C + "/reincorporaciones"),
         ),

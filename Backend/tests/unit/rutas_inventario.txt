@@ -204,6 +204,7 @@ entidad GET /api/v1/clientes/registro/requisitos
 entidad GET /api/v1/clientes/registro/tutores/{idTutor}/correo
 entidad POST /api/v1/clientes/reincorporaciones
 entidad POST /api/v1/clientes/validaciones/documento
+entidad POST /api/v1/clientes/validaciones/parecidos
 entidad GET /api/v1/clientes/{idCliente}
 entidad GET /api/v1/clientes/{idCliente}/campos-adicionales
 entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales

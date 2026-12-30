@@ -10,7 +10,7 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
-from app.modules.clientes import correo_principal, repository, service
+from app.modules.clientes import correo_principal, ficha_unica, repository, service
 from app.modules.clientes.aprobacion_riesgo import validar_aprobador_riesgo
 from app.modules.clientes.schemas import ClienteCreate, RiesgoCreate
 from app.modules.parametros.service import hoy as hoy_ecuador
@@ -199,6 +199,15 @@ class ManejadorReincorporacion:
                 id_agencia=datos.id_agencia,
                 id_solicitud=id_solicitud,
             )
+
+        # 1b. Si ya constaba como garante externo: el enlace inicial omite las bajas
+        ficha_unica.enlazar_garantes(
+            conn,
+            id_cliente,
+            actor=datos.modificado_por,
+            ip=datos.direccion_ip,
+            id_solicitud=id_solicitud,
+        )
 
         # 2. Inserción de nueva dirección principal
         # snake_case: es lo que espera repository.insertar_direccion
