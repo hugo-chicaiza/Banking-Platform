@@ -82,7 +82,9 @@ def _tablas(conn: pyodbc.Connection) -> None:
             Identificacion varchar(13) NOT NULL, EsExterno bit NOT NULL,
             CodigoTipoDocumento varchar(20) NULL, FechaNacimiento date NULL,
             FechaConsentimiento datetime2(7) NULL,
-            CONSTRAINT PK_Garante PRIMARY KEY (IdGarante, IdEntidad));
+            CONSTRAINT PK_Garante PRIMARY KEY (IdGarante, IdEntidad),
+            CONSTRAINT CK_Garante_Origen CHECK (EsExterno = 0 AND IdCliente IS NOT NULL
+                OR EsExterno = 1 AND IdCliente IS NULL));
         INSERT Clientes.Cliente (IdCliente, IdEntidad, FechaNacimiento)
         SELECT c.Id, e.Id, '19900101'
         FROM (VALUES (1),(2),(3),(4),(5)) AS c(Id) CROSS JOIN (VALUES (41),(42)) AS e(Id);
@@ -211,7 +213,7 @@ def test_enlaza_a_los_garantes_que_ya_son_clientes_de_su_cooperativa(bd):
         base._entidad(bd, cooperativa)
         filas = bd.execute("""
             SELECT IdGarante, IdCliente FROM Credito.Garante
-            WHERE EsExterno = 1 AND FechaConsentimiento IS NOT NULL""").fetchall()
+            WHERE FechaConsentimiento = '20261201'""").fetchall()
         return {f.IdGarante: f.IdCliente for f in filas}
 
     # Sin enlazar: pasaporte sin país, cliente eliminado, otro nacimiento, otra cooperativa
@@ -224,11 +226,13 @@ def test_enlaza_a_los_garantes_que_ya_son_clientes_de_su_cooperativa(bd):
     # Un garante no puede apuntar a una ficha que no es de su cooperativa
     base._entidad(bd, 41)
     with pytest.raises(pyodbc.IntegrityError, match="FK_Garante_FichaCliente"):
-        bd.execute("UPDATE Credito.Garante SET IdCliente = 77 WHERE IdGarante = 15")
+        bd.execute(
+            "UPDATE Credito.Garante SET IdCliente = 77, EsExterno = 0 WHERE IdGarante = 15"
+        )
 
+    # Revertir no suelta un enlace correcto
     bd.execute(_sql(ENLACE, "down"))
-    assert enlaces(41) == {10: None, 11: None, 16: None} | sueltos
-    assert enlaces(42) == en_42
+    assert enlaces(41) == {10: 1, 11: 2, 16: 1} | sueltos
 
 
 def test_una_clave_vigente_del_garante_se_conserva(bd):
@@ -311,8 +315,6 @@ def test_las_fichas_unidas_quedan_por_cooperativa_y_no_se_modifican(bd):
     with pytest.raises(pyodbc.Error, match="58444"):
         bd.execute(_sql(FUSIONES, "down"))
     base._entidad(bd, 41)
-    with pytest.raises(pyodbc.Error, match="58444"):
-        bd.execute(_sql(ENLACE, "down"))
     assert base._contar(bd, "Clientes.PersonaFusion") == 3
 
 

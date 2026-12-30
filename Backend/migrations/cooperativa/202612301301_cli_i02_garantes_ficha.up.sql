@@ -1,6 +1,7 @@
 -- multientidad: por-entidad
 /* #931 · Enlaza a cada garante externo con su ficha cuando esa persona ya es cliente de la misma
-   entidad. Sigue siendo externo y conserva su consentimiento: cambia el vínculo, no la finalidad.
+   entidad. Con ficha deja de ser externo (CK_Garante_Origen). Conserva su registro, sus créditos y
+   la fecha de su consentimiento: cambia el vínculo, no la finalidad.
    El pasaporte se omite porque el garante no guarda el país que lo emitió. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -11,7 +12,7 @@ IF @entidad IS NULL
     THROW 58440, N'Falta la entidad de la migracion.', 1;
 IF OBJECT_ID(N'Clientes.PersonaFusion', N'U') IS NULL
     THROW 58441, N'Aplique antes 202612301300_cli_i02_identidad_fusiones.', 1;
-UPDATE g SET IdCliente = f.IdCliente
+UPDATE g SET IdCliente = f.IdCliente, EsExterno = 0
 FROM Credito.Garante AS g
 CROSS APPLY (SELECT UPPER(TRIM(g.Identificacion)) AS Numero) AS n
 CROSS APPLY (

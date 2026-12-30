@@ -20,12 +20,16 @@ identificador de la persona es `IdCliente`, que no sale de ningún dato personal
 
 ## Garantes con ficha
 
-`Credito.Garante.IdCliente` apunta a una ficha de la misma entidad (`FK_Garante_FichaCliente`).
+`Credito.Garante.IdCliente` apunta a una ficha de la misma entidad (`FK_Garante_Cliente`; si una base
+no la tiene, la migración agrega `FK_Garante_FichaCliente`). `CK_Garante_Origen` admite dos casos:
 
-- `EsExterno = 0`: se registró como garante a partir de su ficha.
-- `EsExterno = 1` sin `IdCliente`: todavía no es cliente.
-- `EsExterno = 1` con `IdCliente`: se registró como externo y también es cliente. Conserva sus
-  datos de garante, su consentimiento y su finalidad.
+- `EsExterno = 1` sin `IdCliente`: no es cliente.
+- `EsExterno = 0` con `IdCliente`: es cliente.
+
+El garante externo que se hace cliente pasa del primero al segundo en su mismo registro. Conserva sus
+créditos y la fecha del consentimiento que dio como garante (`FechaConsentimiento`), que quien se
+registró desde su ficha no tiene. Desde entonces se le aplican las reglas de un garante cliente: su
+nacimiento y su consentimiento se leen de la ficha, y para respaldar otro crédito debe estar activo.
 
 `202612301301` enlaza a los que ya coinciden por cédula o RUC; la cédula y su RUC (cédula + 001)
 cuentan como la misma persona. Deja sin enlazar, para que lo
@@ -70,8 +74,8 @@ la repetida, la solicitud, quién la pidió, quién la aprobó, el motivo y qué
 3. `scripts/sql/multientidad/verificar_cli_i02.sql` revisa el resultado, solo lectura.
 
 Se detienen sin cambiar nada si hay documentos repetidos en una entidad (58442) o un garante que
-apunta a una ficha inexistente. Se revierten en orden contrario y solo mientras no haya fichas
-unidas (58444).
+apunta a una ficha inexistente. La primera se revierte solo mientras no haya fichas unidas (58444).
+La segunda no deshace los enlaces, porque siguen siendo correctos sin el resto del cambio.
 
 ## Pendiente
 
