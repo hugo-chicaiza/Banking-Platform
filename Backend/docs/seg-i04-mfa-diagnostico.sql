@@ -69,13 +69,23 @@ BEGIN
 END;
 IF DB_NAME()=N'CooperativaDB' AND ISNULL(@e,0)>0
 BEGIN
+ -- OPENJSON distingue ausencia, null (0), objeto (5) y lista (4).
+ -- Varias filas por valor indican claves repetidas. Revisar antes de proponer.
  SELECT @e AS IdEntidad,p.Clave,p.TipoDato,p.EsSensible,p.AdmiteAgencia,p.Estado,v.VigenciaDesde,
  v.VigenciaHasta,ISJSON(v.Valor) AS JsonValido,
  JSON_VALUE(CASE WHEN ISJSON(v.Valor)=1 THEN v.Valor END,'$.activa') AS Activa,
- JSON_QUERY(CASE WHEN ISJSON(v.Valor)=1 THEN v.Valor END,'$.politica.excepcion_authkit') AS Perfiles
+ DATALENGTH(v.Valor) AS BytesActuales, pol.[type] AS TipoPolitica,
+ exc.[type] AS TipoExcepcion, futuras.Total AS IniciosFuturos
  FROM Parametros.Parametro p LEFT JOIN Parametros.ParametroValor v ON p.IdParametro=v.IdParametro
  AND v.IdEntidad=@e AND v.IdAgencia IS NULL AND v.Estado='A' AND v.VigenciaDesde<=@hoy
  AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta>=@hoy)
+ OUTER APPLY (SELECT [type],[value] FROM OPENJSON(
+   CASE WHEN ISJSON(v.Valor)=1 THEN v.Valor ELSE N'{}' END) WHERE [key]=N'politica') pol
+ OUTER APPLY (SELECT [type] FROM OPENJSON(
+   CASE WHEN pol.[type]=5 THEN pol.[value] ELSE N'{}' END) WHERE [key]=N'excepcion_authkit') exc
+ CROSS APPLY (SELECT COUNT_BIG(*) AS Total FROM Parametros.ParametroValor f
+   WHERE f.IdParametro=p.IdParametro AND f.IdEntidad=@e AND f.IdAgencia IS NULL
+   AND f.Estado='A' AND f.VigenciaDesde>@hoy) futuras
  WHERE p.Clave='SEG_POLITICA_ROLES';
 END;
 IF ISNULL(@e,0)<=0 SELECT 'FALTA_CONTEXTO_DE_ENTIDAD' AS Diagnostico;
