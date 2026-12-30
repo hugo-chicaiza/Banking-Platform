@@ -139,9 +139,8 @@ def generar(base: str, origen: str, trabajo: Path) -> list[tuple[str, str, str |
         f"/OutputPath:{crudo}",
     )
     guion = SALIDA / f"{base}.sql"
-    guion.write_text(
-        guion_aplicable(crudo.read_text(encoding="utf-8-sig")), encoding="utf-8"
-    )
+    # Los saltos de línea van tal cual: dentro de un módulo forman parte de su texto
+    guion.write_bytes(guion_aplicable(crudo.read_bytes().decode("utf-8-sig")).encode())
     contenedor = os.environ["SQL_CONTAINER"]
     _ejecutar(["docker", "cp", str(guion), f"{contenedor}:/tmp/{base}.sql"], "copiar")
     _sqlcmd("-d", "master", "-v", f"DatabaseName={vacia}", "-i", f"/tmp/{base}.sql")  # nosec B108
