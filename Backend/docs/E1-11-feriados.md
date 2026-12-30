@@ -48,6 +48,8 @@ la que marca su `FechaContable`: el cierre, la caja y los créditos la leen igua
   ya cerró ese día, no se escribe en ninguna y el mensaje empieza con su nombre.
 - **`idFeriado` es el de la copia propia**, distinto en cada cooperativa. El `GET` no cambia.
 - **Una cooperativa sin calendario** no recibe la copia en ese momento: le llega con la siembra.
+- **Los de 2027** los carga la migración `202612301400`, con `RegistradoPor = 0`, junto con el
+  calendario de ese año ([AC-02](AC-02-fecha-contable.md)).
 - **Auditoría:** queda un solo `PAR_FERIADO_EDITADO`, en la cooperativa de quien actúa, con el
   número de cooperativas.
 - **Sin la migración `202612292000`** todo sigue como antes: cada cooperativa registra los suyos y
