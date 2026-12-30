@@ -163,6 +163,9 @@ regla registra `PRD_CONDICION_PROGRAMADA` al aplicarse.
   puede modificar ni borrar el historial.
 - **Reversión:** devuelve las dos restricciones de `Feriado` y quita las tablas. Se niega si hay
   reglas, series o feriados que la estructura anterior no admite.
+- `202612301500_par_i03_marca_feriados` pasa la marca `par_i03_ampliada` de esa unicidad a la tabla:
+  el generador de la fase 3 no admite propiedades extendidas en claves ni índices de tablas propias.
+  Para volver atrás se revierte antes que `202612281800`.
 
 **Antes y después de aplicarla:** `scripts/sql/multientidad/verificar_par_i03.sql`, de solo lectura.
 La segunda consulta muestra las dos restricciones de `Feriado`, cuya definición no está en el
