@@ -107,7 +107,9 @@ def entorno(monkeypatch):
 
 # REQ asvs 7.4.2
 @pytest.mark.parametrize("datos", [ALTA, CAMBIO, BAJA])
-def test_movimiento_aprobado(entorno, datos):
+def test_movimiento_aprobado(entorno, datos, caplog):
+    from app.core.trazabilidad import en_traza
+
     motor, conn = entorno
     m = d.Movimiento.model_validate(datos)
     destino = m.objetivo()
@@ -133,7 +135,11 @@ def test_movimiento_aprobado(entorno, datos):
         motor.connect.return_value.__enter__.return_value.scalars.return_value.all.return_value = [
             20
         ]
-        assert d.sincronizar().modificados == 1
+        with en_traza("traza-exito"), caplog.at_level("INFO"):
+            assert d.sincronizar().modificados == 1
+        evento = cast(Mock, d.audit.registrar_en_transaccion).call_args.args[1]
+        assert evento.correlacion == "traza-exito"
+        assert "entidad=1 solicitud=20 resultado=Exitoso" in caplog.text
     assert (
         cast(Mock, d.audit.registrar_en_transaccion)
         .call_args.args[1]
@@ -141,6 +147,32 @@ def test_movimiento_aprobado(entorno, datos):
         == 20
     )
     assert cast(Mock, d.acceso_personal.evento).call_args.args[-1] == (datos != ALTA)
+
+
+def test_trazas_independientes_fuera_de_peticion(entorno, monkeypatch):
+    from app.core.config.logs import trace_id_actual
+    from app.core.trazabilidad import SIN_TRAZA
+
+    _, conn = entorno
+    token = trace_id_actual.set(SIN_TRAZA)
+    try:
+        d._finalizar(conn, 7, 19, "Baja")
+        baja = cast(Mock, d.audit.registrar_en_transaccion).call_args.args[1]
+        assert trace_id_actual.get() == SIN_TRAZA
+        monkeypatch.setattr(d, "_pendientes", lambda: [20])
+        monkeypatch.setattr(d, "_sincronizar", Mock(side_effect=ValueError))
+        registro = Mock()
+        monkeypatch.setattr(d.audit, "registrar", registro)
+        for _ in range(2):
+            assert d.sincronizar().errores == 1
+            assert trace_id_actual.get() == SIN_TRAZA
+        ids = {
+            baja.correlacion,
+            *(c.args[0].correlacion for c in registro.call_args_list),
+        }
+        assert len(ids) == 3 and not ids.intersection({None, SIN_TRAZA})
+    finally:
+        trace_id_actual.reset(token)
 
 
 def test_sin_comprobante_no_sincroniza(entorno):
@@ -494,3 +526,220 @@ def test_alta_persona_solo_en_detalle_para_decisor(entorno):
         ).persona
         is None
     )
+
+
+def test_cambio_vencido_se_audita_despues_de_revertir(entorno, monkeypatch, caplog):
+    from app.core.trazabilidad import en_traza
+
+    motor, conn = entorno
+    datos = CAMBIO | {
+        "desde": "2001-01-01T08:00:00-05:00",
+        "hasta": "2001-01-02T08:00:00-05:00",
+        "soporte": False,
+    }
+    destino = d.Movimiento.model_validate(datos).objetivo()
+    fila = ("user_7", "Activo", "CAJERO", 2, None, None, False)
+    lectura = conn.execute.return_value.one_or_none
+    lectura.return_value = fila
+    prueba = congelar(
+        {"cambio": datos, "version": d.Directorio().version(conn, destino)}
+    )
+    lectura.side_effect = [
+        SimpleNamespace(
+            Contenido=prueba.texto,
+            HashContenido=prueba.huella,
+            SolicitadoPor="1",
+            ResueltoPor="2",
+            IdObjetivo=destino.id,
+            IdInternoSolicitante=1,
+            IdInternoResolutor=2,
+            IdEncargo=None,
+        ),
+        fila,
+    ]
+    motor.connect.return_value.__enter__.return_value.scalars.return_value.all.return_value = [
+        20
+    ]
+
+    def registrar(evento):
+        assert motor.begin.return_value.__exit__.call_args.args[0] is HTTPException
+        assert evento.resultado == "Fallido"
+        assert evento.id_registro == "20"
+        assert evento.correlacion == "traza-prueba"
+        assert evento.descripcion == "VIGENCIA_AGOTADA"
+
+    registro = Mock(side_effect=registrar)
+    monkeypatch.setattr(d.audit, "registrar", registro)
+    with en_traza("traza-prueba"):
+        resultado = d.sincronizar()
+    assert (resultado.procesados, resultado.modificados, resultado.errores) == (1, 0, 1)
+    registro.assert_called_once()
+    assert "entidad=1" in caplog.text and "VIGENCIA_AGOTADA" in caplog.text
+    cast(Mock, d.service._aplicar_rol_en_workos).assert_not_called()
+    cast(Mock, d.acceso_personal.evento).assert_not_called()
+    cast(Mock, d.audit.registrar_en_transaccion).assert_not_called()
+
+
+def test_fallos_sin_detalles_y_revocacion_separada(entorno, monkeypatch, caplog):
+    motor, _ = entorno
+    motor.connect.return_value.__enter__.return_value.scalars.return_value.all.return_value = [
+        20,
+        21,
+        22,
+    ]
+    registro = Mock()
+    monkeypatch.setattr(d.audit, "registrar", registro)
+    monkeypatch.setattr(
+        d,
+        "_sincronizar",
+        Mock(
+            side_effect=[
+                HTTPException(409, {"code": "privado", "message": "privado"}),
+                d.SQLAlchemyError("privado"),
+                ValueError("privado"),
+            ]
+        ),
+    )
+    monkeypatch.setattr(d.acceso_personal, "despachar", lambda: 2)
+    assert d.sincronizar().errores == 5
+    eventos = [c.args[0] for c in registro.call_args_list]
+    assert [e.descripcion for e in eventos] == [
+        "OPERACION_RECHAZADA",
+        "ERROR_SQL",
+        "DATOS_INVALIDOS",
+        "REVOCACION_PENDIENTE",
+    ]
+    assert eventos[-1].id_registro is None
+    assert len({e.correlacion for e in eventos}) == 1
+    assert "privado" not in caplog.text + repr(eventos)
+
+
+EXPIRAR = {
+    "accion": "Cambio",
+    "usuario": 7,
+    "roles": ["CAJERO"],
+    "hasta": "2001-01-02T08:00:00-05:00",
+}
+
+
+@pytest.mark.parametrize(
+    "caso", ["nuevo", "historico", "sin_foto", "sin_fila", "ultimo_admin"]
+)
+def test_expiracion_solo_acorta_el_fin(entorno, monkeypatch, caso):
+    from datetime import datetime
+
+    _, conn = entorno
+    foto = ("user_7", "Activo", "CAJERO", 2, None, None, False)
+    lectura = conn.execute.return_value.one_or_none
+    lectura.return_value = foto
+    destino = d.Movimiento.model_validate(EXPIRAR).objetivo()
+    plan = d.Directorio().preparar(conn, destino, EXPIRAR, date.today())
+    assert plan.despues["expiracionRetroactiva"] is True
+    if caso == "historico":
+        del plan.despues["expiracionRetroactiva"]
+    prueba = congelar(
+        {
+            "cambio": EXPIRAR,
+            "version": plan.version,
+            "antes": None if caso == "sin_foto" else plan.antes,
+            "despues": plan.despues,
+        }
+    )
+    lectura.side_effect = [
+        SimpleNamespace(
+            Contenido=prueba.texto,
+            HashContenido=prueba.huella,
+            SolicitadoPor="1",
+            ResueltoPor="2",
+            IdObjetivo=destino.id,
+            IdInternoSolicitante=1,
+            IdInternoResolutor=2,
+            IdEncargo=None,
+        ),
+        foto,
+    ]
+    conn.execute.return_value.rowcount = int(caso != "sin_fila")
+    ultimo = Mock(side_effect=HTTPException(409) if caso == "ultimo_admin" else None)
+    monkeypatch.setattr(d.service, "_validar_ultimo_admin", ultimo)
+    roles = Mock()
+    monkeypatch.setattr(d.repository, "actualizar_rol", roles)
+    if caso == "nuevo":
+        assert d._sincronizar(20)
+        ultimo.assert_called_once()
+        sql, params = conn.execute.call_args_list[-2].args
+        assert "SET VigenteHastaUTC=:h" in str(sql)
+        assert params == {"e": 1, "u": 7, "h": datetime(2001, 1, 2, 13)}
+        cast(Mock, d.acceso_personal.evento).assert_called_once_with(
+            conn, 7, "Cambio", True
+        )
+        cast(Mock, d.audit.registrar_en_transaccion).assert_called_once()
+    else:
+        with pytest.raises(HTTPException) as error:
+            d._sincronizar(20)
+        assert error.value.status_code == 409
+        cast(Mock, d.acceso_personal.evento).assert_not_called()
+        cast(Mock, d.audit.registrar_en_transaccion).assert_not_called()
+    roles.assert_not_called()
+    cast(Mock, d.service._aplicar_rol_en_workos).assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "caso", ["alta", "roles", "soporte", "desde", "extension", "igual"]
+)
+def test_rechaza_periodo_vencido_no_restrictivo(entorno, caso):
+    from datetime import datetime
+
+    _, conn = entorno
+    datos = dict(EXPIRAR)
+    if caso == "alta":
+        datos = ALTA | {"hasta": EXPIRAR["hasta"]}
+    if caso == "roles":
+        datos["roles"] = ["ADMIN"]
+    fin = {"extension": datetime(2000, 1, 1), "igual": datetime(2001, 1, 2, 13)}.get(
+        caso
+    )
+    inicio = datetime(1999, 1, 1) if caso in ("desde", "soporte") else None
+    if caso == "soporte":
+        datos["desde"] = "1999-01-01T00:00:00Z"
+    conn.execute.return_value.one_or_none.return_value = (
+        "user_7",
+        "Activo",
+        "CAJERO",
+        2,
+        inicio,
+        fin,
+        caso == "soporte",
+    )
+    destino = d.Movimiento.model_validate(datos).objetivo()
+    with pytest.raises(HTTPException) as error:
+        d.Directorio().preparar(conn, destino, datos, date.today())
+    assert d._motivo(error.value) == "VIGENCIA_AGOTADA"
+
+
+@pytest.mark.parametrize("fase", ["lectura", "movimiento", "despacho"])
+def test_fallo_de_lote_conserva_traza_y_entidad(entorno, monkeypatch, caplog, fase):
+    from app.core.trazabilidad import en_traza
+
+    registro = Mock()
+    monkeypatch.setattr(d.audit, "registrar", registro)
+    fallo = RuntimeError("privado")
+    monkeypatch.setattr(
+        d,
+        "_pendientes",
+        Mock(return_value=[20], side_effect=fallo if fase == "lectura" else None),
+    )
+    monkeypatch.setattr(
+        d,
+        "_sincronizar",
+        Mock(return_value=False, side_effect=fallo if fase == "movimiento" else None),
+    )
+    monkeypatch.setattr(d.acceso_personal, "despachar", Mock(side_effect=fallo))
+    for entidad in (1, 2):
+        monkeypatch.setattr(d, "id_actual", Mock(return_value=entidad))
+        with en_traza(f"traza-{entidad}"), pytest.raises(RuntimeError):
+            d.sincronizar()
+        evento = registro.call_args.args[0]
+        assert evento.correlacion == f"traza-{entidad}"
+        assert evento.id_registro == ("20" if fase == "movimiento" else None)
+        assert f"entidad={entidad} " in caplog.text
+    assert "privado" not in caplog.text + repr(registro.call_args_list)
