@@ -33,9 +33,10 @@ from app.modules.clientes.representacion_empresarial import (
 )
 from app.modules.clientes.schemas import (
     DatosAltaCliente,
-    EmailPrincipal,
+    EmailNuevo,
+    NombrePersona,
+    RazonSocial,
     RiesgoCreate,
-    TextoCliente,
 )
 from app.modules.clientes.visibilidad import ficha_completa
 from app.modules.parametros import general
@@ -96,9 +97,11 @@ class RelevoTutor(AltaTutor):
 class ClienteAlta(DatosAltaCliente):
     # Pydantic restringe los campos comunes según el tipo de alta.
     tipo_cliente: Literal["Natural"]  # pyright: ignore[reportIncompatibleVariableOverride]
-    nombres: TextoCliente  # pyright: ignore[reportIncompatibleVariableOverride]
+    nombres: NombrePersona  # pyright: ignore[reportIncompatibleVariableOverride]
+    apellidos: NombrePersona | None = None
+    nombre_comercial: RazonSocial | None = None
     fecha_nacimiento: date  # pyright: ignore[reportIncompatibleVariableOverride]
-    email: EmailPrincipal | None = None
+    email: EmailNuevo | None = None
     tutor: AltaTutor | None = None
     # E5-06: la verificación de antecedentes es parte del alta; con ella se decide si el
     # cliente queda activo, pasa a revisión del supervisor o queda rechazado
@@ -111,7 +114,9 @@ class ClienteAltaEmpresarial(DatosAltaCliente):
     nombres: None = None  # pyright: ignore[reportIncompatibleVariableOverride]
     fecha_nacimiento: None = None  # pyright: ignore[reportIncompatibleVariableOverride]
     fecha_constitucion: date
-    email: EmailPrincipal
+    razon_social: RazonSocial | None = None
+    nombre_comercial: RazonSocial | None = None
+    email: EmailNuevo
     representacion: ReglaRepresentacion | None = None
     consentimiento_empresarial: ConsentimientoEmpresarial
 

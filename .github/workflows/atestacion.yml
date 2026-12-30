@@ -1,0 +1,70 @@
+# Atestación firmada de lo que se publica: procedencia del paquete y su SBOM (ASVS 15.1.2).
+# La llaman los tres despliegues. El despliegue no depende de este trabajo.
+# Verificar:  gh attestation verify paquete.tar --repo <dueño>/<repositorio> --source-ref refs/heads/main
+#             --signer-workflow <dueño>/<repositorio>/.github/workflows/atestacion.yml
+name: Atestación
+
+on:
+  workflow_call:
+    inputs:
+      obligatoria:
+        description: Si es falso, un fallo aquí no deja la ejecución en rojo
+        type: boolean
+        default: false
+
+jobs:
+  atestar:
+    name: Atestar paquete y SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.obligatoria }}
+    permissions:
+      contents: read
+      id-token: write # firma con la identidad del flujo
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Descargar el paquete que se despliega
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-app
+          path: ${{ runner.temp }}/paquete
+
+      # Un solo archivo, reproducible a partir del mismo contenido
+      - name: Empaquetar
+        run: tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf paquete.tar -C "$RUNNER_TEMP/paquete" .
+
+      - name: Lista de componentes (SBOM CycloneDX)
+        run: |
+          python -m venv "$RUNNER_TEMP/auditoria"
+          "$RUNNER_TEMP/auditoria/bin/pip" install --require-hashes --only-binary :all: -r Backend/requirements-dev.txt
+          "$RUNNER_TEMP/auditoria/bin/pip-audit" --strict --vulnerability-service osv -r Backend/requirements.txt \
+            -f cyclonedx-json -o sbom-backend.cdx.json || test -s sbom-backend.cdx.json
+
+      - name: Procedencia del paquete
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: paquete.tar
+
+      - name: SBOM firmado del paquete
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: paquete.tar
+          sbom-path: sbom-backend.cdx.json
+
+      - name: Conservar lo atestado
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-atestado
+          path: |
+            paquete.tar
+            sbom-backend.cdx.json
+          if-no-files-found: error
+          retention-days: 90

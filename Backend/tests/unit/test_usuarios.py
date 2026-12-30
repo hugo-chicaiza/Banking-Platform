@@ -774,7 +774,11 @@ def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch, conn):
     token = aprobacion_alta._invitacion.set(None)
     try:
         aprobacion_alta.AltaUsuario().aplicar(
-            conn, aprobacion_alta.objetivo(datos), NUEVO, actor.sujeto, 17
+            conn,
+            aprobacion_alta.objetivo(datos),
+            NUEVO | {"nombres": "A"},
+            actor.sujeto,
+            17,
         )
         assert aprobacion_alta._invitacion.get() == aprobacion_alta.InvitacionAplicada(
             17, "org_1", "inv_1"
@@ -782,6 +786,14 @@ def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch, conn):
     finally:
         aprobacion_alta._invitacion.reset(token)
     assert llamadas == ["insertar", "invitar"]
+
+
+def test_nombre_guardado_sin_la_forma_nueva_no_impide_editar(client, base):
+    base.usuarios[2]["Nombres"] = "A"
+    r = client.patch(f"{BASE}/2", json={"nombres": "A", "apellidos": "López Gil"})
+    assert r.status_code == 200, r.text
+    r = client.patch(f"{BASE}/2", json={"nombres": "B"})
+    assert r.status_code == 422 and r.json()["code"] == "DATOS_INVALIDOS"
 
 
 # --- AUT-05 ------------------------------------------------------------------------
