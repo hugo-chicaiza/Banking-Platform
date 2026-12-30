@@ -9,6 +9,7 @@ from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.modules.catalogos import vigencia_ubicaciones, vigencias
+from app.modules.clientes.parecidos import numero_nacional, patrones_sonido
 from app.modules.clientes.schemas import ClienteCreate
 from app.modules.parametros.service import hoy
 
@@ -456,6 +457,7 @@ def consultar_clientes(
     nombre: str | None = None,
     identificacion: str | None = None,
     email: str | None = None,
+    telefono: str | None = None,
     id_agencia_registro: str | None = None,
     tipo_cliente: str | None = None,
     estado: str | None = None,
@@ -469,6 +471,8 @@ def consultar_clientes(
 
     El LEFT JOIN conserva el conteo cuando la página no contiene clientes.
     ROW_NUMBER agrega IdCliente como desempate para una paginación estable.
+    Con nombre, primero van los que lo llevan tal cual y después los que suenan parecido
+    (CLI-I02.4); el orden pedido se aplica dentro de cada grupo.
     """
     filas = _rows(
         conn,
@@ -495,6 +499,7 @@ def consultar_clientes(
                    FechaEmailVerificado AS fecha_email_verificado,
                    IdAgenciaRegistro AS id_agencia_registro,
                    ROW_NUMBER() OVER (ORDER BY
+                       tal_cual DESC,
                        CASE WHEN :campo = 'IdCliente' AND :direccion = 'asc'
                             THEN IdCliente END ASC,
                        CASE WHEN :campo = 'IdCliente' AND :direccion = 'desc'
@@ -530,17 +535,50 @@ def consultar_clientes(
                        IdCliente ASC
                    ) AS numero_fila
             FROM Clientes.Cliente
+            -- E5-05: inicio de cualquier palabra, sin acentos ni mayúsculas (columna
+            -- NombreBusqueda en Latin1_General_CI_AI); comodines escapados.
+            CROSS APPLY (
+                SELECT CASE WHEN :nombre_inicio IS NULL
+                              OR NombreBusqueda LIKE :nombre_inicio ESCAPE '\\'
+                              OR NombreBusqueda LIKE :nombre_palabra ESCAPE '\\'
+                            THEN 1 ELSE 0 END AS tal_cual
+            ) AS nombre
+            -- CLI-I02.4: el nombre como suena, con las reglas de parecidos.py.
+            CROSS APPLY (
+                SELECT REPLACE(REPLACE(REPLACE(
+                  REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                  REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                  REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                  TRANSLATE((' ' + NombreBusqueda) COLLATE Latin1_General_BIN2,
+                    'ÁÀÂÄÃÉÈÊËÍÌÎÏÓÒÔÖÕÚÙÛÜÑÇZVWY$%_[]^.,-/&()''',
+                    'AAAAAEEEEIIIIOOOOOUUUUNSSBBI              ')
+                  , 'CHR', 'KR'), 'CH', '$'), 'PH', 'F'), 'H', '')
+                  , 'QU', 'K'), 'Q', 'K'), 'LL', 'I'), 'CE', 'SE')
+                  , 'CI', 'SI'), 'C', 'K'), 'GE', 'JE'), 'GI', 'JI')
+                  , ' X', ' J'), 'DD', 'D'), 'FF', 'F'), 'KK', 'K')
+                  , 'MM', 'M'), 'NN', 'N'), 'PP', 'P'), 'SS', 'S')
+                  , 'TT', 'T') AS clave
+            ) AS sonido
             WHERE (:id_cliente IS NULL OR IdCliente = :id_cliente)
               AND (:identificacion IS NULL OR Identificacion = :identificacion)
               AND (:email IS NULL OR Email = :email)
               AND (:agencia IS NULL OR IdAgenciaRegistro = :agencia)
               AND (:tipo_cliente IS NULL OR TipoCliente = :tipo_cliente)
               AND (:estado IS NULL OR Estado = :estado)
-              -- E5-05: inicio de cualquier palabra, sin acentos ni mayúsculas (columna
-              -- NombreBusqueda en Latin1_General_CI_AI); comodines escapados.
-              AND (:nombre_inicio IS NULL
-                   OR NombreBusqueda LIKE :nombre_inicio ESCAPE '\\'
-                   OR NombreBusqueda LIKE :nombre_palabra ESCAPE '\\')
+              -- Solo dígitos y por el final: el prefijo del país o el 0 no importan.
+              AND (:telefono IS NULL
+                   OR REPLACE(TRANSLATE(TelefonoCelular, '+-(). ', '      '), ' ', '')
+                      LIKE :telefono
+                   OR REPLACE(TRANSLATE(TelefonoConvencional, '+-(). ', '      '), ' ', '')
+                      LIKE :telefono)
+              -- Parecido: cada palabra buscada empieza alguna del nombre, en cualquier orden.
+              AND (tal_cual = 1
+                   OR (clave LIKE :sonido_1
+                       AND (:sonido_2 IS NULL OR clave LIKE :sonido_2)
+                       AND (:sonido_3 IS NULL OR clave LIKE :sonido_3)
+                       AND (:sonido_4 IS NULL OR clave LIKE :sonido_4)
+                       AND (:sonido_5 IS NULL OR clave LIKE :sonido_5)
+                       AND (:sonido_6 IS NULL OR clave LIKE :sonido_6)))
         )
         SELECT p.*, t.total
         FROM (SELECT COUNT(*) AS total FROM Filtrados) AS t
@@ -552,6 +590,11 @@ def consultar_clientes(
             "id_cliente": id_cliente,
             "nombre_inicio": None if nombre is None else patron_inicio(nombre),
             "nombre_palabra": None if nombre is None else "% " + patron_inicio(nombre),
+            **{
+                f"sonido_{i}": patron
+                for i, patron in enumerate(patrones_sonido(nombre), start=1)
+            },
+            "telefono": None if telefono is None else "%" + numero_nacional(telefono),
             "identificacion": identificacion,
             "email": email,
             "agencia": id_agencia_registro,
