@@ -1396,6 +1396,24 @@ ROLES_POR_RUTA.update(
         ("POST", "/api/v1/reportes/{codigo}/vista"): AUTH,
         ("POST", "/api/v1/reportes/{codigo}/exportacion"): AUTH,
         # E8-08: monitor de tareas programadas
+        ("GET", "/api/v1/sistema/absorciones"): ("ADMIN", "CONTADOR"),
+        ("POST", "/api/v1/sistema/absorciones"): ("ADMIN", "CONTADOR"),
+        ("GET", "/api/v1/sistema/absorciones/{idAbsorcion}/equivalencias"): (
+            "ADMIN",
+            "CONTADOR",
+        ),
+        ("PUT", "/api/v1/sistema/absorciones/{idAbsorcion}/equivalencias"): (
+            "ADMIN",
+            "CONTADOR",
+        ),
+        ("PUT", "/api/v1/sistema/absorciones/{idAbsorcion}/anexos/{anexo}"): (
+            "ADMIN",
+            "CONTADOR",
+        ),
+        ("GET", "/api/v1/sistema/absorciones/{idAbsorcion}/simulacion"): (
+            "ADMIN",
+            "CONTADOR",
+        ),
         ("GET", "/api/v1/sistema/lotes"): ("ASESOR", "ADMIN"),
         ("POST", "/api/v1/sistema/lotes"): ("ASESOR", "ADMIN"),
         ("GET", "/api/v1/sistema/lotes/definiciones"): ("ASESOR", "ADMIN"),
