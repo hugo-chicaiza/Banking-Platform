@@ -10,10 +10,11 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import Connection, create_engine, text
 
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
-from app.modules.contabilidad.cierre_lotes import Avance, procesar_lote
+from app.modules.contabilidad.cierre_lotes import Avance, procesar_lote, publicar_cierre
 from scripts.generar_aislamiento import _base, politicas
 
 pytestmark = pytest.mark.skipif(
@@ -77,7 +78,14 @@ def _preparar(conn, nombre):
         CREATE TABLE Contabilidad.FechaContable(IdFechaContable int NOT NULL PRIMARY KEY);
         CREATE TABLE Contabilidad.CierreDiario (
             IdEntidad smallint NOT NULL,IdFechaContable int NOT NULL,Estado varchar(10) NOT NULL,
+            FechaCierre datetime2 NULL, CerradoPor int NULL, NumeroAsientos int NULL,
+            TotalDebitos decimal(18,2) NULL, TotalCreditos decimal(18,2) NULL,
             PRIMARY KEY(IdEntidad,IdFechaContable)
+        );
+        CREATE TABLE Contabilidad.AsientoContable (
+            IdEntidad smallint NOT NULL, IdAsiento int NOT NULL, IdFechaContable int NOT NULL,
+            Estado varchar(16) NOT NULL, TotalDebito decimal(18,2) NOT NULL,
+            TotalCredito decimal(18,2) NOT NULL, PRIMARY KEY(IdEntidad,IdAsiento)
         );
         CREATE TABLE Contabilidad.LoteCuentaQA (
             IdEntidad smallint NOT NULL,IdCuenta int NOT NULL,
@@ -89,7 +97,8 @@ def _preparar(conn, nombre):
             PRIMARY KEY(IdEntidad,IdCuenta)
         );
         INSERT Contabilidad.FechaContable VALUES(5);
-        INSERT Contabilidad.CierreDiario VALUES(41,5,'EN_CIERRE'),(42,5,'EN_CIERRE');
+        INSERT Contabilidad.CierreDiario(IdEntidad,IdFechaContable,Estado)
+        VALUES(41,5,'EN_CIERRE'),(42,5,'EN_CIERRE');
         WITH orden AS (
             SELECT 1 AS n UNION ALL SELECT n+1 FROM orden WHERE n<50000
         )
@@ -105,7 +114,12 @@ def _preparar(conn, nombre):
                 "grupo": "Propia",
                 "tipo": "smallint",
             }
-            for nombre_tabla in ("CierreDiario", "LoteCuentaQA", "LoteAsientoQA")
+            for nombre_tabla in (
+                "CierreDiario",
+                "LoteCuentaQA",
+                "LoteAsientoQA",
+                "AsientoContable",
+            )
         ]
     )
     conn.execute(sql["10_politica_Contabilidad.up.sql"])
@@ -176,7 +190,8 @@ def test_lotes_de_50000_claves_reanudables_y_atomicos(motor_cierre):
                 assert rival.estado == "OCUPADO"
             finally:
                 continuar.set()
-            assert futuro.result(timeout=8).procesados == 2000
+            final = futuro.result(timeout=8)
+            assert final.procesados == 2000
 
         mayor = 0.0
         for _ in range(50):
@@ -211,3 +226,73 @@ def test_lotes_de_50000_claves_reanudables_y_atomicos(motor_cierre):
         separado = procesar_lote(motor, 5, etapa, _asentar, limite=1000)
         assert (separado.estado, separado.procesados) == ("COMPLETA", 1)
     print(f"Lote sintético máximo medido: {mayor:.3f} s")
+
+
+def test_publicar_espera_etapas_y_confirma_solo_totales_cuadrados(motor_cierre):
+    etapas = frozenset({"ASIENTOS_QA", "INTERESES_QA"})
+
+    def listo(_conn, cursor, _limite):
+        return Avance(cursor, 0, True)
+
+    with en_entidad(Entidad(42)), motor_cierre.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT Contabilidad.AsientoContable VALUES (42,1,5,'CONTABILIZADO',99,99)"
+        )
+    with en_entidad(Entidad(41)):
+        procesar_lote(motor_cierre, 5, "ASIENTOS_QA", listo)
+        with (
+            pytest.raises(HTTPException, match="CIERRE_ETAPAS_PENDIENTES"),
+            motor_cierre.begin() as conn,
+        ):
+            publicar_cierre(conn, 5, etapas, 16)
+        procesar_lote(motor_cierre, 5, "INTERESES_QA", listo)
+        with motor_cierre.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT Contabilidad.AsientoContable VALUES (41,1,5,'CONTABILIZADO',50,40)"
+            )
+        with (
+            pytest.raises(HTTPException, match="CIERRE_DESCUADRADO"),
+            motor_cierre.begin() as conn,
+        ):
+            publicar_cierre(conn, 5, etapas, 16)
+        with motor_cierre.begin() as conn:
+            conn.exec_driver_sql(
+                "UPDATE Contabilidad.AsientoContable SET TotalCredito=50 WHERE IdAsiento=1"
+            )
+        with (
+            pytest.raises(RuntimeError, match="Fallo del registro"),
+            motor_cierre.begin() as conn,
+        ):
+            publicar_cierre(conn, 5, etapas, 16)
+            raise RuntimeError("Fallo del registro")
+        with motor_cierre.begin() as conn:
+            assert (
+                conn.exec_driver_sql(
+                    "SELECT Estado FROM Contabilidad.CierreDiario"
+                ).scalar_one()
+                == "EN_CIERRE"
+            )
+            resultado = publicar_cierre(conn, 5, etapas, 16)
+        assert (
+            resultado["numero_asientos"],
+            resultado["total_debitos"],
+            resultado["total_creditos"],
+        ) == (1, 50, 50)
+        with motor_cierre.begin() as conn:
+            assert publicar_cierre(conn, 5, etapas, 17) == resultado
+            assert (
+                conn.exec_driver_sql(
+                    "SELECT CerradoPor FROM Contabilidad.CierreDiario"
+                ).scalar_one()
+                == 16
+            )
+
+    with en_entidad(Entidad(42)), motor_cierre.begin() as conn:
+        assert (
+            conn.exec_driver_sql(
+                "SELECT Estado FROM Contabilidad.CierreDiario"
+            ).scalar_one()
+            == "EN_CIERRE"
+        )
+    with pytest.raises(HTTPException, match="ENTIDAD_NO_RESUELTA"):
+        procesar_lote(motor_cierre, 5, "ASIENTOS_QA", listo)
