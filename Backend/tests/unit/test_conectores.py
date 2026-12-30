@@ -326,7 +326,7 @@ def test_ruc_no_sale_en_la_traza_y_la_respuesta_debe_corresponder(registros):
         "respuesta",
         {"estado": "ACEPTADA", "ruc": otro_ruc, "estado_inscripcion": "ACTIVO"},
     )
-    transporte = SimpleNamespace(simulado=True, enviar=lambda _: falsa)
+    transporte: Any = SimpleNamespace(simulado=True, enviar=lambda _: falsa)
     with pytest.raises(RespuestaMalFormada):
         ConectorProveedor(SRI_CONTRIBUYENTE, transporte).ejecutar(consulta)
 
