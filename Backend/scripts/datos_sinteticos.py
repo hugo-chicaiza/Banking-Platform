@@ -29,6 +29,7 @@ entidad 2 que crea `probar_fuga` no es la sintética y aquí se rechaza).
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -75,7 +76,8 @@ from scripts.generar_aislamiento import TABLAS_SQL
 from scripts.verificar_aislamiento import _PREDICADOS_SQL, revisar
 
 ENTIDAD_A = 1
-ENTIDAD_B = 2
+# El ensayo la cambia cuando la copia ya trae otra cooperativa con ese número
+ENTIDAD_B = int(os.environ.get("ENSAYO_ENTIDAD_B", "2"))
 SOCIOS = 20
 # Provincia 99 no existe: no puede ser el RUC de nadie
 RUC_B = "9990000002001"
@@ -324,6 +326,21 @@ def verificar_entidad_b() -> None:
                 raise ErrorDatos(
                     f"Negado: la entidad {ENTIDAD_B} de {base} no es la sintética."
                 )
+
+
+def elegir_entidad_b() -> int:
+    """El primer número desde 2 que esté libre o ya sea de la sintética."""
+    global ENTIDAD_B
+    previa = ENTIDAD_B
+    for numero in range(2, 10):
+        ENTIDAD_B = numero
+        try:
+            verificar_entidad_b()
+        except ErrorDatos:
+            continue
+        return numero
+    ENTIDAD_B = previa
+    raise ErrorDatos("No hay un número libre para la entidad sintética.")
 
 
 def verificar_requisitos() -> int:

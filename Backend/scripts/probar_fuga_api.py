@@ -35,7 +35,7 @@ from app.modules.auth import personal
 from scripts import datos_sinteticos
 from scripts.peticiones_openapi import normal, peticion
 
-A, B = 1, 2
+A, B = 1, datos_sinteticos.ENTIDAD_B
 BASES = ("cooperativa", "seguridad")
 INVENTARIO = Path(__file__).parents[1] / "tests" / "unit" / "rutas_inventario.txt"
 # Solo las filas sintéticas de B llevan estos textos

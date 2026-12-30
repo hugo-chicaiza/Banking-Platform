@@ -1,5 +1,6 @@
 """Ensayo de multientidad: lo que se puede probar sin motor SQL."""
 
+import os
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -330,9 +331,13 @@ class Falso(e.Ensayo):
         self.anotar(f"fuga {base}")
 
     b_real = False
+    otro_numero = False
 
     def b_es_real(self):
         return self.b_real
+
+    def otra_entidad_b(self):
+        return self.otro_numero
 
     def guardar(self, base):
         self.anotar(f"guardar {base}")
@@ -718,6 +723,25 @@ def test_con_otra_cooperativa_2_no_se_escribe_y_se_sigue(tmp_path, monkeypatch):
     assert (
         "fuga seguridad" in f.registro and "cooperativa desactivar_A.sql" in f.registro
     )
+
+
+def test_con_otra_cooperativa_2_la_sintetica_usa_otro_numero(tmp_path, monkeypatch):
+    monkeypatch.setattr(Falso, "b_real", True)
+    monkeypatch.setattr(Falso, "otro_numero", True)
+    f = correr(tmp_path, (APLICADA, APLICADA))
+    assert not f.fallos
+    assert "preparar datos" in f.registro
+
+
+def test_elegir_otro_numero_lo_heredan_los_procesos(tmp_path, monkeypatch):
+    from scripts import datos_sinteticos
+
+    monkeypatch.setattr(e, "ENTIDAD_B", 2)
+    monkeypatch.setenv("ENSAYO_ENTIDAD_B", "2")
+    monkeypatch.setattr(datos_sinteticos, "elegir_entidad_b", MagicMock(return_value=3))
+    f = Falso(tmp_path, {})
+    assert e.Ensayo.otra_entidad_b(f) is True
+    assert (e.ENTIDAD_B, os.environ["ENSAYO_ENTIDAD_B"]) == (3, "3")
 
 
 @pytest.mark.parametrize("real", [True, False])

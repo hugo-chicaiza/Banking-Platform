@@ -554,3 +554,16 @@ def test_un_movimiento_enlaza_todos_los_parametros(
     assert any("INSERT INTO Transacciones.Transaccion" in s for s in sentencias)
     operacion = asiento.call_args.args[1]
     assert (operacion.codigo_plantilla, operacion.id_transaccion) == (evento, 11)
+
+
+@pytest.mark.parametrize(("ocupadas", "esperada"), [(set(), 2), ({2}, 3), ({2, 3}, 4)])
+def test_elige_el_primer_numero_libre(
+    monkeypatch: pytest.MonkeyPatch, ocupadas: set[int], esperada: int
+) -> None:
+    def verificar() -> None:
+        if d.ENTIDAD_B in ocupadas:
+            raise d.ErrorDatos("ocupada")
+
+    monkeypatch.setattr(d, "ENTIDAD_B", 2)
+    monkeypatch.setattr(d, "verificar_entidad_b", verificar)
+    assert d.elegir_entidad_b() == esperada == d.ENTIDAD_B

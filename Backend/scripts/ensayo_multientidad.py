@@ -1540,9 +1540,25 @@ class Ensayo:
             )
         return False
 
+    def otra_entidad_b(self) -> bool:
+        """La sintética usa otro número y la cooperativa de la copia no se toca."""
+        global ENTIDAD_B
+        from scripts import datos_sinteticos
+
+        try:
+            ENTIDAD_B = datos_sinteticos.elegir_entidad_b()
+        except Exception as exc:  # noqa: BLE001 - sin número libre no se ensaya
+            self.aviso(f"datos en B: sin número libre: {describir_datos(exc)}")
+            return False
+        os.environ["ENSAYO_ENTIDAD_B"] = str(ENTIDAD_B)  # la heredan los procesos
+        self.aviso(
+            f"datos en B: la copia trae otra cooperativa 2; la sintética es la {ENTIDAD_B}"
+        )
+        return True
+
     def datos_en_b(self) -> bool:
         """False: la copia no volvió a su estado previo y no se puede revertir."""
-        if self.b_es_real():
+        if self.b_es_real() and not self.otra_entidad_b():
             # Fallo y no aviso: un ensayo sin esta parte no puede quedar en verde
             self.fallo("datos en B: NO ENSAYADO, la copia ya trae otra cooperativa 2")
             return True
