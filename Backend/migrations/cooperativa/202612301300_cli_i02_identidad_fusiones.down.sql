@@ -1,6 +1,6 @@
 -- multientidad: una-vez
 /* #931 · Retira el registro de fichas unidas si está vacío y la clave del garante. La unicidad
-   del documento se conserva. Antes se revierte 202612301301 en cada entidad. */
+   del documento se conserva. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()

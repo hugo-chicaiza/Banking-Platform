@@ -37,6 +37,5 @@ SELECT (SELECT COUNT(*) FROM Clientes.Cliente AS c
         WHERE NOT EXISTS (SELECT 1 FROM Clientes.ClienteDocumento AS d
                           WHERE d.IdCliente = c.IdCliente AND d.IdEntidad = c.IdEntidad
                             AND d.Principal = 1)) AS ClientesSinDocumento,
-       (SELECT COUNT(*) FROM Credito.Garante WHERE EsExterno = 1) AS Externos,
-       (SELECT COUNT(*) FROM Credito.Garante
-        WHERE EsExterno = 1 AND IdCliente IS NOT NULL) AS ExternosConFicha;
+       (SELECT COUNT(*) FROM Credito.Garante WHERE EsExterno = 1) AS GarantesExternos,
+       (SELECT COUNT(*) FROM Credito.Garante WHERE IdCliente IS NOT NULL) AS GarantesConFicha;
