@@ -46,7 +46,7 @@ from app.modules.reportes import definicion
 from app.modules.reportes import repository as reportes_repo
 from app.modules.reportes import service as reportes_service
 from app.modules.transacciones import comprobantes
-from tests.unit.peticiones_openapi import peticion
+from scripts.peticiones_openapi import peticion
 from tests.unit.test_inventario_rutas import _inventario, _rutas
 
 A, B = 1, 2

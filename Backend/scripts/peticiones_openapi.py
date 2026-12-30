@@ -16,15 +16,28 @@ _CANDIDATAS = (
 )  # fmt: skip
 
 
-def _ejemplo(s: dict[str, Any], defs: dict[str, Any], nombre: str, ajeno: int) -> Any:
+def normal(nombre: str) -> str:
+    """`id_cliente`, `idCliente` e `IdCliente` son el mismo nombre."""
+    return nombre.replace("_", "").lower()
+
+
+def _ejemplo(
+    s: dict[str, Any],
+    defs: dict[str, Any],
+    nombre: str,
+    ajeno: int,
+    valores: dict[str, Any],
+) -> Any:
+    if normal(nombre) in valores:
+        return valores[normal(nombre)]
     if "$ref" in s:
-        return _ejemplo(defs[s["$ref"].rsplit("/", 1)[1]], defs, nombre, ajeno)
+        return _ejemplo(defs[s["$ref"].rsplit("/", 1)[1]], defs, nombre, ajeno, valores)
     if "allOf" in s:
-        return _ejemplo(s["allOf"][0], defs, nombre, ajeno)
+        return _ejemplo(s["allOf"][0], defs, nombre, ajeno, valores)
     for clave in ("anyOf", "oneOf"):
         if clave in s:
             opciones = [o for o in s[clave] if o.get("type") != "null"]
-            return _ejemplo(opciones[0], defs, nombre, ajeno)
+            return _ejemplo(opciones[0], defs, nombre, ajeno, valores)
     if "const" in s:
         return s["const"]
     if "enum" in s:
@@ -33,13 +46,14 @@ def _ejemplo(s: dict[str, Any], defs: dict[str, Any], nombre: str, ajeno: int) -
     if tipo == "object" or "properties" in s:
         obligatorias = s.get("required", [])
         return {
-            k: _ejemplo(v, defs, k, ajeno)
+            k: _ejemplo(v, defs, k, ajeno, valores)
             for k, v in s.get("properties", {}).items()
             if k in obligatorias
         }
     if tipo == "array":
         cuantos = max(1, s.get("minItems", 1))
-        return [_ejemplo(s.get("items", {}), defs, nombre, ajeno)] * cuantos
+        elemento = _ejemplo(s.get("items", {}), defs, nombre, ajeno, valores)
+        return [elemento] * cuantos
     if tipo == "boolean":
         return True
     if tipo in ("integer", "number"):
@@ -68,18 +82,26 @@ def _ejemplo(s: dict[str, Any], defs: dict[str, Any], nombre: str, ajeno: int) -
     return ("QA" * (minimo + 1))[: max(minimo, min(maximo, 4))]
 
 
-def peticion(spec: dict[str, Any], ruta: str, ajeno: int) -> dict[str, Any]:
+def peticion(
+    spec: dict[str, Any],
+    ruta: str,
+    ajeno: int,
+    valores: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """{'camino', 'json', 'params', 'headers'} de `MÉTODO /api/v1/...`."""
     metodo, camino = ruta.split(" ", 1)
     operacion = spec["paths"].get(camino, {}).get(metodo.lower(), {})
     defs = spec.get("components", {}).get("schemas", {})
+    valores = valores or {}
     params: dict[str, Any] = {}
     cabeceras: dict[str, str] = {}
     for p in operacion.get("parameters", []):
         nombre, esquema = p["name"], p.get("schema", {})
         if p["in"] == "path":
-            valor = _ejemplo(esquema, defs, nombre, ajeno)
-            if esquema.get("type") == "string" and not (
+            valor = _ejemplo(esquema, defs, nombre, ajeno, valores)
+            if normal(nombre) in valores:
+                pass
+            elif esquema.get("type") == "string" and not (
                 {"pattern", "enum", "format"} & esquema.keys()
             ):
                 valor = str(ajeno)
@@ -89,11 +111,12 @@ def peticion(spec: dict[str, Any], ruta: str, ajeno: int) -> dict[str, Any]:
         elif p.get("required"):
             destino = params if p["in"] == "query" else cabeceras
             if p["in"] in ("query", "header"):
-                destino[nombre] = str(_ejemplo(esquema, defs, nombre, ajeno))
+                destino[nombre] = str(_ejemplo(esquema, defs, nombre, ajeno, valores))
     contenido = operacion.get("requestBody", {}).get("content", {})
     cuerpo = None
     if "application/json" in contenido:
-        cuerpo = _ejemplo(contenido["application/json"]["schema"], defs, "", ajeno)
+        esquema = contenido["application/json"]["schema"]
+        cuerpo = _ejemplo(esquema, defs, "", ajeno, valores)
     return {
         "camino": re.sub(r"\{[^}]+\}", str(ajeno), camino.removeprefix("/api/v1")),
         "json": cuerpo,
