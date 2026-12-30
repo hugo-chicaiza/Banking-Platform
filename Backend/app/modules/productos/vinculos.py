@@ -24,6 +24,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar, exigir_id_interno
+from app.modules.catalogos.repository import listar_sistemas_amortizacion
 from app.modules.productos import repository as repo
 from app.modules.productos.schemas import VinculosEntrada, VinculosVista
 
@@ -368,18 +369,14 @@ def _validar(
                 "Los sistemas de amortización solo aplican a créditos.",
             )
         activos = {
-            str(c)
-            for c in conn.execute(
-                text(
-                    "SELECT Codigo FROM Catalogo.SistemaAmortizacion WHERE Estado = 'A'"
-                )
-            ).scalars()
+            str(fila["codigo"])
+            for fila in listar_sistemas_amortizacion(conn, bloquear=True)
         }
         if set(datos.sistemas_amortizacion) - activos:
             raise problema(
                 422,
                 "SISTEMA_NO_EXISTE",
-                "Hay sistemas de amortización que no existen o están inactivos.",
+                "Hay sistemas de amortización que no existen o no están vigentes.",
             )
 
 

@@ -90,7 +90,10 @@ def _cliente(*roles: str) -> TestClient:
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     conn = MagicMock()
-    conn.execute.return_value.scalars.return_value = ["FRANCES", "ALEMAN"]
+    conn.execute.return_value.mappings.return_value = [
+        {"codigo": "FRANCES", "nombre": "Francés", "descripcion": "Cuota fija"},
+        {"codigo": "ALEMAN", "nombre": "Alemán", "descripcion": "Capital fijo"},
+    ]
     app.dependency_overrides[cooperativa] = lambda: conn
     simular_sesion(app, usuario_con_roles(*roles))
     return TestClient(app, raise_server_exceptions=False)

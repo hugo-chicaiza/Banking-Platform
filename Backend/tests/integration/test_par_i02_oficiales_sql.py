@@ -54,6 +54,62 @@ MIGRACION = (
 _OPCIONES_DINAMICAS = administracion._opciones_dinamicas
 
 
+def test_amortizacion_con_vigencia_excluye_futuros_y_preserva_administracion(
+    motor_oficial, monkeypatch
+):
+    migracion = MIGRACION.with_name(
+        "202612292310_par_i02_vigencia_amortizacion"
+    ).with_suffix(".up.sql")
+    monkeypatch.setattr(catalogos_repository, "hoy", lambda: date(2026, 12, 29))
+    with motor_oficial.connect() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.SistemaAmortizacion (
+                Codigo varchar(10) PRIMARY KEY, Nombre varchar(60) NOT NULL,
+                Descripcion varchar(250) NOT NULL, Estado char(1) DEFAULT 'A'
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                 N'SCHEMA', N'Catalogo', N'TABLE', N'SistemaAmortizacion';
+            INSERT Catalogo.SistemaAmortizacion (Codigo, Nombre, Descripcion)
+            VALUES ('FRANCES', 'Francés', 'Cuota fija'), ('ALEMAN', 'Alemán', 'Capital fijo');
+            DECLARE @base sysname=DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+        """)
+        conn.commit()
+        for _ in range(2):
+            conn.exec_driver_sql(migracion.read_text(encoding="utf-8"))
+            conn.commit()
+        conn.exec_driver_sql("""
+           UPDATE Catalogo.SistemaAmortizacion SET VigenciaDesde='2026-12-30' WHERE Codigo='ALEMAN';
+        """)
+        conn.commit()
+
+    app = FastAPI()
+    app.include_router(catalogos_router)
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+
+    def conexion():
+        with motor_oficial.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    with TestClient(app) as cliente:
+        respuesta = cliente.get("/catalogos/sistemas-amortizacion")
+        assert respuesta.status_code == 200, respuesta.json()
+        assert [fila["codigo"] for fila in respuesta.json()] == ["FRANCES"]
+
+    with motor_oficial.connect() as conn, conn.begin():
+        assert [
+            fila["codigo"]
+            for fila in catalogos_repository.listar_sistemas_amortizacion(
+                conn, bloquear=True
+            )
+        ] == ["FRANCES"]
+        catalogo = administracion._catalogo("sistemas-amortizacion", conn)
+        filas = conn.execute(text(catalogo.listar)).mappings().all()
+        assert {fila["codigo"] for fila in filas} == {"FRANCES", "ALEMAN"}
+        assert administracion._configuracion_alta(catalogo).insertar is not None
+
+
 @pytest.fixture
 def motor_oficial():
     clave = os.environ["PAR_I02_SQL_PASSWORD"].replace("}", "}}")
