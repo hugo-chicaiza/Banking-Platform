@@ -617,6 +617,28 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ASESOR",
         "ADMIN",
     ),
+    (
+        "GET",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales",
+    ): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "PUT",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales",
+    ): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "POST",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion",
+    ): ("ASESOR", "ADMIN"),
+    (
+        "POST",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion/desafio",
+    ): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/garantes"): (
         "ASESOR",
         "ADMIN",
@@ -1329,6 +1351,14 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/exportacion"): ("ADMIN", "AUDITOR"),
+        ("GET", "/api/v1/auditoria/eventos/exportacion/{idSolicitud}"): (
+            "ADMIN",
+            "AUDITOR",
+        ),
+        ("POST", "/api/v1/auditoria/eventos/exportacion/{idSolicitud}/descarga"): (
+            "ADMIN",
+            "AUDITOR",
+        ),
         # E8-02: integridad de la bitácora
         ("POST", "/api/v1/auditoria/verificaciones"): (
             "ADMIN",
@@ -1624,6 +1654,8 @@ _ESCRIBEN_COMUNES = {
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1].startswith("/api/v1/auditoria/eventos/exportacion"):
+        usuario = replace(usuario, permisos=(*usuario.permisos, "org-exportar"))
     if ruta[1].startswith("/api/v1/cuentas/{idCuenta}/revelacion"):
         usuario = replace(usuario, permisos=("cuentas-ver-numero",))
     if ruta == ("GET", "/api/v1/transacciones/motivos-reverso"):
@@ -1641,6 +1673,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/productos/{id_producto}/campos-adicionales",
         "/api/v1/creditos/garantes/{idGarante}/bienes",
         "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion/desafio",
         "/api/v1/clientes/{idCliente}/campos-adicionales",
         "/api/v1/clientes/{idCliente}/campos-adicionales/personales",
         "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion",
