@@ -146,7 +146,10 @@ POLITICAS_TRASLADADAS: dict[str, tuple[str, str]] = {
 }
 # Creada desde entonces fuera del grupo Propia -> motivo
 NO_PROPIAS: dict[tuple[str, str], str] = {
-    ("Clientes", "FinalidadConsentimiento"): "avisos comunes del DEMO sin datos de clientes",
+    (
+        "Clientes",
+        "FinalidadConsentimiento",
+    ): "avisos comunes del DEMO sin datos de clientes",
     ("Organizacion", "LimiteSegmento"): "límites que fija la norma para todo el sector",
     ("Catalogo", "Canton"): "códigos oficiales INEC comunes a todas las entidades",
     ("Catalogo", "Parroquia"): "códigos oficiales INEC comunes a todas las entidades",
