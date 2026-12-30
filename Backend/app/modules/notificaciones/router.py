@@ -17,7 +17,7 @@ from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.modules.auth.agencias import exigir_matriz
-from app.modules.notificaciones import service
+from app.modules.notificaciones import ritmo, service
 from app.modules.notificaciones.modelos import Canal, EstadoEnvio
 from app.modules.notificaciones.schemas import EnvioDetalle, FiltrosEnvios, PageEnvios
 
@@ -53,6 +53,7 @@ Actual = Annotated[Usuario, Depends(require_auth)]
     response_model=PageEnvios,
     dependencies=[
         Depends(require_roles(*_LECTURA)),
+        Depends(ritmo.consultas),
         Depends(
             solo_parametros(
                 "desde",
@@ -91,7 +92,7 @@ def listar_envios(
     "/envios/{idEnvio}",
     operation_id="NOTEnvioObtener",
     response_model=EnvioDetalle,
-    dependencies=[Depends(require_roles(*_LECTURA))],
+    dependencies=[Depends(require_roles(*_LECTURA)), Depends(ritmo.consultas)],
     openapi_extra={"x-roles": list(_LECTURA)},
 )
 def obtener_envio(
