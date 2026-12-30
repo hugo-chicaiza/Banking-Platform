@@ -46,6 +46,7 @@ from app.modules.reportes import definicion
 from app.modules.reportes import repository as reportes_repo
 from app.modules.reportes import service as reportes_service
 from app.modules.transacciones import comprobantes
+from scripts.peticiones_openapi import peticion
 from tests.unit.test_inventario_rutas import _inventario, _rutas
 
 A, B = 1, 2
@@ -361,6 +362,8 @@ def filas_de(
             or NOMBRE[e].startswith(p["nombre_inicio"].rstrip("%"))
         )
         return [_cliente(e)] if coincide else []
+    if "igual.nacimiento" in sql:
+        return [_cliente(e) | {"nacimiento": 1, "telefono": 0, "correo": 0}]
     if "SELECT Estado AS estado FROM Clientes.Cliente" in sql:
         return [{"estado": "Activo"}] if p["cliente"] == propio else []
     if "FROM Clientes.ClienteArchivo" in sql and "IdArchivo=:archivo" in sql:
@@ -622,14 +625,16 @@ def almacen(monkeypatch) -> AlmacenMemoria:
     return memoria
 
 
-def pedir(e: int, metodo: str, ruta: str, **kwargs: Any) -> Any:
+def pedir(
+    e: int, metodo: str, ruta: str, headers: dict[str, str] | None = None, **kwargs: Any
+) -> Any:
     cliente = TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     )
     return cliente.request(
         metodo,
         f"/api/v1{ruta}",
-        headers={"X-Organizacion-Prueba": ORGANIZACIONES[e]},
+        headers={**(headers or {}), "X-Organizacion-Prueba": ORGANIZACIONES[e]},
         **kwargs,
     )
 
@@ -707,6 +712,23 @@ def test_la_busqueda_de_socios_de_b_no_trae_los_de_a(motor):
     por_nombre = pedir(B, "POST", "/clientes/busqueda", json={"nombre": NOMBRE[A]})
     assert por_nombre.status_code == 200, por_nombre.text
     assert por_nombre.json()["items"] == []
+
+
+def _parecidos(e: int) -> dict[str, str]:
+    return {
+        "nombres": NOMBRE[e],
+        "apellidos": "PRUEBA",
+        "fechaNacimiento": "1990-01-01",
+    }
+
+
+def test_el_aviso_de_parecidos_solo_mira_las_fichas_propias(motor):
+    ruta = "/clientes/validaciones/parecidos"
+    propia = pedir(B, "POST", ruta, json=_parecidos(B))
+    assert [f["idCliente"] for f in propia.json()["fichas"]] == [IDS[B]]
+    assert IDENTIFICACION not in propia.text
+    ajena = pedir(A, "POST", ruta, json=_parecidos(B))
+    assert (ajena.status_code, ajena.json()) == (200, {"fichas": []})
 
 
 def test_a_no_abre_la_ficha_de_un_socio_de_b(motor):
@@ -995,6 +1017,8 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "codigoExterno": "PRUEBA-01",
                 "vigenciaDesde": HOY.isoformat(),
             }
+        if ruta == "POST /api/v1/clientes/validaciones/parecidos":
+            carga = _parecidos(B)
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
         if ruta == "PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla":
@@ -1036,6 +1060,12 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             camino = "/organizacion/actividades-oficina/Ventanilla"
             carga = {
                 "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
+                "motivo": "QA",
+            }
+        if ruta == "POST /api/v1/organizacion/entidad/operacion-terceros":
+            carga = {
+                "tipoCooperativa": "Abierta",
+                "referenciaAutorizacionTerceros": "QA-1",
                 "motivo": "QA",
             }
         if ruta == "POST /api/v1/organizacion/entidad/segmentos":
@@ -1156,6 +1186,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
         else:
             respuesta = pedir(A, metodo, camino, json=carga)
+            if not _cuenta_como_ejercida(motor, respuesta):
+                generada = peticion(app.openapi(), ruta, IDS[B])
+                motor.sentencias.clear()
+                contador.reiniciar()
+                respuesta = pedir(A, metodo, generada.pop("camino"), **generada)
             if ruta == "POST /api/v1/catalogos/propios":
                 assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:

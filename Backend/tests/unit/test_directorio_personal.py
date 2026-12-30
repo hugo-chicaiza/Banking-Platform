@@ -326,3 +326,171 @@ def test_contrato_directorio_y_baja_no_pierde_traza():
         "BAJA_PERSONAL_REGISTRADA"
         in contrato["paths"]["/api/v1/usuarios/{idUsuario}"]["patch"]["description"]
     )
+
+
+@pytest.mark.parametrize(
+    "datos",
+    [
+        ALTA,
+        CAMBIO,
+        BAJA,
+        {
+            "accion": "Cambio",
+            "usuario": 7,
+            "roles": ["CAJERO", "ASESOR"],
+            "desde": None,
+            "hasta": None,
+        },
+    ],
+)
+def test_fotografia_de_directorio_y_version(entorno, datos):
+    from datetime import datetime
+
+    _, conn = entorno
+    fila = (
+        "user_7",
+        "Activo",
+        "CAJERO,ASESOR",
+        2,
+        datetime(2026, 12, 28, 13),
+        None,
+        False,
+    )
+    consulta = conn.execute.return_value.one_or_none
+    consulta.return_value = fila
+    destino = d.Movimiento.model_validate(datos).objetivo()
+    op = d.Directorio()
+    plan = op.preparar(conn, destino, datos, date.today())
+    prueba = congelar(
+        {
+            "cambio": datos,
+            "antes": plan.antes,
+            "despues": plan.despues,
+            "version": plan.version,
+        }
+    )
+    evidencia = d.verificar(prueba.texto, prueba.huella)
+    assert d._completo(evidencia)
+    assert "user_7" not in str(plan.antes)
+    if datos == ALTA:
+        assert plan.antes == {"existe": False}
+        assert plan.despues["agencias"] == ["002"]
+        assert plan.despues["roles"] == ["CAJERO"]
+        assert "email" not in plan.despues and "cedula" not in plan.despues
+    else:
+        consulta.assert_called_once()
+        assert plan.antes == {
+            "estado": "Activo",
+            "agencia": "002",
+            "roles": ["CAJERO", "ASESOR"],
+            "desde": "2026-12-28T13:00:00+00:00",
+            "hasta": None,
+            "soporte": False,
+        }
+        consulta.return_value = (*fila[:5], datetime(2027, 1, 1), False)
+        assert op.version(conn, destino) != plan.version
+        assert plan.antes["hasta"] is None
+        assert not d._completo(evidencia | {"antes": {}})
+    if datos == BAJA:
+        assert plan.despues["estado"] == "Inactivo" and plan.despues["roles"] == []
+        assert plan.despues["finInmediato"] and plan.despues["revocarAgencias"]
+    elif datos == CAMBIO:
+        assert plan.despues["soporte"] and plan.despues["roles"] == ["ADMIN"]
+    elif datos != ALTA:
+        assert plan.antes["roles"] == plan.despues["roles"]
+        assert plan.despues["desde"] is None and plan.despues["hasta"] is None
+    for campo in ("desde", "hasta", "roles", "soporte"):
+        incompleto = dict(plan.despues)
+        del incompleto[campo]
+        assert not d._completo(evidencia | {"despues": incompleto})
+
+
+def test_foto_no_cruza_entidad(entorno, monkeypatch):
+    _, conn = entorno
+    monkeypatch.setattr(d, "id_actual", lambda: 2)
+    conn.execute.return_value.one_or_none.return_value = None
+    with pytest.raises(HTTPException) as exc:
+        d.Directorio().preparar(
+            conn, d.Movimiento.model_validate(BAJA).objetivo(), BAJA, date.today()
+        )
+    assert exc.value.status_code == 404
+    sql, parametros = conn.execute.call_args.args
+    assert "IdEntidad=:e" in str(sql) and "UPDLOCK,HOLDLOCK" in str(sql)
+    assert parametros == {"e": 2, "u": 7}
+
+
+def test_cambio_concurrente_impide_sincronizar(entorno):
+    _, conn = entorno
+    destino = d.Movimiento.model_validate(CAMBIO).objetivo()
+    inicial = ("user_7", "Activo", "CAJERO", 2, None, None, False)
+    lectura = conn.execute.return_value.one_or_none
+    lectura.return_value = inicial
+    plan = d.Directorio().preparar(conn, destino, CAMBIO, date.today())
+    prueba = congelar(
+        {
+            "antes": plan.antes,
+            "despues": plan.despues,
+            "cambio": plan.contenido,
+            "version": plan.version,
+        }
+    )
+    decision = SimpleNamespace(
+        Contenido=prueba.texto, HashContenido=prueba.huella, IdObjetivo=destino.id
+    )
+    lectura.side_effect = [decision, (*inicial[:2], "ASESOR", *inicial[3:])]
+    with pytest.raises(HTTPException) as exc:
+        d._sincronizar(20)
+    assert exc.value.status_code == 409
+    cast(Mock, d.service._aplicar_rol_en_workos).assert_not_called()
+    cast(Mock, d.acceso_personal.evento).assert_not_called()
+
+
+def test_alta_persona_solo_en_detalle_para_decisor(entorno):
+    from datetime import datetime
+
+    from app.modules.aprobaciones import lecturas
+    from app.modules.aprobaciones.manejadores import registro_inicial
+    from app.modules.aprobaciones.servicio import Servicio
+
+    motor, conn = entorno
+    destino = d.Movimiento.model_validate(ALTA).objetivo()
+    plan = d.Directorio().preparar(conn, destino, ALTA, date.today())
+    prueba = congelar(
+        {
+            "antes": plan.antes,
+            "despues": plan.despues,
+            "cambio": ALTA,
+            "version": plan.version,
+        }
+    )
+    congelado = d.verificar(prueba.texto, prueba.huella)
+    fila = {
+        "IdSolicitud": 12,
+        "CodigoTransaccion": d.CODIGO,
+        "TipoObjetivo": "Directorio",
+        "IdObjetivo": destino.id,
+        "IdAgencia": None,
+        "Estado": "Pendiente",
+        "FechaSolicitud": datetime(2026, 12, 27),
+        "SolicitadoPor": "1",
+        "NombreSolicitante": "Operador",
+        "IdInternoSolicitante": 1,
+        "ResueltoPor": None,
+        "FechaResolucion": None,
+        "Comentario": None,
+        "CodigoError": None,
+        "Contenido": prueba.texto,
+        "HashContenido": prueba.huella,
+    }
+    cola = Servicio(motor, motor, registro_inicial())
+    actor = _actor_directorio(2, permisos=(d.OPERACION_DIRECTORIO.permiso_aprobacion,))
+    assert lecturas.resumen(cola, actor, fila).persona is None
+    detalle = lecturas.resumen(cola, actor, fila, contenido_verificado=congelado)
+    assert detalle.puede_aprobar and detalle.persona
+    assert detalle.persona.identificacion != ALTA["alta"]["cedula"]
+    assert (
+        lecturas.resumen(
+            cola, _actor_directorio(1), fila, contenido_verificado=congelado
+        ).persona
+        is None
+    )

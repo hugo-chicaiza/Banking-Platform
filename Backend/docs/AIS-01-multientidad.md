@@ -33,7 +33,9 @@ cooperativa.
 - Activar una cooperativa adicional sigue bloqueado (`ACTIVACION_NO_DISPONIBLE`). Solo se permite con
   `ACTIVACION_ENTIDADES_HABILITADA=true`, `APP_ENV=development` (fuera de él la app no arranca) y bases
   locales `*_desechable`; en Azure no se puede (además, el motor SQL no puede ser Azure SQL ni
-  Managed Instance). Antes de activar, con la fila del registro bloqueada, se comprueba: organización en WorkOS,
+  Managed Instance). Única excepción: un desarrollo compartido cuyos dos servidores SQL estén
+  nombrados en `ACTIVACION_ENTIDADES_SERVIDORES_DEV` (vacío por defecto); ahí no se piden motor local ni
+  bases desechables, pero sí todo lo demás. Antes de activar, con la fila del registro bloqueada, se comprueba: organización en WorkOS,
   datos sembrados, un administrador `Invitado` o `Activo`, marca `multientidad_desechable`=1 y políticas
   de aislamiento encendidas en todas las tablas `Propia` de las dos bases, con un login sin exención que
   vea sus definiciones (`VIEW DEFINITION`). Si falta algo responde 409 `ACTIVACION_INCOMPLETA`.

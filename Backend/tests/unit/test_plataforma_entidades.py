@@ -339,6 +339,28 @@ def test_la_activacion_exige_ajuste_y_bases_locales_desechables(cambios):
     assert _ajustes(**cambios).permite_activar_entidades is False
 
 
+_DEV = "x.database.windows.net"
+
+
+def test_un_servidor_de_desarrollo_nombrado_tambien_permite_activar():
+    compartidos = {
+        "cooperativa_db_server": _DEV,
+        "seguridad_db_server": _DEV,
+        "cooperativa_db_name": "CooperativaDB",
+        "seguridad_db_name": "SeguridadDB",
+    }
+    assert _ajustes(**compartidos).permite_activar_entidades is False
+    nombrado = compartidos | {
+        "activacion_entidades_servidores_dev": f" {_DEV.upper()} "
+    }
+    assert _ajustes(**nombrado).permite_activar_entidades is True
+    for cambios in (
+        {"seguridad_db_server": "otro.database.windows.net"},
+        {"activacion_entidades_habilitada": False},
+    ):
+        assert _ajustes(**(nombrado | cambios)).permite_activar_entidades is False
+
+
 @pytest.mark.parametrize("entorno", ["production", "staging"])
 def test_el_ajuste_impide_arrancar_fuera_de_development(entorno):
     with pytest.raises(ValidationError, match="solo se permite en development"):

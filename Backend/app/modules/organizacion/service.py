@@ -974,6 +974,9 @@ def crear_entidad(
         return obtener_entidad(conn)
 
 
+CAMPOS_TERCEROS = frozenset({"tipo_cooperativa", "referencia_autorizacion_terceros"})
+
+
 def editar_entidad(
     conn: Connection, datos: EntidadUpdate, modificado_por: int
 ) -> tuple[Entidad, list[str]]:
@@ -994,6 +997,13 @@ def editar_entidad(
             nombre_comercial=DE_RAZON_SOCIAL,
             email=DE_CORREO,
         )
+        if CAMPOS_TERCEROS & cambios.keys():
+            raise problema(
+                409,
+                "REQUIERE_APROBACION",
+                "El tipo de cooperativa y la autorización para operar con terceros "
+                "se cambian con una solicitud que aprueba otra persona.",
+            )
         if "segmento" in cambios and segmento.vigente(conn, hoy_ecuador()) is not None:
             raise problema(
                 409,

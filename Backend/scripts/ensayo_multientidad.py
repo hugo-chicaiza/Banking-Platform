@@ -11,7 +11,8 @@ aplicadas. Se detecta por base: la fase 4 que traiga se retira antes de empezar,
 migraciones que ya traiga no se revierten y, pase lo que pase, termina en probar_fuga.
 
 Con las fases y las políticas puestas, y antes de revertir, ensaya la cooperativa 2 con
-datos (semillas y datos sintéticos dos veces, consulta desde cada cooperativa por los
+datos (semillas y datos sintéticos dos veces, los criterios que piden dos cooperativas,
+consulta desde cada cooperativa por los
 módulos de socios y bitácora, probar_fuga, exportar y restaurar solo la 2 con sus
 documentos). Antes guarda las dos bases y al terminar las devuelve como estaban: las
 reversiones se ensayan sobre la copia original.
@@ -1439,6 +1440,8 @@ class Ensayo:
             ("datos sintéticos dos veces", self.sinteticos_dos_veces),
             ("consulta desde cada cooperativa", self.consultar_desde_cada_una),
             ("probar_fuga", fugas),
+            ("fuga por API", self.fuga_por_api),
+            ("criterios con dos cooperativas", self.criterios),
             ("exportar y restaurar la entidad 2", self.restaurar_b),
         ):
             try:
@@ -1446,6 +1449,35 @@ class Ensayo:
                     parte()
             except Exception as exc:  # noqa: BLE001 - que sigan las demás partes
                 self.fallo(f"datos en B, {nombre}: {describir_datos(exc)}")
+
+    def fuga_por_api(self) -> None:
+        """A pide cada ruta con ids de B."""
+        self._aparte("fuga por API", "scripts.probar_fuga_api")
+
+    def criterios(self) -> None:
+        """Depósitos, reportes, tareas, cierre e integridad con las dos."""
+        self._aparte("criterios AIS", "scripts.probar_criterios_ais")
+
+    def _aparte(self, que: str, modulo: str) -> None:
+        """Proceso aparte: simula WorkOS en memoria. Solo se publican sus líneas
+        propias: criterios, nombres de rutas, tablas y conteos."""
+        proceso = subprocess.run(  # nosec B603
+            [sys.executable, "-m", modulo],
+            cwd=_BACKEND,
+            capture_output=True,
+            text=True,
+            timeout=1200,
+            check=False,
+        )
+        fallos = 0
+        for linea in proceso.stdout.splitlines():
+            if linea.startswith("fallo: "):
+                fallos += 1
+                self.fallo(f"{que}: {linea.removeprefix('fallo: ')}")
+            elif linea.startswith(("rutas pedidas", "criterio ", "aviso: ")):
+                self.aviso(f"{que}: {linea.removeprefix('aviso: ')}")
+        if proceso.returncode and not fallos:
+            self.fallo(f"{que}: salida {proceso.returncode} sin detalle")
 
     def b_es_real(self) -> bool:
         """La copia trae una cooperativa 2 que no es la sintética: no se toca."""
