@@ -3,6 +3,10 @@
 Código: `app/integrations/conectores/`. Hoy existen identidad y SRI, ambos simulados. No hay ningún proveedor real
 conectado.
 
+`sri_contribuyente.contribuyente_simulado()` consulta el estado de inscripción por RUC para CLI-I06.
+Su respuesta de prueba contiene el RUC para correlación y el estado. El flujo de Clientes debe comprobar
+el consentimiento vigente antes de llamarlo. Usa una operación distinta de la autorización de comprobantes.
+
 ## Uso
 
 ```python
