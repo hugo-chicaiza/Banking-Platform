@@ -13,6 +13,7 @@ un descuadre propio de A se avisa y uno de B es un fallo.
 
 import asyncio
 import sys
+import time
 import traceback
 from collections.abc import Callable
 from datetime import timedelta
@@ -30,10 +31,12 @@ from app.core.tareas.catalogo import GLOBALES
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.auditoria import integridad
 from app.modules.parametros.service import hoy
+from app.modules.transacciones.numeracion import bloquear_numeracion
 from scripts import datos_sinteticos
 from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
 
 Pedir = Callable[..., httpx.Response]
+ESPERA_AVISOS_S = 120
 # Lo que un cierre o un depósito pueden tocar
 _NEGOCIO = ("Contabilidad.", "Caja.", "Boveda.", "Cuentas.", "Transacciones.")
 
@@ -131,6 +134,23 @@ def _cambiadas(antes: dict, despues: dict) -> list[str]:
     )
 
 
+def _esperar_avisos(de: int) -> None:
+    """Los avisos de una operación se envían en otro hilo tras confirmarla: hasta que
+    terminen, sus filas siguen cambiando sin que nadie más las toque."""
+    consulta = text(
+        "SELECT COUNT(*) FROM Notificaciones.Envio WHERE IdEntidad = :e "
+        "AND (Estado = 'EnCurso' OR (Estado = 'Pendiente' "
+        "AND ProximoUtc <= DATEADD(second, 20, SYSUTCDATETIME())))"
+    )
+    limite = time.monotonic() + ESPERA_AVISOS_S
+    while time.monotonic() < limite:
+        with _en(de), get_engine("cooperativa").connect() as conn:
+            if not conn.execute(consulta, {"e": de}).scalar_one():
+                return
+        time.sleep(0.5)
+    raise TimeoutError("avisos sin despachar")
+
+
 def _una_cuenta(de: int) -> tuple[int, int]:
     """(cuenta, transacción) sintéticas de una cooperativa."""
     with _en(de), get_engine("cooperativa").connect() as conn:
@@ -163,12 +183,12 @@ def _saldo(de: int, cuenta: int) -> Decimal:
         )
 
 
-def _depositar(de: int, cuenta: int, clave: str) -> None:
+def _depositar(de: int, cuenta: int, clave: str) -> bool:
     actor = datos_sinteticos.actor_sistema()
     with _en(de), get_engine("cooperativa").connect() as conn:
         agencia = datos_sinteticos._agencia(conn, de)
         conn.commit()
-        datos_sinteticos.registrar_movimiento(
+        return datos_sinteticos.registrar_movimiento(
             conn,
             datos_sinteticos.Movimiento(clave, "Deposito", "C", Decimal("7.00")),
             cuenta,
@@ -198,6 +218,28 @@ def depositos(pedir: Pedir, informe: Informe) -> None:
         else:
             informe.ok(995, f"{nombre} de B responde 404 desde A")
     informe.ok(995, "depositar en A no cambió saldos ni filas de B")
+
+
+def paralelo(informe: Informe) -> None:
+    """#997: con la numeración de A retenida, B opera y usa la misma clave."""
+    clave = "sint:criterio:paralelo"
+    propia, _ = _una_cuenta(A)
+    ajena, _ = _una_cuenta(B)
+    if not _depositar(A, propia, clave):
+        informe.aviso(997, "la clave de control ya existía en A")
+        return
+    with _en(A), get_engine("cooperativa").connect() as conn:
+        if not bloquear_numeracion(conn):
+            informe.aviso(997, "no se pudo retener la numeración de A")
+            return
+        try:
+            nuevo = _depositar(B, ajena, clave)
+        finally:
+            conn.rollback()
+    if nuevo:
+        informe.ok(997, "B opera con la numeración de A retenida y repite su clave")
+    else:
+        informe.fallo(997, "la clave de A impide a B registrar la suya")
 
 
 def reportes(pedir: Pedir, informe: Informe) -> None:
@@ -290,6 +332,7 @@ def fallo_de_tarea(informe: Informe, corridas: list[str]) -> None:
 def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
     """#1000: cada tarea corrida para A deja las filas de B como estaban."""
     registrada = next(e for e in entidad.registro() if e.id == A)
+    _esperar_avisos(B)
     antes = huellas(B)
     sin_correr: list[str] = []
     cambian = directas = 0
@@ -377,6 +420,7 @@ def _correr() -> int:
     partes: tuple[tuple[int, Callable[[], Any]], ...] = (
         (995, lambda: depositos(pedir, informe)),
         (996, lambda: reportes(pedir, informe)),
+        (997, lambda: paralelo(informe)),
         (1000, lambda: tareas_de_a(informe, corridas)),
         (999, lambda: fallo_de_tarea(informe, corridas)),
         (1008, lambda: bitacora(informe)),
