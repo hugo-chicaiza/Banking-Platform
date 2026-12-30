@@ -81,6 +81,7 @@ class Catalogo:
     ambito: Literal["general", "productos", "cajas"] = "general"
     # Tabla del grupo multientidad «Común»: la comparten todas las cooperativas
     comun: bool = False
+    estado_editable: bool = True
     bloquear_vigencia: str | None = None
     editables: frozenset[str] = field(init=False)
 
@@ -93,6 +94,21 @@ class Catalogo:
 CATALOGOS: dict[str, Catalogo] = {
     c.clave: c
     for c in (
+        Catalogo(
+            clave="tipos-retencion",
+            nombre="Tipos de retención",
+            descripcion="Vigencia de los tipos disponibles para una retención nueva.",
+            tabla="Catalogo.TipoRetencion",
+            id_texto=True,
+            comun=True,
+            estado_editable=False,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado
+                FROM Catalogo.TipoRetencion ORDER BY Nombre, Codigo
+            """,
+            actualizar="",
+        ),
         Catalogo(
             clave="motivos-bloqueo-cuenta",
             nombre="Motivos de bloqueo de cuenta",
@@ -732,6 +748,26 @@ _CAMPOS_VIGENCIA = (
     Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
     Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
 )
+_TIPOS_RETENCION_VIGENCIA = replace(
+    CATALOGOS["tipos-retencion"],
+    campos=(*CATALOGOS["tipos-retencion"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoRetencion ORDER BY Nombre, Codigo
+    """,
+    actualizar="""
+        UPDATE Catalogo.TipoRetencion SET
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoRetencion WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
 _BLOQUEO_CUENTA_VIGENCIA = replace(
     CATALOGOS["motivos-bloqueo-cuenta"],
     campos=(*CATALOGOS["motivos-bloqueo-cuenta"].campos, *_CAMPOS_VIGENCIA),
@@ -1000,6 +1036,7 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
                 "nombre": c.nombre,
                 "descripcion": c.descripcion,
                 "permiteCrear": c.permite_crear,
+                "estadoEditable": c.estado_editable,
                 "campos": [_campo_json(f) for f in c.campos],
                 # Alta genérica (vacío = sin alta desde esta pantalla)
                 "camposAlta": campos_alta,
@@ -1027,6 +1064,8 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        if clave == "tipos-retencion" and vigencias.instalada(conn, catalogo.tabla):
+            return _TIPOS_RETENCION_VIGENCIA
         if clave == "sistemas-amortizacion" and vigencias.instalada(
             conn, catalogo.tabla
         ):
@@ -1141,7 +1180,7 @@ def _cambios(catalogo: Catalogo, cuerpo: dict[str, Any]) -> dict[str, Any]:
         raise problema(
             400, "DATOS_INVALIDOS", "Envíe al menos un campo para actualizar."
         )
-    admitidos = catalogo.editables | {"estado"}
+    admitidos = catalogo.editables | ({"estado"} if catalogo.estado_editable else set())
     if catalogo.clave == "comisiones":
         # Conserva la respuesta del contrato legado para solicitudes directas.
         admitidos |= {"valor", "vigenciaHasta"}

@@ -183,6 +183,6 @@ def test_catalogo_o_registro_inexistente(bd):
 def test_cada_catalogo_actualiza_solo_sus_campos():
     """Cada campo editable tiene su bandera en el UPDATE fijo del catálogo."""
     for c in administracion.CATALOGOS.values():
-        for nombre in (*c.editables, "estado"):
+        for nombre in c.editables | ({"estado"} if c.estado_editable else set()):
             assert f":c_{nombre} = 1" in c.actualizar, (c.clave, nombre)
             assert f"AS {nombre}" in c.listar, (c.clave, nombre)
