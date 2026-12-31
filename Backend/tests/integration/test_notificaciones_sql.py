@@ -131,8 +131,13 @@ def _migrar(motor, ruta: str, paso: str) -> None:
             "DECLARE @db sysname = DB_NAME(); "
             "EXEC sys.sp_set_session_context N'migration_database', @db;"
         )
-        conn.exec_driver_sql(sql)
-        conn.commit()
+        try:
+            conn.exec_driver_sql(sql)
+            conn.commit()
+        finally:
+            # ODBC reutiliza la conexión: con NOCOUNT activo, rowcount sería -1 en otra prueba
+            conn.rollback()
+            conn.exec_driver_sql("SET NOCOUNT OFF; SET XACT_ABORT OFF;")
 
 
 @pytest.fixture(scope="module")

@@ -172,6 +172,7 @@ entidad GET /api/v1/catalogos/comisiones
 entidad GET /api/v1/catalogos/denominaciones
 plataforma POST /api/v1/catalogos/geografia/importaciones
 plataforma POST /api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar
+entidad GET /api/v1/catalogos/motivos-estado-tarjeta/vigentes
 entidad GET /api/v1/catalogos/oficiales
 plataforma POST /api/v1/catalogos/oficiales/importaciones/{id_carga}/aplicar
 entidad GET /api/v1/catalogos/oficiales/{catalogo}/ediciones

@@ -111,6 +111,36 @@ CATALOGOS: dict[str, Catalogo] = {
             actualizar="",
         ),
         Catalogo(
+            clave="motivos-estado-cuenta",
+            nombre="Motivos de estado de cuentas",
+            descripcion="Vigencia de motivos para operaciones nuevas. Conserva el historial.",
+            tabla="Catalogo.MotivoEstadoCuenta",
+            comun=True,
+            id_texto=True,
+            estado_editable=False,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado
+                FROM Catalogo.MotivoEstadoCuenta ORDER BY Nombre, Codigo
+            """,
+            actualizar="",
+        ),
+        Catalogo(
+            clave="motivos-estado-tarjeta",
+            nombre="Motivos de estado de tarjetas",
+            descripcion="Vigencia de motivos para operaciones nuevas. Conserva el historial.",
+            tabla="Catalogo.MotivoEstadoTarjeta",
+            comun=True,
+            id_texto=True,
+            estado_editable=False,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado
+                FROM Catalogo.MotivoEstadoTarjeta ORDER BY Nombre, Codigo
+            """,
+            actualizar="",
+        ),
+        Catalogo(
             clave="tipos-retencion",
             nombre="Tipos de retención",
             descripcion="Vigencia de los tipos disponibles para una retención nueva.",
@@ -791,6 +821,48 @@ _CAMPOS_VIGENCIA = (
     Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
     Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
 )
+_MOTIVOS_ESTADO_VIGENCIA = {
+    "motivos-estado-cuenta": replace(
+        CATALOGOS["motivos-estado-cuenta"],
+        campos=(*CATALOGOS["motivos-estado-cuenta"].campos, *_CAMPOS_VIGENCIA),
+        listar="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoCuenta ORDER BY Nombre, Codigo
+        """,
+        actualizar="""
+            UPDATE Catalogo.MotivoEstadoCuenta
+            SET VigenciaDesde=CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+                VigenciaHasta=CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+            WHERE Codigo=:id
+        """,
+        bloquear_vigencia="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoCuenta WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+        """,
+    ),
+    "motivos-estado-tarjeta": replace(
+        CATALOGOS["motivos-estado-tarjeta"],
+        campos=(*CATALOGOS["motivos-estado-tarjeta"].campos, *_CAMPOS_VIGENCIA),
+        listar="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoTarjeta ORDER BY Nombre, Codigo
+        """,
+        actualizar="""
+            UPDATE Catalogo.MotivoEstadoTarjeta
+            SET VigenciaDesde=CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+                VigenciaHasta=CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+            WHERE Codigo=:id
+        """,
+        bloquear_vigencia="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoTarjeta WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+        """,
+    ),
+}
 _DENOMINACIONES_VIGENCIA = replace(
     CATALOGOS["denominaciones"],
     campos=(*CATALOGOS["denominaciones"].campos, *_CAMPOS_VIGENCIA),
@@ -1176,6 +1248,9 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        motivos_estado = _MOTIVOS_ESTADO_VIGENCIA.get(clave)
+        if motivos_estado is not None and vigencias.instalada(conn, catalogo.tabla):
+            return motivos_estado
         if clave == "tipos-relacion-cliente" and vigencias.instalada(
             conn, catalogo.tabla
         ):
