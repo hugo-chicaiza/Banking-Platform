@@ -4,9 +4,10 @@ import base64
 import hashlib
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -639,6 +640,36 @@ def test_callback_code_rechazado(client, workos):
 
     assert r.headers["location"] == f"{FRONT}/login?error=CREDENCIALES_INVALIDAS"
     assert COOKIE_SESION not in _cookies(r)
+
+
+@pytest.mark.parametrize("minutos", [None, -1, 30])
+def test_callback_bloqueo_confirmado(client, workos, monkeypatch, minutos):
+    from app.modules.auth import acceso_personal, control_personal, personal
+
+    monkeypatch.setattr(personal, "verificar", workos.verificar_personal)
+    claims = {
+        "sub": workos.usuario.id,
+        "sid": "session_1",
+        "org_id": "org_1",
+        "client_id": get_settings().workos_client_id,
+        "auth_time": int(time.time()),
+    }
+    monkeypatch.setattr(personal, "_token", lambda _: claims)
+    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: False)
+    motor = MagicMock()
+    monkeypatch.setattr(control_personal, "get_engine", lambda _: motor)
+    monkeypatch.setattr(control_personal, "id_actual", lambda: 1)
+    hasta = datetime.now(UTC) + timedelta(minutes=minutos) if minutos else None
+    consulta = motor.begin.return_value.__enter__.return_value.scalar
+    consulta.return_value = hasta.replace(tzinfo=None) if hasta else None
+    state, cookie = _iniciar(client)
+    r = _callback(client, cookie, code="code-1", state=state)
+    consulta.assert_called_once()
+    assert COOKIE_SESION not in _cookies(r)
+    esperado = {"error": ["CREDENCIALES_INVALIDAS"]}
+    if hasta and minutos > 0:
+        esperado = {"error": ["BLOQUEO_TEMPORAL"], "bloqueoHasta": [hasta.isoformat()]}
+    assert parse_qs(urlsplit(r.headers["location"]).query) == esperado
 
 
 def test_callback_workos_caido(client, workos):

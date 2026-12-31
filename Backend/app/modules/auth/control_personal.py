@@ -1,5 +1,9 @@
 """Política y desbloqueo temporal. El bloqueo administrativo es independiente."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -110,12 +114,34 @@ def consultar(conn: Connection, usuario: int) -> EstadoPersonal:
     )
 
 
+@dataclass
+class BloqueoLogin:
+    hasta: datetime | None = None
+
+
+_bloqueo_login: ContextVar[BloqueoLogin | None] = ContextVar(
+    "bloqueo_login", default=None
+)
+
+
+@contextmanager
+def bloqueo_del_callback() -> Iterator[BloqueoLogin]:
+    """Limita el aviso al canje actual, sin compartirlo con otras sesiones."""
+    bloqueo = BloqueoLogin()
+    token = _bloqueo_login.set(bloqueo)
+    try:
+        yield bloqueo
+    finally:
+        _bloqueo_login.reset(token)
+
+
 def acreditar(u: Usuario, inicio: int) -> None:
     """Solo tras validar firma, emisor, sesión, usuario, organización y auth_time."""
     with get_engine("seguridad").begin() as conn:
-        conn.execute(
+        hasta = conn.scalar(
             text("""
             UPDATE Organizacion.Usuarios SET IdentidadPersonalUTC=:inicio
+            OUTPUT INSERTED.BloqueoPersonalHasta
             WHERE IdEntidad=:e AND KeyUsuario COLLATE Latin1_General_100_BIN2=:k AND Estado='Activo' AND BajaPersonalUTC IS NULL
               AND BloqueoPersonalHasta>SYSUTCDATETIME() AND CortePersonalUTC<:inicio
               AND :inicio BETWEEN DATEADD(minute,-5,SYSUTCDATETIME()) AND SYSUTCDATETIME()
@@ -127,6 +153,10 @@ def acreditar(u: Usuario, inicio: int) -> None:
                 "inicio": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
             },
         )
+
+    bloqueo = _bloqueo_login.get()
+    if bloqueo is not None:
+        bloqueo.hasta = _utc(hasta)
 
 
 def desbloquear(

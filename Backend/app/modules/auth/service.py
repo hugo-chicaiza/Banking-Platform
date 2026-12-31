@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, TypedDict
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -417,13 +417,16 @@ def completar_login(
 
     if not resultado.sealed_session:
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion")
+    from app.modules.auth.control_personal import bloqueo_del_callback
+
     # Rechazar otra organizacion antes de vincular o modificar datos locales.
     try:
-        validada = (
-            validar_sesion(resultado.sealed_session, ingreso=resultado)
-            if get_settings().personal_mfa_obligatorio
-            else validar_sesion(resultado.sealed_session)
-        )
+        with bloqueo_del_callback() as bloqueo:
+            validada = (
+                validar_sesion(resultado.sealed_session, ingreso=resultado)
+                if get_settings().personal_mfa_obligatorio
+                else validar_sesion(resultado.sealed_session)
+            )
     except HTTPException as exc:
         if exc.status_code == 403:
             # Membresía inactiva (usuario Inactivo o Bloqueado): WorkOS igual crea la
@@ -433,6 +436,10 @@ def completar_login(
         return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None
     if validada is None:
         _descartar(sid_de_cookie(resultado.sealed_session))
+        if bloqueo.hasta is not None and bloqueo.hasta > datetime.now(UTC):
+            destino, _ = fallo("BLOQUEO_TEMPORAL", "bloqueo_temporal")
+            datos = urlencode({"bloqueoHasta": bloqueo.hasta.isoformat()})
+            return f"{destino}&{datos}", None
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
     sellada = resultado.sealed_session
     if get_settings().personal_mfa_obligatorio:
