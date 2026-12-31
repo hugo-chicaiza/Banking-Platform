@@ -1545,6 +1545,7 @@ class Ensayo:
         """Carga, rechazo, reproceso y no repetición (PAR-I08) y absorción (PAR-I09)."""
         self._aparte("lotes", "scripts.probar_lotes")
         self._aparte("absorción", "scripts.probar_absorcion")
+        self._aparte("menores", "scripts.probar_menores")
 
     def _aparte(self, que: str, modulo: str) -> None:
         """Proceso aparte: simula WorkOS en memoria. Solo se publican sus líneas
