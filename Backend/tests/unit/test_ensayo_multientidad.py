@@ -2,17 +2,50 @@
 
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from httpx import Response
 
 from scripts import ensayo_multientidad as e
 from scripts import multientidad_fase3 as g
 
 _RAIZ = Path(__file__).resolve().parents[2]
+
+
+def test_reportes_del_ensayo_usan_el_dia_contable_de_los_asientos(monkeypatch):
+    from scripts import probar_criterios_ais as criterios
+
+    conexion = MagicMock()
+    conn = conexion.connect.return_value.__enter__.return_value
+    dia_liquidado = date(2026, 12, 31)
+    conn.execute.return_value.scalars.return_value = [12]
+    conn.execute.return_value.one.return_value = (dia_liquidado, dia_liquidado)
+    monkeypatch.setattr(criterios, "get_engine", lambda _: conexion)
+    monkeypatch.setattr(criterios, "_en", lambda _: nullcontext())
+    monkeypatch.setattr(criterios, "hoy", lambda: date(2026, 12, 30))
+
+    pedir = MagicMock(
+        return_value=Response(
+            200,
+            json={
+                "totales": {"cuadra": True, "debitos": "10.00", "creditos": "10.00"},
+                "items": [],
+            },
+        )
+    )
+    informe = criterios.Informe()
+    criterios.reportes(pedir, informe)
+
+    assert informe.fallos == 0
+    assert pedir.call_count == 6
+    for llamada in pedir.call_args_list:
+        assert llamada.kwargs["params"]["fechaDesde"] == "2026-12-31"
+        assert llamada.kwargs["params"]["fechaHasta"] == "2026-12-31"
 
 
 @pytest.mark.parametrize(
