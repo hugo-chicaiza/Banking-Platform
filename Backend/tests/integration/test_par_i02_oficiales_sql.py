@@ -42,7 +42,7 @@ from app.modules.catalogos import (
     repository as catalogos_repository,
 )
 from app.modules.catalogos.router import router as catalogos_router
-from app.modules.clientes import documentos_identidad
+from app.modules.clientes import documentos_identidad, relaciones
 from app.modules.clientes import repository as clientes_repository
 from app.modules.clientes.aprobacion_documentos import Catalogo as CatalogoDocumentos
 from app.modules.clientes.schemas import ConsultaDocumentoBody
@@ -773,6 +773,77 @@ def test_tipos_documento_programados_conservan_consulta_historica(
             UPDATE Catalogo.TipoDocumentoIdentidad SET VigenciaHasta='20261230'
             WHERE Codigo='SINT';
         """)
+
+
+def test_vigencia_tipos_relacion_filtra_altas_y_conserva_catalogo(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    from app.modules.catalogos import router as api
+
+    monkeypatch.setattr(api, "hoy", lambda: date(2026, 12, 30))
+    migracion = MIGRACION.with_name(
+        "202612302120_par_i02_vigencia_tipos_relacion.up.sql"
+    ).read_text(encoding="utf-8")
+    verificador = (
+        MIGRACION.parents[2]
+        / "scripts/sql/multientidad/verificar_par_i02_tipo_relacion.sql"
+    ).read_text(encoding="utf-8")
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.TipoRelacionCliente (
+                Codigo varchar(20) NOT NULL PRIMARY KEY,
+                Nombre nvarchar(60) NOT NULL, Estado char(1) NOT NULL
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                N'SCHEMA', N'Catalogo', N'TABLE', N'TipoRelacionCliente';
+            INSERT Catalogo.TipoRelacionCliente VALUES
+                ('Tutor', N'Tutor', 'A'), ('Firmante', N'Firmante', 'A'),
+                ('Referencia', N'Referencia', 'I');
+        """)
+        assert relaciones.tipos_para_alta(conn, date(2026, 12, 30)) == [
+            "Firmante",
+            "Tutor",
+        ]
+    for _ in range(2):
+        with motor_oficial.begin() as conn:
+            conn.exec_driver_sql("""
+                DECLARE @base sysname=DB_NAME();
+                EXEC sys.sp_set_session_context N'migration_database', @base;
+            """)
+            conn.exec_driver_sql(migracion)
+    ruta = "/catalogos/administracion/tipos-relacion-cliente"
+    simular_sesion(
+        app_catalogos_vigencia, replace(usuario_con_roles("ADMIN"), id_interno=2)
+    )
+    with TestClient(app_catalogos_vigencia) as http:
+        cambio = {"vigenciaDesde": "2026-12-31", "vigenciaHasta": "2026-12-31"}
+        with en_entidad(Entidad(41)):
+            respuesta = http.patch(f"{ruta}/Firmante", json=cambio)
+            assert respuesta.status_code == 403
+        simular_sesion(
+            app_catalogos_vigencia, replace(usuario_con_roles("ADMIN"), id_interno=1)
+        )
+        with en_entidad(Entidad(41)):
+            respuesta = http.patch(f"{ruta}/Firmante", json=cambio)
+            assert respuesta.status_code == 200, respuesta.json()
+        with en_entidad(Entidad(42)):
+            assert http.get("/catalogos/tipos-relacion-cliente").json() == ["Tutor"]
+            historico = {fila["id"]: fila for fila in http.get(ruta).json()}
+            assert historico["Firmante"]["vigenciaDesde"] == "2026-12-31"
+    with motor_oficial.begin() as conn:
+        assert (
+            len(
+                conn.exec_driver_sql(
+                    verificador.replace("N'CooperativaDB'", "DB_NAME()")
+                ).all()
+            )
+            == 2
+        )
+        with pytest.raises(HTTPException, match="TIPO_RELACION_NO_VIGENTE"):
+            relaciones.exigir_tipo_para_alta(conn, "Firmante", date(2026, 12, 30))
+        relaciones.exigir_tipo_para_alta(conn, "Firmante", date(2026, 12, 31))
+        with pytest.raises(HTTPException, match="TIPO_RELACION_NO_VIGENTE"):
+            relaciones.exigir_tipo_para_alta(conn, "Firmante", date(2027, 1, 1))
 
 
 def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
