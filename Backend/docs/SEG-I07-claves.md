@@ -2,6 +2,7 @@
 
 Alcance: claves maestras de **documentos** y de **sobres de PIN**. Las demás están en
 [02-inventario-claves.md](seguridad/02-inventario-claves.md). Código: `app/core/security/claves.py`.
+Configuración de Azure, rotación y recuperación paso a paso: [SEG-I07-azure.md](SEG-I07-azure.md).
 
 ## Cómo funciona
 
