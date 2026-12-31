@@ -177,15 +177,54 @@ def _mayoria(conn: Connection, fecha: date) -> dict[Evento, Conteo]:
     ).all()
     for fila in filas:
         conteo.procesados += 1
+        motivo = f"Cliente alcanzó la mayoría de edad el {fila.FechaMayoria:%d/%m/%Y}."
+        if _revocar_tutor(conn, fila.IdCliente, fila.FechaMayoria):
+            motivo += " Tutor revocado: revisar el subproducto de sus cuentas."
         conteo.modificados += _registrar(
             conn,
             evento=evento,
             id_cliente=fila.IdCliente,
             referencia=fila.IdCliente,
             fecha=fila.FechaMayoria,
-            motivo=f"Cliente alcanzó la mayoría de edad el {fila.FechaMayoria:%d/%m/%Y}.",
+            motivo=motivo,
         )
     return {evento: conteo}
+
+
+def _revocar_tutor(conn: Connection, id_cliente: int, mayoria: date) -> bool:
+    """CLI-I01: cierra la tutela de la minoría de edad y sus autorizaciones en cuentas.
+
+    Se puede repetir: solo toca lo que sigue abierto. La cuenta conserva su subproducto.
+    """
+    valores = {
+        "cliente": id_cliente,
+        "mayoria": mayoria,
+        "fin": mayoria - timedelta(days=1),
+    }
+    autorizaciones = conn.execute(
+        text("""
+            UPDATE a SET FechaFin=:fin, RevocadoEn=SYSUTCDATETIME()
+            OUTPUT inserted.IdCuentaAutorizado
+            FROM Cuentas.CuentaAutorizado AS a
+            JOIN Cuentas.Cuenta AS c ON c.IdCuenta=a.IdCuenta
+            WHERE c.IdCliente=:cliente AND a.Rol='Tutor' AND a.RevocadoEn IS NULL
+              AND a.FechaInicio<=:fin
+        """),
+        valores,
+    ).scalars()
+    revocadas = list(autorizaciones)
+    for id_autorizado in revocadas:
+        eventos.autorizado(conn, id_cliente, id_autorizado, alta=False)
+    tutelas = conn.execute(
+        text("""
+            UPDATE Clientes.ClienteRelacion
+            SET FechaFin=:fin, FinalizadoPor=0, FinalizadoEn=SYSUTCDATETIME()
+            WHERE IdCliente=:cliente AND TipoRelacion='Tutor' AND FechaInicio<=:fin
+              AND (FechaFin IS NULL OR FechaFin>=:mayoria)
+        """),
+        valores,
+    ).rowcount
+    return bool(revocadas or tutelas)
 
 
 def _ejecutar(tarea: Callable[[Connection, date], dict[Evento, Conteo]]) -> Conteo:
