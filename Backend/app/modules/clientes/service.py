@@ -1053,7 +1053,7 @@ def revisar_alta(conn: Connection, payload: DatosAltaCliente, fecha: date) -> No
     _validar_datos_alta(payload, validar_documento=False)
     documentos_identidad.preparar_alta(conn, payload, fecha)
     _validar_persona_y_catalogos(conn, payload)
-    if payload.email is None:
+    if not isinstance(payload, ClienteCreate) or payload.email is None:
         raise _problema(400, "CORREO_REQUERIDO", "Ingresa el correo (email).")
     correo_principal.validar_dominio(conn, payload.email, fecha)
 

@@ -7,6 +7,7 @@ Como `scripts.probar_lotes`: aplicación y políticas reales, solo contra bases
 """
 
 import json
+import re
 import sys
 import traceback
 from decimal import Decimal
@@ -14,6 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import column, select, table, text
+from sqlalchemy.exc import DBAPIError
 
 from app.core.database.db import get_engine
 from app.modules.aprobaciones.registro import Objetivo
@@ -246,6 +248,10 @@ def _correr() -> int:
         sitio = traceback.extract_tb(exc.__traceback__)[-1]
         codigo = getattr(exc, "detail", None)
         codigo = codigo.get("code") if isinstance(codigo, dict) else ""
+        if isinstance(exc, DBAPIError):
+            # Número de SQL Server y la sentencia del repositorio; sin valores
+            numeros = re.findall(r"\((\d+)\) \(SQL", str(exc.orig))
+            codigo = f"{numeros} {' '.join(str(exc.statement).split())[:120]}"
         exigir(
             False, f"corte: {type(exc).__name__} {codigo} {sitio.name}:{sitio.lineno}"
         )
