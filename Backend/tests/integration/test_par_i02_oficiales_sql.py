@@ -6,6 +6,7 @@ from contextlib import closing, nullcontext
 from csv import DictReader
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from uuid import uuid4
@@ -21,9 +22,15 @@ from app.core.api.middleware import TraceIdMiddleware
 from app.core.database.db import cooperativa
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import audit, plataforma
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.atm import terminales_repository as atm_repository
+from app.modules.boveda import repository as boveda_repository
+from app.modules.caja import repository as caja_repository
 from app.modules.catalogos import (
     administracion,
+    aprobacion,
     clases_documento_cliente,
+    denominaciones,
     instituciones_financieras,
     motivos_operativos,
     oficiales,
@@ -37,6 +44,7 @@ from app.modules.catalogos.router import router as catalogos_router
 from app.modules.clientes import repository as clientes_repository
 from app.modules.cuentas import estado_operativo
 from app.modules.organizacion import repository as organizacion_repository
+from app.modules.parametros.denominaciones_serie import billetes_activos
 from app.modules.tarjetas import repository as tarjetas_repository
 from scripts.generar_aislamiento import _base, politicas
 from scripts.preparar_profesiones_par_i02 import FUENTE as FUENTE_CES
@@ -53,6 +61,72 @@ MIGRACION = (
     / "migrations/cooperativa/202612281750_par_i02_ediciones_oficiales"
 )
 _OPCIONES_DINAMICAS = administracion._opciones_dinamicas
+
+
+def test_denominaciones_con_vigencia_preservan_aprobaciones_e_historico(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    migracion = MIGRACION.with_name(
+        "202612302030_par_i02_vigencia_denominaciones.up.sql"
+    ).read_text(encoding="utf-8")
+    fecha = date(2026, 12, 30)
+    monkeypatch.setattr(denominaciones, "hoy", lambda: fecha)
+    aprobador = aprobacion.CatalogoConAprobacion("denominaciones")
+    existente = Objetivo("Denominacion", "2", None)
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.Denominacion (
+                IdDenominacion int IDENTITY PRIMARY KEY,
+                TipoPieza varchar(10) NOT NULL, Valor decimal(9,2) NOT NULL,
+                Descripcion nvarchar(50) NOT NULL, Estado char(1) NOT NULL DEFAULT 'A',
+                UNIQUE (TipoPieza,Valor)
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                N'SCHEMA', N'Catalogo', N'TABLE', N'Denominacion';
+            INSERT Catalogo.Denominacion(TipoPieza,Valor,Descripcion)
+            VALUES ('Billete',10,N'Vigente'),('Billete',5,N'Existente');
+            DECLARE @base sysname=DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+        """)
+        version_previa = aprobador.version(conn, existente)
+        conn.exec_driver_sql(migracion)
+        conn.exec_driver_sql(migracion)
+        assert aprobador.version(conn, existente) == version_previa
+
+        editar = {"accion": "editar", "cuerpo": {"vigenciaHasta": "2026-12-29"}}
+        aprobador.aplicar(conn, existente, editar, "qa", 1)
+        assert aprobador.version(conn, existente) != version_previa
+        alta = {
+            "accion": "crear",
+            "cuerpo": {
+                "tipoPieza": "Billete",
+                "valor": "20.00",
+                "descripcion": "Programado",
+                "vigenciaDesde": "2026-12-31",
+            },
+        }
+        nueva = Objetivo("Denominacion", "nuevo-Billete-20.00", None)
+        voto = aprobador.preparar(conn, nueva, alta, fecha)
+        assert voto.contenido["cuerpo"]["vigenciaDesde"] == "2026-12-31"
+        aprobador.aplicar(conn, nueva, voto.contenido, "qa", 2)
+
+        assert caja_repository.valores_denominaciones(
+            conn, [1, 2, 3], solo_activas=True
+        ) == {1: Decimal("10.00")}
+        assert caja_repository.valores_denominaciones(conn, [2]) == {2: Decimal("5.00")}
+        assert atm_repository.denominacion(conn, 3)["estado"] == "I"
+        assert boveda_repository.denominaciones(conn, [2])[2]["valor"] == Decimal(
+            "5.00"
+        )
+        assert billetes_activos(conn, frozenset(map(Decimal, [5, 10, 20]))) == {
+            1: Decimal("10.00")
+        }
+
+    simular_sesion(app_catalogos_vigencia, usuario_con_roles("ASESOR"))
+    with TestClient(app_catalogos_vigencia) as http:
+        respuesta = http.get("/catalogos/denominaciones")
+        assert respuesta.status_code == 200, respuesta.json()
+        assert [fila["idDenominacion"] for fila in respuesta.json()] == [1]
 
 
 def test_amortizacion_con_vigencia_excluye_futuros_y_preserva_administracion(

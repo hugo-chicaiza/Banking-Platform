@@ -331,7 +331,10 @@ def crear_registro(
         request.headers.get("x-confirmacion-codigo"),
     )
     if clave in aprobacion.OPERACIONES:
-        _, valores = administracion.validar_alta_completa(clave, payload)
+        catalogo = administracion._catalogo(clave, conn)
+        _, valores = administracion.validar_alta_completa(
+            clave, payload, catalogo=catalogo
+        )
         return _solicitar_cambio(
             clave,
             aprobacion.id_alta(clave, valores),
