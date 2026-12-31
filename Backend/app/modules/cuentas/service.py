@@ -235,6 +235,10 @@ def cuenta_operable(
     if es_debito and datos["TipoCliente"] == "Natural" and nacimiento is not None:
         fecha = hoy()
         if edad_en(nacimiento, fecha) < edad_mayoria(conn, fecha):
+            # CLI-I01: solo la ventanilla comprueba quién presenta; SIS son procesos
+            # del sistema. Cualquier otro canal queda cerrado para el menor.
+            if canal not in ("VENT", "SIS"):
+                motivos.append("MENOR_REQUIERE_REPRESENTANTE")
             tutor = relacion_vigente(conn, datos["IdCliente"], "Tutor", fecha)
             if (
                 tutor is None

@@ -377,6 +377,9 @@ def verificar_operable(
         ),
         "CUENTA_NO_ACTIVA": "La cuenta no admite este movimiento.",
         "MENOR_SIN_TUTOR": "La cuenta del menor no tiene un tutor autorizado vigente.",
+        "MENOR_REQUIERE_REPRESENTANTE": (
+            "La cuenta de un menor se debita en ventanilla, con su representante."
+        ),
     }
     raise problema(409, codigo, detalles.get(codigo, "La cuenta no admite el canal."))
 
