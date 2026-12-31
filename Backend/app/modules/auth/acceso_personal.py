@@ -1,5 +1,6 @@
 """SEG-011/012. El bloqueo temporal es independiente del estado administrativo."""
 
+import logging
 from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import uuid4
@@ -14,9 +15,12 @@ from app.core.database import entidad
 from app.core.database.db import get_engine
 from app.core.security.auth import Usuario, revocar_sesion_local
 from app.core.tareas.ejecutor import Conteo
+from app.core.trazabilidad import en_traza_vigente, log_evento
 from app.integrations.workos_client import get_workos
 from app.modules.auth import repository
 from app.modules.parametros import personal as politica
+
+_logger = logging.getLogger(__name__)
 
 
 def vigente(u: Usuario, inicio: int) -> bool:
@@ -249,6 +253,7 @@ def despachar() -> int:
     return errores
 
 
+@en_traza_vigente()
 def ejecutar() -> Conteo:
     with get_engine("seguridad").begin() as conn:
         ids = conn.scalars(
@@ -286,5 +291,19 @@ def ejecutar() -> Conteo:
     total = recibir()
     total.procesados += len(ids)
     total.modificados += len(ids)
-    total.errores += despachar() + enviar_pendientes()
+    eventos = total.errores
+    revocaciones = despachar()
+    avisos = enviar_pendientes()
+    total.errores += revocaciones + avisos
+    if total.errores:
+        # TAREA_PARCIAL no distingue la etapa. Solo cantidades.
+        log_evento(
+            _logger,
+            "SEG_INACTIVAR_PERSONAL",
+            nivel=logging.WARNING,
+            entidad=entidad.id_actual(),
+            errores_eventos=eventos,
+            errores_revocaciones=revocaciones,
+            errores_avisos=avisos,
+        )
     return total

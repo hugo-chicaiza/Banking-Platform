@@ -2,12 +2,13 @@
 
 import logging
 import re
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 from fastapi import HTTPException
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from workos.exceptions import BaseRequestException
@@ -43,23 +44,30 @@ class EventoProveedor(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)
 
 
-def _valido(evento: EventoProveedor) -> bool:
+def _rechazo(evento: EventoProveedor) -> str | None:
+    """Código del descarte, sin datos del evento. None si se acepta."""
     datos = evento.data
     usuario = datos.get("user_id")
-    return not (
-        entidad.actual() is None
-        or evento.event not in FALLOS
-        or not isinstance(usuario, str)
-        or not re.fullmatch(r"user_[A-Za-z0-9_-]{1,95}", usuario)
-        or datos.get("status", "failed") != "failed"
-        or not evento.context.get("client_id")
-        or evento.context["client_id"] != get_settings().workos_client_id
-        or datos.get("client_id", get_settings().workos_client_id)
-        != get_settings().workos_client_id
-        or not timedelta(0)
-        <= datetime.now(UTC) - evento.created_at
-        <= timedelta(minutes=30)
-    )
+    cliente = get_settings().workos_client_id
+    if entidad.actual() is None:
+        return "SIN_ENTIDAD"
+    if evento.event not in FALLOS or datos.get("status", "failed") != "failed":
+        return "TIPO_NO_ADMITIDO"
+    if not isinstance(usuario, str) or not re.fullmatch(
+        r"user_[A-Za-z0-9_-]{1,95}", usuario
+    ):
+        return "SIN_USUARIO"
+    if not evento.context.get("client_id"):
+        return "CLIENTE_AUSENTE"
+    if (
+        evento.context["client_id"] != cliente
+        or datos.get("client_id", cliente) != cliente
+    ):
+        return "CLIENTE_DISTINTO"
+    edad = datetime.now(UTC) - evento.created_at
+    if not timedelta(0) <= edad <= timedelta(minutes=30):
+        return "FUERA_DE_VENTANA"
+    return None
 
 
 def _organizacion(evento: EventoProveedor) -> str | None:
@@ -103,7 +111,7 @@ def _organizacion(evento: EventoProveedor) -> str | None:
 
 def contabilizar(conn: Connection, evento: EventoProveedor) -> bool:
     if (
-        not _valido(evento)
+        _rechazo(evento)
         or not evento.data.get("organization_id")
         or evento.data["organization_id"] != get_organizacion_id()
         or evento.context.get("organization_id", evento.data["organization_id"])
@@ -133,19 +141,48 @@ class _Pagina(BaseModel):
 _logger = logging.getLogger(__name__)
 
 
-def _recibir(datos: dict[str, Any], total: Conteo) -> None:
+class _Fallo(ValueError):
+    """Causa local de una lectura fallida. Solo admite códigos fijos."""
+
+
+def _causa(exc: Exception) -> str:
+    """Código del fallo. Nunca el mensaje, la URL ni la respuesta del proveedor."""
+    if isinstance(exc, _Fallo):
+        return str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"WORKOS_HTTP_{exc.response.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "WORKOS_TIEMPO_AGOTADO"
+    if isinstance(exc, httpx.HTTPError):
+        return "WORKOS_NO_DISPONIBLE"
+    if isinstance(exc, SQLAlchemyError):
+        return "ERROR_SQL"
+    if isinstance(exc, ValidationError):
+        return "RESPUESTA_INVALIDA"
+    return type(exc).__name__
+
+
+def _recibir(datos: dict[str, Any], total: Conteo, descartes: Counter[str]) -> None:
     total.procesados += 1
     try:
         evento = EventoProveedor.model_validate(datos)
-        if not _valido(evento):
-            total.errores += 1
-            return
+    except ValueError:
+        total.errores += 1
+        descartes["FORMATO_INVALIDO"] += 1
+        return
+    if rechazo := _rechazo(evento):
+        total.errores += 1
+        descartes[rechazo] += 1
+        return
+    try:
         org = _organizacion(evento)
     except (ValueError, BaseRequestException, httpx.HTTPError):
         total.errores += 1
+        descartes["MEMBRESIA_NO_CONSULTADA"] += 1
         return
     if not org:
         total.errores += 1
+        descartes["ORGANIZACION_NO_ACREDITADA"] += 1
         return
     if org != get_organizacion_id():
         total.procesados -= 1
@@ -170,24 +207,26 @@ def _recibir(datos: dict[str, Any], total: Conteo) -> None:
     total.modificados += 1
 
 
-def _leer(total: Conteo) -> None:
+def _utc(fecha: datetime) -> str:
+    """Events API exige el sufijo Z y rechaza desfases como +00:00."""
+    return fecha.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _leer(total: Conteo, descartes: Counter[str]) -> None:
     cfg = get_settings()
     clave = cfg.workos_api_key.get_secret_value()
     org = get_organizacion_id()
     actual = entidad.actual()
-    if (
-        not clave
-        or not cfg.workos_client_id
-        or not actual
-        or entidad.resolver(org).id != actual.id
-    ):
-        raise ValueError("SEG-011")
+    if not clave or not cfg.workos_client_id:
+        raise _Fallo("CONFIGURACION_INCOMPLETA")
+    if not actual or entidad.resolver(org).id != actual.id:
+        raise _Fallo("ENTIDAD_NO_COINCIDE")
     fin = datetime.now(UTC)
     params = {
         "events": ",".join(sorted(FALLOS)),
         "limit": "100",
-        "range_start": (fin - timedelta(minutes=30)).isoformat(),
-        "range_end": fin.isoformat(),
+        "range_start": _utc(fin - timedelta(minutes=30)),
+        "range_end": _utc(fin),
     }
     # Un filtro por organización excluiría los fallos anteriores a su selección.
     # El modelo Event del SDK omite context.client_id. Validar el JSON original.
@@ -202,24 +241,31 @@ def _leer(total: Conteo) -> None:
             respuesta.raise_for_status()
             pagina = _Pagina.model_validate_json(respuesta.content)
             for datos in pagina.data:
-                _recibir(datos, total)
+                _recibir(datos, total, descartes)
             siguiente = pagina.list_metadata.after
             if not siguiente or not pagina.data:
                 return
             if siguiente in vistos:
                 break
             vistos.add(siguiente)
-            params["after"] = siguiente
-    raise ValueError("SEG-011")
+            # El cursor y range_start son excluyentes en Events API.
+            params = {
+                "events": params["events"],
+                "limit": params["limit"],
+                "after": siguiente,
+            }
+    raise _Fallo("PAGINACION_INCOMPLETA")
 
 
 @en_traza_vigente()
 def recibir() -> Conteo:
     total = Conteo()
+    descartes: Counter[str] = Counter()
+    causa = None
     if not get_settings().workos_eventos_personal:
         return total
     try:
-        _leer(total)
+        _leer(total, descartes)
     except (
         ValueError,
         RuntimeError,
@@ -229,8 +275,9 @@ def recibir() -> Conteo:
         entidad.OrganizacionNoRegistrada,
         entidad.RegistroNoDisponible,
         entidad.EntidadNoResuelta,
-    ):
+    ) as exc:
         total.errores += 1
+        causa = _causa(exc)
     actual = entidad.actual()
     log_evento(
         _logger,
@@ -240,5 +287,7 @@ def recibir() -> Conteo:
         procesados=total.procesados,
         modificados=total.modificados,
         errores=total.errores,
+        causa=causa,
+        descartes=",".join(f"{k}:{n}" for k, n in sorted(descartes.items())) or None,
     )
     return total
