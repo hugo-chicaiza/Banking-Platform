@@ -762,3 +762,98 @@ def test_directorio_comprobante_binario_por_entidad(lab, monkeypatch):
             )
             == 5
         )
+
+
+def test_excepcion_mfa_comprobante_binario_por_entidad(lab, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from app.modules.auth import excepcion_mfa
+    from app.modules.auth import mfa_personal as mfa
+
+    monkeypatch.setattr(mfa, "get_engine", lambda _: lab)
+    monkeypatch.setattr(mfa, "admite_excepcion", lambda *_: True)
+    with lab.begin() as c:
+        # E0-08: 202611180801 fija la intercalación binaria y 202611180802 hereda la de la base.
+        c.exec_driver_sql("""
+            CREATE TABLE Seguridad.SolicitudAprobacion(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                HashContenido binary(32), Estado varchar(12), IdObjetivo varchar(60),
+                SolicitadoPor varchar(64) COLLATE Latin1_General_100_BIN2,
+                ResueltoPor varchar(64) COLLATE Latin1_General_100_BIN2,
+                IdInternoSolicitante int, IdInternoResolutor int, IdEncargo bigint,
+                PRIMARY KEY(IdEntidad,IdSolicitud));
+            CREATE TABLE Seguridad.AprobacionAplicada(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+                HashContenido binary(32), PRIMARY KEY(IdEntidad,IdSolicitud));
+        """)
+        c.exec_driver_sql("""
+            ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.AprobacionAplicada,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.AprobacionAplicada;
+        """)
+        c.exec_driver_sql(
+            "DECLARE @d sysname=DB_NAME(); EXEC sys.sp_set_session_context N'migration_database',@d"
+        )
+        c.exec_driver_sql(
+            Path("migrations/seguridad/202612301904_seg_i04_mfa.up.sql").read_text(
+                encoding="utf8"
+            )
+        )
+    u = Usuario("user_1", "sesion", "org_A", "", "", ("CAJERO",), ())
+    inicio = int(time.time())
+    with entidad.en_entidad(entidad.Entidad(1)), lab.begin() as c:
+        c.exec_driver_sql("""
+            INSERT Seguridad.SolicitudAprobacion
+                (IdEntidad,IdSolicitud,IdOrganizacion,CodigoTransaccion,HashContenido,Estado,
+                 IdObjetivo,SolicitadoPor,ResueltoPor,IdInternoSolicitante,IdInternoResolutor)
+            SELECT 1,n,'org_A','SEG-MFA-EXCEPCION',0x01,'Ejecutada','7','user_8','user_9',8,9
+            FROM (VALUES(10),(11),(12),(13),(14)) v(n);
+            INSERT Seguridad.AprobacionAplicada VALUES
+                (1,10,'org_A','SEG-MFA-EXCEPCION',0x01),
+                (1,11,'org_A','seg-mfa-excepcion',0x01),
+                (1,12,'org_a','SEG-MFA-EXCEPCION',0x01),
+                (1,13,'org_A','SEG-MFA-EXCEPCION',0x02);
+        """)
+    with entidad.en_entidad(entidad.Entidad(2)), lab.begin() as c:
+        c.exec_driver_sql(
+            "INSERT Seguridad.AprobacionAplicada VALUES (2,14,'org_A','SEG-MFA-EXCEPCION',0x01)"
+        )
+
+    def asignar(solicitud):
+        with lab.begin() as c:
+            c.execute(
+                text("""
+                UPDATE Organizacion.Usuarios SET SolicitudMfa=:s,ControlesMfa=REPLICATE('x',20),
+                  ExcepcionMfaDesdeUTC=DATEADD(minute,-1,SYSUTCDATETIME()),
+                  ExcepcionMfaHasta=DATEADD(hour,1,SYSUTCDATETIME()) WHERE UsuarioID=7
+            """),
+                {"s": solicitud},
+            )
+
+    with entidad.en_entidad(entidad.Entidad(1)):
+        asignar(10)
+        decision = SimpleNamespace(solicitud=None)
+        assert mfa.excepcion_authkit_vigente(u, inicio, True, decision=decision)
+        assert decision.solicitud == 10
+        # Una sesión ya abierta exige además su propio vínculo con la solicitud.
+        assert not mfa.excepcion_authkit_vigente(u, inicio, False)
+        with lab.begin() as c:
+            estado = excepcion_mfa.consultar(c, 7, "org_A")
+            assert estado.id_solicitud == 10 and estado.dentro_de_plazo
+        for solicitud in (11, 12, 13, 14):
+            asignar(solicitud)
+            assert not mfa.excepcion_authkit_vigente(u, inicio, True)
+            with lab.begin() as c, pytest.raises(HTTPException) as error:
+                excepcion_mfa.consultar(c, 7, "org_A")
+            assert error.value.status_code == 404
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert not mfa.excepcion_authkit_vigente(u, inicio, True)
