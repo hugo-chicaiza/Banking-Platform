@@ -3,7 +3,7 @@ SET XACT_ABORT ON;
 IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
     THROW 58115, N'Confirme CooperativaDB como destino.', 1;
 IF OBJECT_ID(N'Parametros.CampoAdicional', N'U') IS NULL
-    THROW 58115, N'Falta el esquema de personalizaci?n PAR-I07.', 1;
+    THROW 58115, N'Falta el esquema de personalización PAR-I07.', 1;
 
 BEGIN TRY
     BEGIN TRANSACTION;
@@ -21,7 +21,7 @@ BEGIN TRY
           AND parent_object_id=OBJECT_ID(N'Parametros.CampoAdicional', N'U')
           AND is_disabled=0 AND is_not_trusted=0
     ) OR OBJECT_ID(N'Parametros.CK_CampoAdicional_Ambito', N'C') IS NOT NULL
-        THROW 58115, N'La restricci?n de ?mbitos no qued? instalada.', 1;
+        THROW 58115, N'La restricción de ámbitos no quedó instalada.', 1;
 
     COMMIT TRANSACTION;
 END TRY
