@@ -787,6 +787,7 @@ FUNCIONES = (
             ("GET", G + "/administracion"),
             ("GET", G + "/administracion/{clave}"),
             ("GET", G + "/canales/{id_canal}/horario"),
+            ("GET", G + "/canales/{id_canal}/operaciones"),
             ("GET", G + "/canales/{id_canal}/campos-adicionales"),
             *_lecturas_personales(_CAMPOS_CANAL),
             ("GET", G + "/ciiu/homologaciones/{actividad}"),

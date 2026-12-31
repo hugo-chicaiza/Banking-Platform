@@ -96,3 +96,45 @@ def test_productos_por_canal_filtra_entidad_fecha_y_permiso(motor_oficial, monke
                 "cupoVigente": False,
             }
         ]
+
+
+def test_operaciones_listadas_son_las_de_caja_para_el_canal(motor_oficial):  # noqa: F811
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA Canal")
+        conn.exec_driver_sql("CREATE SCHEMA Transacciones")
+        conn.exec_driver_sql("""
+            CREATE TABLE Canal.Canal(IdCanal int PRIMARY KEY, Estado char(1));
+            CREATE TABLE Transacciones.TipoTransaccion(
+                CodigoTipo varchar(30) PRIMARY KEY, Nombre nvarchar(100));
+            CREATE TABLE Transacciones.TipoTransaccionCanal(
+                CodigoTipo varchar(30), IdCanal int, Permitido bit,
+                PRIMARY KEY (CodigoTipo,IdCanal));
+            INSERT Canal.Canal VALUES (1,'A'),(2,'A'),(3,'I');
+            INSERT Transacciones.TipoTransaccion VALUES
+                ('Deposito',N'Depósito'),('Retiro',N'Retiro'),('Pago',N'Pago');
+            INSERT Transacciones.TipoTransaccionCanal VALUES
+                ('Deposito',1,1),('Retiro',1,0),('Pago',2,1),('Retiro',3,1);
+        """)
+
+    app = FastAPI()
+    app.include_router(horario_canal.router)
+    simular_sesion(app, usuario_con_roles("ASESOR"))
+
+    def conexion():
+        with motor_oficial.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    with en_entidad(Entidad(41)), TestClient(app) as http:
+        assert http.get("/canales/3/operaciones").status_code == 404
+        assert (
+            http.get("/canales/1/operaciones", params={"idEntidad": 42}).status_code
+            == 400
+        )
+        assert http.get("/canales/1/operaciones").json() == [
+            {"codigo": "Deposito", "nombre": "Depósito", "permitido": True},
+            {"codigo": "Retiro", "nombre": "Retiro", "permitido": False},
+        ]
+        assert http.get("/canales/2/operaciones").json() == [
+            {"codigo": "Pago", "nombre": "Pago", "permitido": True}
+        ]
