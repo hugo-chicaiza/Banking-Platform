@@ -1,12 +1,15 @@
 """Decisión de refinanciación separada de su eventual aplicación financiera."""
 
 import logging
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import HTTPException
-from pydantic import ConfigDict, StringConstraints
-from sqlalchemy import Connection, text
+from pydantic import ConfigDict, Field, StringConstraints
+from sqlalchemy import Connection, Row, text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -15,7 +18,8 @@ from app.core.api.schemas import CamelModel
 from app.core.security.auth import Usuario
 from app.modules.aprobaciones import reemplazo
 from app.modules.aprobaciones.servicio import Delegacion
-from app.modules.creditos import refinanciacion, resolucion
+from app.modules.creditos import niveles, refinanciacion, resolucion
+from app.modules.creditos.configuracion_schemas import Organo
 
 
 class DecisionRevision(CamelModel):
@@ -28,6 +32,10 @@ class DecisionRevision(CamelModel):
 
 class ResultadoDecision(refinanciacion.RecepcionRevision):
     aprobaciones: int
+    ponderacion: int = 0
+    ponderacion_requerida: int = 1
+    organos_requeridos: list[Organo] = Field(default_factory=list)
+    motivos: list[niveles.Motivo] = Field(default_factory=list)
 
 
 logger = logging.getLogger(__name__)
@@ -35,6 +43,47 @@ _VOTOS_REVISION = text("""
     SELECT UsuarioID,IdDelegante FROM Credito.CreditoRevisionVoto
     WHERE IdRevision=:revision
 """)
+
+
+def exigencia_vigente(
+    conn: Connection,
+    *,
+    solicitud: int,
+    monto: Decimal,
+    tipo: str,
+    nivel: int,
+    votos: int,
+    fecha: date,
+    agencia: str,
+) -> niveles.Exigencia:
+    """La de hoy, sin bajar de la que se fijó al pedir la revisión."""
+    exigencia = niveles.exigir(
+        conn, solicitud, monto, fecha, agencia, refinanciacion.operacion(tipo)
+    )
+    return replace(
+        exigencia,
+        nivel=max(nivel, exigencia.nivel),
+        votos=max(votos, exigencia.votos),
+    )
+
+
+def con_votos(
+    exigencia: niveles.Exigencia, votos: Sequence[Row]
+) -> tuple[niveles.Exigencia, list[int]]:
+    """La ponderación ya pedida a un voto no baja; y lo que suman los que aún valen."""
+    exigencia = replace(
+        exigencia,
+        ponderacion_minima=max(
+            exigencia.ponderacion_minima, *(v.PonderacionRequerida or 1 for v in votos)
+        )
+        if votos
+        else exigencia.ponderacion_minima,
+    )
+    return exigencia, [
+        int(v.Ponderacion)
+        for v in votos
+        if v.Decision == "APROBAR" and exigencia.cumple(v.NivelJerarquia, v.Organo)
+    ]
 
 
 def puede_decidir(
@@ -51,8 +100,16 @@ def puede_decidir(
     if delegaciones is None or fila["estado"] != "PENDIENTE":
         return False
     try:
-        minimo, _ = resolucion.regla(
-            conn, fila["capital"] + fila["interes_capitalizado"], fecha, agencia
+        monto = fila["capital"] + fila["interes_capitalizado"]
+        exigencia = exigencia_vigente(
+            conn,
+            solicitud=fila["IdSolicitud"],
+            monto=monto,
+            tipo=fila["tipo"],
+            nivel=fila["NivelRequerido"],
+            votos=1,
+            fecha=fecha,
+            agencia=agencia,
         )
         votos = conn.execute(_VOTOS_REVISION, {"revision": fila["id_revision"]}).all()
         ocupados = {v.UsuarioID for v in votos} | {
@@ -64,7 +121,9 @@ def puede_decidir(
             usuario,
             delegaciones,
             nivel,
-            max(fila["NivelRequerido"], minimo),
+            exigencia,
+            monto,
+            fecha,
             ocupados,
         )
     except HTTPException:
@@ -92,7 +151,7 @@ def decidir(
     fila = (
         conn.execute(
             text("""
-        SELECT r.IdRevision,r.Estado,r.CreadoPor,r.IdSolicitud,r.Capital,r.InteresCapitalizado,
+        SELECT r.IdRevision,r.Tipo,r.Estado,r.CreadoPor,r.IdSolicitud,r.Capital,r.InteresCapitalizado,
                r.VersionPlanOrigen,r.FechaContable,r.NivelRequerido,r.AprobacionesRequeridas,
                s.IdGarante,cl.Identificacion,c.CapitalPendiente
         FROM Credito.CreditoRevisionSolicitud r WITH (UPDLOCK,HOLDLOCK)
@@ -119,19 +178,23 @@ def decidir(
         )
 
     resolucion._excluir_participantes(conn, fila, actor, usuario)
-    minimo_vigente, votos_vigentes = resolucion.regla(
-        conn, fila["Capital"] + fila["InteresCapitalizado"], fecha, agencia
+    monto = fila["Capital"] + fila["InteresCapitalizado"]
+    exigencia = exigencia_vigente(
+        conn,
+        solicitud=fila["IdSolicitud"],
+        monto=monto,
+        tipo=fila["Tipo"],
+        nivel=fila["NivelRequerido"],
+        votos=fila["AprobacionesRequeridas"],
+        fecha=fecha,
+        agencia=agencia,
     )
-    requerido = max(fila["NivelRequerido"], minimo_vigente)
-    requeridas = max(fila["AprobacionesRequeridas"], votos_vigentes)
-    if nivel < requerido:
-        raise problema(
-            403, "NIVEL_INSUFICIENTE", "El nivel no permite decidir esta revisión."
-        )
 
     votos = conn.execute(
         text("""
-        SELECT UsuarioID,Decision,NivelJerarquia,IdDelegante
+        SELECT UsuarioID,Decision,NivelJerarquia,IdDelegante,Organo,
+               COALESCE(Ponderacion,1) AS Ponderacion,
+               CONVERT(int,JSON_VALUE(Motivos,'$.ponderacion')) AS PonderacionRequerida
         FROM Credito.CreditoRevisionVoto WITH (UPDLOCK,HOLDLOCK)
         WHERE IdRevision=:revision
         """),
@@ -148,9 +211,9 @@ def decidir(
             409, "DECISION_DUPLICADA", "El aprobador ya emitió una decisión."
         )
 
-    aprobaciones = sum(
-        v.Decision == "APROBAR" and v.NivelJerarquia >= requerido for v in votos
-    )
+    quien = niveles.por_quien_decide(conn, actor, delegante, nivel, fecha)
+    niveles.comprobar(exigencia, quien, monto)
+    exigencia, firmas = con_votos(exigencia, votos)
     if datos.decision == "APROBAR":
         documento = refinanciacion._documento_vigente(conn, fila["IdSolicitud"])
         if (
@@ -162,27 +225,32 @@ def decidir(
                 "PLAN_REVISION_DESACTUALIZADO",
                 "El plan o el saldo cambió. Rechace la revisión y registre una propuesta actualizada.",
             )
-        aprobaciones += 1
+        firmas.append(quien.ponderacion)
 
     conn.execute(
         text("""
         INSERT Credito.CreditoRevisionVoto
-            (IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante)
-        VALUES(:revision,:actor,:nivel,:decision,:observacion,:delegante)
+            (IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante,Organo,
+             Ponderacion,Motivos)
+        VALUES(:revision,:actor,:nivel,:decision,:observacion,:delegante,:organo,
+               :ponderacion,:motivos)
         """),
         {
             "revision": revision,
             "actor": actor,
-            "nivel": nivel,
+            "nivel": quien.nivel,
             "decision": datos.decision,
             "observacion": datos.observacion,
             "delegante": delegante,
+            "organo": quien.organo,
+            "ponderacion": quien.ponderacion,
+            "motivos": exigencia.constancia(),
         },
     )
     estado = "PENDIENTE"
     if datos.decision == "RECHAZAR":
         estado = "RECHAZADA"
-    elif aprobaciones >= requeridas:
+    elif exigencia.completa(firmas):
         estado = "PENDIENTE_APLICACION"
     conn.execute(
         text("""
@@ -192,15 +260,19 @@ def decidir(
         """),
         {
             "estado": estado,
-            "nivel": requerido,
-            "requeridas": requeridas,
+            "nivel": exigencia.nivel,
+            "requeridas": exigencia.votos,
             "revision": revision,
         },
     )
     return ResultadoDecision(
         id_revision=revision,
         estado=estado,
-        nivel_requerido=requerido,
-        aprobaciones_requeridas=requeridas,
-        aprobaciones=aprobaciones,
+        nivel_requerido=exigencia.nivel,
+        aprobaciones_requeridas=exigencia.votos,
+        aprobaciones=len(firmas),
+        ponderacion=sum(firmas),
+        ponderacion_requerida=exigencia.ponderacion,
+        organos_requeridos=list(exigencia.organos),
+        motivos=list(exigencia.motivos),
     )
