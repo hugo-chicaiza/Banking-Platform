@@ -48,6 +48,7 @@ from app.modules.notificaciones.preferencias_router import (
     router as preferencias_avisos_router,
 )
 from app.modules.notificaciones.router import router as notificaciones_router
+from app.modules.organizacion.gobierno import router as gobierno_router
 from app.modules.organizacion.organigrama import router as organigrama_router
 from app.modules.organizacion.router import router as organizacion_router
 from app.modules.organizacion.router import router_publico as institucion_router
@@ -162,6 +163,7 @@ _incluir(aportes_router, "cuentas")
 _incluir(retenciones_router, "cuentas")
 app.include_router(organizacion_router, prefix=API_V1)
 app.include_router(organigrama_router, prefix=API_V1)
+app.include_router(gobierno_router, prefix=API_V1)
 app.include_router(institucion_router, prefix=API_V1)
 app.include_router(parametros_router, prefix=API_V1)
 app.include_router(plataforma_router, prefix=API_V1)
