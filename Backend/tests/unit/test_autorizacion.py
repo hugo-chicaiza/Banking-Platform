@@ -1448,6 +1448,11 @@ ROLES_POR_RUTA.update(
             "ADMIN",
             "CONTADOR",
         ),
+        ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/preparacion"): ("ADMIN",),
+        ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/corte"): (
+            "ADMIN",
+            "CONTADOR",
+        ),
         ("GET", "/api/v1/sistema/absorciones/{idAbsorcion}/simulacion"): (
             "ADMIN",
             "CONTADOR",
@@ -1937,6 +1942,22 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             ),
         )
         monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
+    if ruta == ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/corte"):
+        from app.modules.aprobaciones import identidad
+
+        usuario = replace(
+            usuario,
+            id_organizacion="org_prueba",
+            id_agencia="001",
+            id_agencias=("001",),
+        )
+        monkeypatch.setattr(
+            identidad,
+            "vigente",
+            lambda sujeto, org: identidad.Actor(
+                sujeto, org, "001", 1, ("ADMIN", "CONTADOR"), frozenset(), ("001",)
+            ),
+        )
     if ruta in _ESCRIBEN_COMUNES:
         monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:

@@ -619,6 +619,8 @@ entidad GET /api/v1/sistema/absorciones/{idAbsorcion}/equivalencias
 entidad PUT /api/v1/sistema/absorciones/{idAbsorcion}/equivalencias
 entidad PUT /api/v1/sistema/absorciones/{idAbsorcion}/anexos/{anexo}
 entidad GET /api/v1/sistema/absorciones/{idAbsorcion}/simulacion
+entidad POST /api/v1/sistema/absorciones/{idAbsorcion}/preparacion
+entidad POST /api/v1/sistema/absorciones/{idAbsorcion}/corte
 entidad GET /api/v1/sistema/lotes
 entidad POST /api/v1/sistema/lotes
 entidad GET /api/v1/sistema/lotes/definiciones

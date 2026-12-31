@@ -7,9 +7,11 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.modules.clientes import documentos_identidad
 from app.modules.clientes import repository as clientes_repository
-from app.modules.clientes.schemas import DatosAltaCliente
+from app.modules.clientes import service as clientes
+from app.modules.clientes.relaciones import edad_en, edad_mayoria
+from app.modules.clientes.schemas import DatosAltaCliente, RiesgoCreate
+from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 from app.modules.sistema.absorciones.schemas import (
     Absorcion,
@@ -212,7 +214,8 @@ def _cuentas_contables(conn: Connection) -> dict[str, str]:
     return {f.CodigoCuenta: f.Naturaleza for f in filas}
 
 
-def calcular(conn: Connection, id_absorcion: int) -> Simulacion:
+def calcular(conn: Connection, id_absorcion: int, *, soltar: bool = True) -> Simulacion:
+    """`soltar=False` dentro de una transacción ajena (el corte)."""
     actual = obtener(conn, id_absorcion)
     anexos = {
         f.Anexo: json.loads(f.Datos)
@@ -232,21 +235,50 @@ def calcular(conn: Connection, id_absorcion: int) -> Simulacion:
         for f in conn.execute(
             text(
                 "SELECT Tipo, NumeroAnterior FROM Sistema.AbsorcionNumero "
-                "WHERE CodigoOrigen = :origen"
+                "WHERE CodigoOrigen = :origen AND IdAbsorcion <> :id"
             ),
-            {"origen": actual.codigo_origen},
+            {"origen": actual.codigo_origen, "id": id_absorcion},
         ).all()
     }
     fecha = hoy()
 
     def revisar_alta(payload: DatosAltaCliente) -> None:
-        documentos_identidad.preparar_alta(conn, payload, fecha)
+        nacimiento = payload.fecha_nacimiento
+        if payload.tipo_cliente == "Juridico" or (
+            nacimiento is not None
+            and edad_en(nacimiento, fecha) < edad_mayoria(conn, fecha)
+        ):
+            raise problema(
+                422,
+                "ALTA_MANUAL",
+                "Las empresas y los menores se registran antes en Clientes: "
+                "necesitan representante o tutor.",
+            )
+        clientes.revisar_alta(conn, payload, fecha)
+        if general.valor(conn, "CLI_EXIGE_ARCHIVOS", fecha) is True:
+            raise problema(
+                422,
+                "ALTA_MANUAL",
+                "La entidad exige archivos para activar un socio: regístrelo antes "
+                "en Clientes.",
+            )
+
+    def revisar_riesgo(declarado: RiesgoCreate) -> None:
+        clientes.exigir_evaluacion_inmediata(conn, declarado, fecha)
 
     def existe(identificacion: str) -> bool:
         encontrado = clientes_repository.obtener_cliente_por_identificacion(
             conn, identificacion
         )
-        return encontrado is not None
+        if encontrado is None:
+            return False
+        if encontrado["estado"] != "Activo":
+            raise problema(
+                422,
+                "SOCIO_NO_ACTIVO",
+                "La persona ya existe en la entidad y no está Activa: regularícela antes.",
+            )
+        return True
 
     try:
         return simular(
@@ -256,7 +288,9 @@ def calcular(conn: Connection, id_absorcion: int) -> Simulacion:
             cuentas_contables=_cuentas_contables(conn),
             existe_cliente=existe,
             revisar_alta=revisar_alta,
+            revisar_riesgo=revisar_riesgo,
             numeros_usados=usados,
         )
     finally:
-        conn.rollback()  # solo lee: suelta los bloqueos de la revisión de identidad
+        if soltar:  # solo lee: suelta los bloqueos de la revisión de identidad
+            conn.rollback()
