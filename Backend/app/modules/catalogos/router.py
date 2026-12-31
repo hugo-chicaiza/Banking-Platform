@@ -68,6 +68,7 @@ from app.modules.clientes.schemas import (
     TipoDocumentoNuevo,
 )
 from app.modules.parametros.service import hoy
+from app.modules.tarjetas import repository as tarjetas_repository
 
 # Catálogos de lectura para cualquier usuario autenticado. Las tasas de interés se crean
 # aquí (ADMIN); sus reglas están en service.py. Escribir un catálogo común a todas las
@@ -183,6 +184,12 @@ def listar_tipos_retencion(conn: Db) -> list[tipos_retencion.TipoRetencion]:
 @router.get("/canales", response_model=list[Canal])
 def listar_canales(conn: Db) -> Any:
     return repository.listar_canales(conn)
+
+
+@router.get("/motivos-estado-tarjeta/vigentes", response_model=list[str])
+def listar_motivos_estado_tarjeta(conn: Db, response: Response) -> list[str]:
+    response.headers["Cache-Control"] = "no-store"
+    return tarjetas_repository.motivos_estado_vigentes(conn, hoy())
 
 
 @router.get("/redes", response_model=list[Red])

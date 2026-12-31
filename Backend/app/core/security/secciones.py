@@ -445,6 +445,7 @@ COMPARTIDAS = (
             "denominaciones",
             "tipos-movimiento-caja",
             "tipos-retencion",
+            "motivos-estado-tarjeta/vigentes",
             "canales",
             "redes",
             "sistemas-amortizacion",
