@@ -162,6 +162,7 @@ entidad POST /api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales/
 entidad PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales
 entidad GET /api/v1/catalogos/canales/{id_canal}/horario
 entidad PUT /api/v1/catalogos/canales/{id_canal}/horario/{dia}
+entidad GET /api/v1/catalogos/canales/{id_canal}/productos
 entidad GET /api/v1/catalogos/cantones
 entidad GET /api/v1/catalogos/cantones/{canton}/parroquias
 entidad GET /api/v1/catalogos/ciiu/homologaciones/{actividad}

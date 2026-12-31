@@ -54,9 +54,12 @@ def consultar_lista_cierre(
     conn: Db,
     cola: aprobaciones.Cola,
 ) -> cierre.ListaCierre:
-    return cierre.lista_cierre(
+    lista = cierre.lista_cierre(
         conn, idCuenta, _agencia(usuario), seguridad=cola.seguridad
     )
+    if lista.puede_cerrar:
+        lista.motivos = cierre.motivos_disponibles(conn, hoy())
+    return lista
 
 
 @router.post(
@@ -68,7 +71,7 @@ def consultar_lista_cierre(
 )
 def solicitar_cierre(
     idCuenta: IdCuenta,
-    datos: cierre.SolicitarCierre,
+    datos: cierre.SolicitarCierreCatalogado,
     usuario: Solicitante,
     request: Request,
     actor: aprobaciones.Actual,
@@ -79,7 +82,7 @@ def solicitar_cierre(
         actor,
         cierre.CODIGO,
         Objetivo(cierre.TIPO, str(idCuenta), agencia),
-        datos.model_dump(mode="json", by_alias=True),
+        datos.model_dump(mode="json", by_alias=True, exclude_none=True),
         hoy(),
         aprobaciones.contexto(request, usuario),
     )
