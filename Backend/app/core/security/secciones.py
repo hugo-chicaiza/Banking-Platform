@@ -457,6 +457,7 @@ COMPARTIDAS = (
             "tipos-antecedente",
             "tipos-direccion",
             "tipos-documento",
+            "tipos-relacion-cliente",
             "productos",
         )
     ),

@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, Mock
 
@@ -88,9 +89,13 @@ def test_paginar_y_auditar_solo_una_vez(eventos, caplog):
     assert len(peticiones) == 2
     assert "organization_id" not in peticiones[0].url.params
     assert peticiones[1].url.params["after"] == "event_uno"
-    assert (
-        peticiones[1].url.params["range_end"] == peticiones[0].url.params["range_end"]
-    )
+    for limite in ("range_start", "range_end"):
+        # WorkOS exige el sufijo Z, y rechaza range_start junto al cursor.
+        assert re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", peticiones[0].url.params[limite]
+        )
+        assert limite not in peticiones[1].url.params
+    assert peticiones[1].url.params["events"] == peticiones[0].url.params["events"]
     assert registro.call_count == 1
     assert registro.call_args.args[0] is motor.begin.return_value.__enter__.return_value
     assert registro.call_args.args[1].correlacion == "prueba-1069"
@@ -127,6 +132,70 @@ def test_error_remoto_no_filtra_ni_cuenta(eventos, codigo, caplog):
     assert f.recibir().errores == 1
     motor.begin.assert_not_called()
     assert "privado" not in caplog.text
+    assert f"causa=WORKOS_HTTP_{codigo}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("exc", "causa"),
+    [
+        (httpx.ReadTimeout("privado"), "WORKOS_TIEMPO_AGOTADO"),
+        (httpx.ConnectError("privado"), "WORKOS_NO_DISPONIBLE"),
+        (f.SQLAlchemyError("privado"), "ERROR_SQL"),
+        (RuntimeError("privado"), "RuntimeError"),
+    ],
+)
+def test_causa_sin_mensaje(eventos, monkeypatch, caplog, exc, causa):
+    monkeypatch.setattr(f, "_leer", Mock(side_effect=exc))
+    assert f.recibir().errores == 1
+    assert f"causa={causa}" in caplog.text
+    assert "privado" not in caplog.text
+
+
+@pytest.mark.parametrize("campo", ["workos_client_id", "workos_api_key"])
+def test_configuracion_incompleta(eventos, caplog, campo):
+    cfg, _, _, _, peticiones, _ = eventos
+    setattr(cfg, campo, SecretStr("") if campo == "workos_api_key" else "")
+    assert f.recibir().errores == 1
+    assert "causa=CONFIGURACION_INCOMPLETA" in caplog.text
+    assert not peticiones
+
+
+def test_respuesta_invalida(eventos, caplog):
+    eventos[-1].append(httpx.Response(200, json={"privado": 1}))
+    assert f.recibir().errores == 1
+    assert "causa=RESPUESTA_INVALIDA" in caplog.text
+    assert "privado" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("contexto", "codigo"),
+    [({}, "CLIENTE_AUSENTE:1"), ({"client_id": "ajeno"}, "CLIENTE_DISTINTO:1")],
+)
+def test_descarte_de_cliente_identificable(eventos, caplog, contexto, codigo):
+    _, motor, _, _, _, respuestas = eventos
+    respuestas.append(pagina([evento() | {"context": contexto}]))
+    total = f.recibir()
+    assert (total.procesados, total.modificados, total.errores) == (1, 0, 1)
+    assert f"descartes={codigo}" in caplog.text
+    assert "ajeno" not in caplog.text and "user_uno" not in caplog.text
+    motor.begin.assert_not_called()
+
+
+def test_parcial_distingue_la_etapa(monkeypatch, caplog):
+    from app.core.tareas.ejecutor import Conteo
+    from app.modules.auth import acceso_personal as acceso
+    from app.modules.auth import avisos_personal
+
+    motor = MagicMock()
+    motor.begin.return_value.__enter__.return_value.scalars.return_value.all.return_value = []
+    monkeypatch.setattr(acceso, "get_engine", lambda _: motor)
+    monkeypatch.setattr(acceso.politica, "leer", lambda *_: (None,))
+    monkeypatch.setattr(f, "recibir", lambda: Conteo(errores=1))
+    monkeypatch.setattr(acceso, "despachar", lambda: 2)
+    monkeypatch.setattr(avisos_personal, "enviar_pendientes", lambda: 3)
+    with entidad.en_entidad(entidad.Entidad(1, "org_a")):
+        assert acceso.ejecutar().errores == 6
+    assert "errores_eventos=1 errores_revocaciones=2 errores_avisos=3" in caplog.text
 
 
 def test_rollback_sin_avanzar_pagina(eventos):

@@ -19,6 +19,7 @@ from app.core.security.auth import (
     require_roles,
 )
 from app.modules.clientes.relaciones import (
+    exigir_tipo_para_alta,
     validar_persona_relacionada,
     validar_titular_relacion,
 )
@@ -121,7 +122,8 @@ def agregar_vinculo_personal(
     actor: UsuarioAuditoria,
     request: Request,
 ) -> int:
-    if datos.fecha_inicio > hoy() or datos.id_cliente_relacionado == idCliente:
+    fecha = hoy()
+    if datos.fecha_inicio > fecha or datos.id_cliente_relacionado == idCliente:
         raise problema(
             422, "RELACION_INVALIDA", "Revisa la persona y la fecha de inicio."
         )
@@ -134,6 +136,7 @@ def agregar_vinculo_personal(
     }
     with conn.begin():
         tipo_titular = validar_titular_relacion(conn, idCliente, escritura=True)
+        exigir_tipo_para_alta(conn, datos.tipo, fecha)
         if datos.tipo == "Conyuge" and tipo_titular != "Natural":
             raise problema(
                 422,
