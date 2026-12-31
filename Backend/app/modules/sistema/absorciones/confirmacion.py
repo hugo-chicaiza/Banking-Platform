@@ -459,10 +459,14 @@ def corte(conn: Connection, objetivo: Objetivo, aprobador: int) -> None:
                     f"La cuenta {numero} ya no coincide con el anexo.",
                 )
             saldo = Decimal(_texto(fila, "saldo"))
+            # El orden importa: pendiente de depósito no admite saldo, y bloqueada o
+            # inactiva se marca después de abonar
+            _activar(conn, id_cuenta, aprobador)
             if saldo:
                 _movimiento(conn, datos, id_cuenta, saldo)
             estado, motivo = estado_de(fila)
-            _activar(conn, id_cuenta, str(estado), motivo, aprobador)
+            if estado != "Activa":
+                _restringir(conn, id_cuenta, str(estado), motivo, aprobador)
             _cuadrar(conn, id_absorcion, numero, id_cuenta, saldo)
         # Preparadas que la absorbida cerró antes del corte: no llegan a existir
         for (tipo, _), hecho in hechos.items():
@@ -490,20 +494,26 @@ def corte(conn: Connection, objetivo: Objetivo, aprobador: int) -> None:
     )
 
 
-def _activar(
+def _activar(conn: Connection, id_cuenta: int, actor: int) -> None:
+    conn.execute(
+        text(
+            "UPDATE Cuentas.Cuenta SET Estado = 'Activa', "
+            "FechaActivacion = SYSUTCDATETIME() WHERE IdCuenta = :id"
+        ),
+        {"id": id_cuenta},
+    )
+    _evento(conn, id_cuenta, "Activacion", "Activa", "Saldo de apertura", actor)
+
+
+def _restringir(
     conn: Connection, id_cuenta: int, estado: str, motivo: str, actor: int
 ) -> None:
     conn.execute(
-        text(
-            "UPDATE Cuentas.Cuenta SET Estado = :estado, "
-            "FechaActivacion = SYSUTCDATETIME() WHERE IdCuenta = :id"
-        ),
+        text("UPDATE Cuentas.Cuenta SET Estado = :estado WHERE IdCuenta = :id"),
         {"estado": estado, "id": id_cuenta},
     )
-    _evento(conn, id_cuenta, "Activacion", "Activa", "Saldo de apertura", actor)
-    if estado != "Activa":
-        tipo = "Bloqueo" if estado == "Bloqueada" else "Inactivacion"
-        _evento(conn, id_cuenta, tipo, estado, motivo, actor)
+    tipo = "Bloqueo" if estado == "Bloqueada" else "Inactivacion"
+    _evento(conn, id_cuenta, tipo, estado, motivo, actor)
 
 
 def _anular(conn: Connection, id_cuenta: int, actor: int) -> None:

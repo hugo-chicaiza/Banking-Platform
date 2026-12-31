@@ -258,6 +258,8 @@ def _correr() -> int:
         if isinstance(exc, DBAPIError):
             # Número de SQL Server y la sentencia del repositorio; sin valores
             numeros = re.findall(r"\((\d+)\) \(SQL", str(exc.orig))
+            # Solo nombres de objetos: la restricción que rechazó
+            numeros += re.findall(r'constraint "(\w+)"', str(exc.orig))
             codigo = f"{numeros} {' '.join(str(exc.statement).split())[:120]}"
         exigir(
             False, f"corte: {type(exc).__name__} {codigo} {sitio.name}:{sitio.lineno}"
