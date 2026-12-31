@@ -259,7 +259,15 @@ def calcular(conn: Connection, id_absorcion: int, *, soltar: bool = True) -> Sim
         encontrado = clientes_repository.obtener_cliente_por_identificacion(
             conn, identificacion
         )
-        return encontrado is not None
+        if encontrado is None:
+            return False
+        if encontrado["estado"] != "Activo":
+            raise problema(
+                422,
+                "SOCIO_NO_ACTIVO",
+                "La persona ya existe en la entidad y no está Activa: regularícela antes.",
+            )
+        return True
 
     try:
         return simular(

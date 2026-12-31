@@ -27,6 +27,7 @@ _CLIENTE = table(
     "Cliente",
     column("IdEntidad"),
     column("Identificacion"),
+    column("Estado"),
     schema="Clientes",
 )
 
@@ -35,7 +36,9 @@ def _datos() -> tuple[str, str, str, str] | None:
     """(identificación que ya existe, subproducto, su cuenta, cuenta deudora) de B."""
     with _en(B), get_engine("cooperativa").connect() as conn:
         existente = conn.execute(
-            select(_CLIENTE.c.Identificacion).where(_CLIENTE.c.IdEntidad == B).limit(1)
+            select(_CLIENTE.c.Identificacion)
+            .where(_CLIENTE.c.IdEntidad == B, _CLIENTE.c.Estado == "Activo")
+            .limit(1)
         ).scalar()
         subproducto = next(
             ((s, c) for s, c in service._subproductos(conn).items() if c), None

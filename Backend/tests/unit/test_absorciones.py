@@ -2,6 +2,8 @@
 
 from decimal import Decimal
 
+from fastapi import HTTPException
+
 from app.modules.sistema.absorciones.simulacion import estado_de, simular
 
 
@@ -98,3 +100,20 @@ def test_cuenta_bloqueada_sin_motivo_no_pasa() -> None:
     )
     assert estado_de({"estado": "BLOQUEADA"})[0] is None
     assert estado_de({"estado": "CERRADA"})[0] is None
+
+
+def test_socio_existente_no_activo_se_informa() -> None:
+    def existe(_: str) -> bool:
+        raise HTTPException(422, {"message": "No está Activa."})
+
+    r = simular(
+        {"CLIENTES": [_cliente("A-1", "P1")]},
+        {},
+        subproductos={},
+        cuentas_contables={},
+        existe_cliente=existe,
+        revisar_alta=lambda _: None,
+        numeros_usados=set(),
+    )
+    assert [h.motivo for h in r.hallazgos] == ["No está Activa."]
+    assert not r.puede_confirmar

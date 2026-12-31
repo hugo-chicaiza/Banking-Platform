@@ -109,11 +109,11 @@ def simular(
             clientes[numero] = identificacion
             if identificacion in personas:
                 continue
-            if identificacion and existe_cliente(identificacion):
-                personas[identificacion] = True
-                continue
             personas[identificacion] = False
             try:
+                if identificacion and existe_cliente(identificacion):
+                    personas[identificacion] = True
+                    continue
                 revisar_alta(cliente_de(fila))
             except ValidationError as exc:
                 campos = sorted({str(e["loc"][-1]) for e in exc.errors() if e["loc"]})
