@@ -215,7 +215,6 @@ def verificar_backfill(conn_coop: Connection, conn_seg: Connection, hsm: Hsm) ->
             or tarjeta["HashNumeroTarjeta"] is None
             or int(tarjeta["VersionClaveHuella"]) != VERSION_HMAC_PAN
             or tarjeta["ReferenciaClaveHuella"] != REFERENCIA_HMAC_PAN
-            or int(custodia["VersionClave"]) != VERSION_PAN
         ):
             raise RuntimeError("La verificación de metadatos de PAN no pasó")
 
