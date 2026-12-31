@@ -378,7 +378,7 @@ def test_motivo_propio_congela_etiqueta_oficial_y_rechaza_codigo_no_vigente(
     with pytest.raises(HTTPException) as error:
         cierre.Cierre().preparar(conn, objetivo, datos, fecha)
     assert error.value.status_code == 409
-    detalle = error.value.detail
+    detalle = getattr(error.value, "detail", None)
     assert isinstance(detalle, dict)
     assert detalle["code"] == "MOTIVO_CIERRE_NO_VIGENTE"
 
