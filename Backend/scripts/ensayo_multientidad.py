@@ -89,6 +89,7 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612291000_par_i06_organigrama",
         "202612291100_par_i06_eventos",
         "202612291600_admin_segundo_aprobador",
+        "202612310910_gob_i01_eventos",
     ),
 }
 
@@ -122,6 +123,11 @@ YA_APLICADA = {
     "202612291600_admin_segundo_aprobador": (
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM Seguridad.TransaccionesInterfaz "
         "WHERE CodigoTransaccion = 'SEG-ADMIN-ROL' AND Estado = 'A') "
+        "THEN 1 ELSE 0 END"
+    ),
+    "202612310910_gob_i01_eventos": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Auditoria.TipoEvento "
+        "WHERE CodigoEvento = 'ORG_ORGANO_CREADO' AND Estado = 'A') "
         "THEN 1 ELSE 0 END"
     ),
 }
@@ -190,8 +196,54 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
     ),
     (
         "cooperativa",
+        "202612311000_bpm_i01_niveles_configuracion",
+        (
+            "SELECT CASE WHEN COUNT(*) = 2 THEN 1 ELSE 0 END "
+            "FROM Catalogo.TipoRelacionCliente "
+            "WHERE Codigo IN ('SujetoCupo', 'Vinculado')"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612311010_bpm_i01_voto_motivos",
+        (
+            "SELECT CASE WHEN COL_LENGTH(N'Credito.CreditoAprobacion', N'Motivos') "
+            "IS NULL THEN 0 ELSE 1 END"
+        ),
+    ),
+    (
+        "cooperativa",
         "202612302200_par_i09_absorcion",
         "SELECT CASE WHEN OBJECT_ID(N'Sistema.Absorcion') IS NULL THEN 0 ELSE 1 END",
+    ),
+    (
+        "cooperativa",
+        "202612302300_par_i09_carga",
+        "SELECT CASE WHEN OBJECT_ID(N'Sistema.AbsorcionCarga') IS NULL THEN 0 ELSE 1 END",
+    ),
+    (
+        "cooperativa",
+        "202612302400_par_i09_confirmacion",
+        (
+            "SELECT COUNT(*) FROM Transacciones.TipoTransaccion "
+            "WHERE CodigoTipo = 'Saldo_Apertura'"
+        ),
+    ),
+    (
+        "seguridad",
+        "202612302410_par_i09_aprobacion",
+        (
+            "SELECT COUNT(*) FROM Seguridad.TransaccionesInterfaz "
+            "WHERE CodigoTransaccion = 'PAR-ABSORCION'"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612310900_gob_i01_organos",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Organizacion.OrganoGobierno') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
     ),
 )
 
@@ -410,6 +462,8 @@ SIEMBRA = {
         "Seguridad.TransaccionesInterfaz": 1,
     },
     "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
+    "202612302410_par_i09_aprobacion": {"Seguridad.TransaccionesInterfaz": 1},
+    "202612310910_gob_i01_eventos": {"Auditoria.TipoEvento": 8},
 }
 
 
@@ -1505,8 +1559,10 @@ class Ensayo:
         self._aparte("criterios AIS", "scripts.probar_criterios_ais")
 
     def lotes(self) -> None:
-        """Carga, rechazo, reproceso y no repetición (PAR-I08)."""
+        """Carga, rechazo, reproceso y no repetición (PAR-I08) y absorción (PAR-I09)."""
         self._aparte("lotes", "scripts.probar_lotes")
+        self._aparte("absorción", "scripts.probar_absorcion")
+        self._aparte("menores", "scripts.probar_menores")
 
     def _aparte(self, que: str, modulo: str) -> None:
         """Proceso aparte: simula WorkOS en memoria. Solo se publican sus líneas

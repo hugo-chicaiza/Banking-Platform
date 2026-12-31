@@ -14,9 +14,9 @@ import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -78,6 +78,7 @@ logger = logging.getLogger(__name__)
 # Ruta interna del FE: empieza con "/"
 _RUTA_INTERNA = re.compile(r"^/(?![/\\])[!-\[\]-~]{0,511}$")
 _VERIFICADOR_PKCE = re.compile(r"[A-Za-z0-9_-]{43}")
+_INTENTO = re.compile(r"[A-Za-z0-9_-]{22,64}")
 _RUTA_POR_DEFECTO = "/"
 _RUTA_LOGIN = "/login"
 _TABLA_AUDITORIA = "WorkOS.Sesiones"
@@ -321,10 +322,14 @@ def _no_habilitado(
     return codigo
 
 
-def iniciar_login(return_to: str | None, origen: str) -> tuple[str, str]:
+def iniciar_login(
+    return_to: str | None, origen: str, intento: str | None = None
+) -> tuple[str, str]:
     """Devuelve la URL del Hosted UI y el valor de la cookie de state.
 
-    La cookie guarda el state, el verificador PKCE y la ruta de regreso. `origen` es
+    La cookie guarda el state, el verificador PKCE, la ruta de regreso y el `intento`
+    del FE, que solo vuelve con el aviso de bloqueo para que un enlace no lo imite.
+    `origen` es
     el del FE (resolver_origen_front): define a qué callback vuelve AuthKit.
     """
     state = secrets.token_urlsafe(32)
@@ -346,14 +351,20 @@ def iniciar_login(return_to: str | None, origen: str) -> tuple[str, str]:
     # en un equipo compartido (caja) el siguiente usuario entraría como el anterior.
     # El SDK 5.46 no tiene el parámetro.
     url = f"{url}&max_age=0"
-    return url, f"{state}.{verificador}.{destino}"
+    if not _INTENTO.fullmatch(intento or ""):
+        intento = ""
+    return url, f"{state}.{verificador}.{destino}.{intento}"
 
 
-def _leer_cookie_state(valor: str | None) -> tuple[str, str, str] | None:
-    partes = (valor or "").split(".", 2)
-    if len(partes) != 3:
+def _leer_cookie_state(valor: str | None) -> tuple[str, str, str, str] | None:
+    partes = (valor or "").split(".")
+    if len(partes) == 3:  # Ingresos iniciados antes de incluir el intento
+        partes.append("")
+    if len(partes) != 4:
         return None
-    state, verificador, destino = partes
+    state, verificador, destino, intento = partes
+    if intento and not _INTENTO.fullmatch(intento):
+        return None
     if not _VERIFICADOR_PKCE.fullmatch(verificador):
         return None
     try:
@@ -361,7 +372,7 @@ def _leer_cookie_state(valor: str | None) -> tuple[str, str, str] | None:
         ruta = base64.urlsafe_b64decode((destino + relleno).encode()).decode()
     except (binascii.Error, UnicodeDecodeError):
         return None
-    return state, verificador, ruta_segura(ruta)
+    return state, verificador, ruta_segura(ruta), intento
 
 
 def completar_login(
@@ -394,7 +405,7 @@ def completar_login(
     ):
         return fallo("SOLICITUD_INVALIDA", "state")
 
-    _, verificador, ruta = guardado
+    _, verificador, ruta, intento = guardado
     try:
         resultado = get_workos().user_management.authenticate_with_code(
             code=code,
@@ -417,13 +428,16 @@ def completar_login(
 
     if not resultado.sealed_session:
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion")
+    from app.modules.auth.control_personal import bloqueo_del_callback
+
     # Rechazar otra organizacion antes de vincular o modificar datos locales.
     try:
-        validada = (
-            validar_sesion(resultado.sealed_session, ingreso=resultado)
-            if get_settings().personal_mfa_obligatorio
-            else validar_sesion(resultado.sealed_session)
-        )
+        with bloqueo_del_callback() as bloqueo:
+            validada = (
+                validar_sesion(resultado.sealed_session, ingreso=resultado)
+                if get_settings().personal_mfa_obligatorio
+                else validar_sesion(resultado.sealed_session)
+            )
     except HTTPException as exc:
         if exc.status_code == 403:
             # Membresía inactiva (usuario Inactivo o Bloqueado): WorkOS igual crea la
@@ -433,6 +447,16 @@ def completar_login(
         return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None
     if validada is None:
         _descartar(sid_de_cookie(resultado.sealed_session))
+        if bloqueo.hasta is not None and bloqueo.hasta > datetime.now(UTC):
+            destino, _ = fallo("BLOQUEO_TEMPORAL", "bloqueo_temporal")
+            # Segundo superior: a la hora mostrada el bloqueo ya terminó
+            hasta = (bloqueo.hasta + timedelta(microseconds=999_999)).replace(
+                microsecond=0
+            )
+            datos = {"bloqueoHasta": hasta.isoformat()}
+            if intento:
+                datos["intento"] = intento
+            return f"{destino}&{urlencode(datos)}", None
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
     sellada = resultado.sealed_session
     if get_settings().personal_mfa_obligatorio:

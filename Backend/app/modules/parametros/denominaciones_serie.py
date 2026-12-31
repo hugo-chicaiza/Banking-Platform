@@ -9,7 +9,7 @@ regla en SQL.
 import re
 from decimal import Decimal
 
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import Connection
 
 CLAVE = "CAJ_SERIES_DENOMINACIONES"
 _FACIAL = re.compile(r"(0|[1-9][0-9]{0,7})(\.[0-9]{1,2})?", re.ASCII)
@@ -40,16 +40,9 @@ def billetes_activos(
     conn: Connection, faciales: frozenset[Decimal]
 ) -> dict[int, Decimal]:
     """IdDenominacion → valor de los billetes activos del catálogo con esos valores."""
-    if not faciales:
-        return {}
-    filas = conn.execute(
-        text("""
-            SELECT IdDenominacion, Valor FROM Catalogo.Denominacion
-            WHERE TipoPieza = 'Billete' AND Estado = 'A' AND Valor IN :valores
-        """).bindparams(bindparam("valores", expanding=True)),
-        {"valores": sorted(faciales)},
-    ).mappings()
-    return {int(f["IdDenominacion"]): Decimal(str(f["Valor"])) for f in filas}
+    from app.modules.catalogos.denominaciones import billetes
+
+    return billetes(conn, faciales)
 
 
 def faltantes(conn: Connection, faciales: frozenset[Decimal]) -> list[Decimal]:

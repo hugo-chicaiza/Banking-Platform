@@ -12,17 +12,25 @@ from app.modules.caja.schemas import Desglose, OperacionVentanilla
 from tests.caja_ventanilla import CUERPO_DEPOSITO
 
 
-@pytest.mark.parametrize("solo_activas,esperado", [(False, 0), (True, 1)])
-def test_filtro_de_activas_en_sql(solo_activas: bool, esperado: int) -> None:
+def test_filtro_de_activas_excluye_las_piezas_retiradas() -> None:
     conn = Mock()
     conn.execute.return_value.mappings.return_value = [
-        {"IdDenominacion": 7, "Valor": Decimal("100.00")}
+        {"id_denominacion": 7, "valor": Decimal("100.00"), "estado": "A"},
+        {"id_denominacion": 8, "valor": Decimal("50.00"), "estado": "I"},
     ]
-    valores = repo.valores_denominaciones(conn, [7], solo_activas=solo_activas)
+    valores = repo.valores_denominaciones(conn, [7, 8], solo_activas=True)
     assert valores == {7: Decimal("100.00")}
+
+
+def test_consulta_historica_preserva_el_valor_de_las_piezas_retiradas() -> None:
+    conn = Mock()
+    conn.execute.return_value.tuples.return_value.all.return_value = [
+        (8, Decimal("50.00")),
+    ]
+    assert repo.valores_denominaciones(conn, [8]) == {8: Decimal("50.00")}
     sql, parametros = conn.execute.call_args.args
-    assert "(:activas = 0 OR Estado = 'A')" in str(sql)
-    assert parametros == {"ids": [7], "activas": esperado}
+    assert "Estado" not in str(sql) and "Vigencia" not in str(sql)
+    assert parametros == {"ids": [8]}
 
 
 def test_sin_ids_no_consulta() -> None:

@@ -11,6 +11,7 @@ from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_permiso
 from app.core.security.operador import auditar
 from app.modules.parametros.campos_adicionales import entidad_sesion
+from app.modules.parametros.campos_personales_api import rutas_personales
 from app.modules.parametros.campos_valores import (
     CamposEntrada,
     CampoVista,
@@ -24,8 +25,10 @@ from app.modules.seguridad import funciones
 router = APIRouter()
 Db = Annotated[Connection, Depends(cooperativa)]
 IdProducto = Annotated[int, Path(ge=1, le=2_147_483_647)]
-Lector = Annotated[Usuario, Depends(require_permiso("prd-consultar"))]
-Editor = Annotated[Usuario, Depends(require_permiso("prd-editar"))]
+_LECTOR = require_permiso("prd-consultar")
+_EDITOR = require_permiso("prd-editar")
+Lector = Annotated[Usuario, Depends(_LECTOR)]
+Editor = Annotated[Usuario, Depends(_EDITOR)]
 
 
 class CamposProductoEntrada(CamposEntrada):
@@ -68,6 +71,26 @@ def _editable(conn: Connection, datos: dict[str, Any], *, bloquear: bool) -> boo
     return editable
 
 
+def _puede_editar(usuario: Usuario) -> bool:
+    return (
+        "productos.editar" in funciones.efectivos(usuario).funciones
+        if funciones.activa()
+        else "prd-editar" in usuario.permisos
+    )
+
+
+def _id_recurso(id_producto: IdProducto) -> int:
+    return id_producto
+
+
+def _contexto_personal(
+    conn: Connection, id_producto: int, usuario: Usuario, bloquear: bool
+) -> tuple[dict[str, int | str], bool]:
+    datos = _contexto(id_producto)
+    editable = _editable(conn, datos, bloquear=bloquear)
+    return datos, editable and (bloquear or _puede_editar(usuario))
+
+
 @router.get(
     "/{id_producto}/campos-adicionales",
     openapi_extra={"x-permissions": ["prd-consultar"]},
@@ -77,13 +100,11 @@ def consultar(
 ) -> list[CampoProductoVista]:
     response.headers["Cache-Control"] = "no-store"
     datos = _contexto(id_producto)
-    editable = _editable(conn, datos, bloquear=False) and (
-        "productos.editar" in funciones.efectivos(usuario).funciones
-        if funciones.activa()
-        else "prd-editar" in usuario.permisos
-    )
+    editable = _editable(conn, datos, bloquear=False) and _puede_editar(usuario)
     campos = presentar_campos(
-        cargar_campos(conn, datos), frozenset(usuario.roles), editable
+        cargar_campos(conn, datos, incluir_personales=False),
+        frozenset(usuario.roles),
+        editable,
     )
     return [CampoProductoVista.model_validate(campo.model_dump()) for campo in campos]
 
@@ -116,9 +137,22 @@ def guardar(
         claves = guardar_valores(
             conn,
             datos,
-            cargar_campos(conn, datos),
+            cargar_campos(conn, datos, incluir_personales=False),
             frozenset(usuario.roles),
             entrada.valores,
         )
         auditado.confirmar(conn, cambios={"claves": claves})
     return Response(status_code=204)
+
+
+router.include_router(
+    rutas_personales(
+        "/{id_producto}/campos-adicionales",
+        _id_recurso,
+        _contexto_personal,
+        _LECTOR,
+        _EDITOR,
+        lectura={"x-permissions": ["prd-consultar"]},
+        escritura={"x-permissions": ["prd-editar"]},
+    )
+)

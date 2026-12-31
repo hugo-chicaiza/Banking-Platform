@@ -96,6 +96,51 @@ CATALOGOS: dict[str, Catalogo] = {
     c.clave: c
     for c in (
         Catalogo(
+            clave="tipos-relacion-cliente",
+            nombre="Tipos de relación de clientes",
+            descripcion="Vigencia para registrar nuevos vínculos. Conserva las relaciones ya registradas.",
+            tabla="Catalogo.TipoRelacionCliente",
+            comun=True,
+            id_texto=True,
+            estado_editable=False,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado
+                FROM Catalogo.TipoRelacionCliente ORDER BY Nombre, Codigo
+            """,
+            actualizar="",
+        ),
+        Catalogo(
+            clave="motivos-estado-cuenta",
+            nombre="Motivos de estado de cuentas",
+            descripcion="Vigencia de motivos para operaciones nuevas. Conserva el historial.",
+            tabla="Catalogo.MotivoEstadoCuenta",
+            comun=True,
+            id_texto=True,
+            estado_editable=False,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado
+                FROM Catalogo.MotivoEstadoCuenta ORDER BY Nombre, Codigo
+            """,
+            actualizar="",
+        ),
+        Catalogo(
+            clave="motivos-estado-tarjeta",
+            nombre="Motivos de estado de tarjetas",
+            descripcion="Vigencia de motivos para operaciones nuevas. Conserva el historial.",
+            tabla="Catalogo.MotivoEstadoTarjeta",
+            comun=True,
+            id_texto=True,
+            estado_editable=False,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado
+                FROM Catalogo.MotivoEstadoTarjeta ORDER BY Nombre, Codigo
+            """,
+            actualizar="",
+        ),
+        Catalogo(
             clave="tipos-retencion",
             nombre="Tipos de retención",
             descripcion="Vigencia de los tipos disponibles para una retención nueva.",
@@ -776,6 +821,74 @@ _CAMPOS_VIGENCIA = (
     Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
     Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
 )
+_MOTIVOS_ESTADO_VIGENCIA = {
+    "motivos-estado-cuenta": replace(
+        CATALOGOS["motivos-estado-cuenta"],
+        campos=(*CATALOGOS["motivos-estado-cuenta"].campos, *_CAMPOS_VIGENCIA),
+        listar="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoCuenta ORDER BY Nombre, Codigo
+        """,
+        actualizar="""
+            UPDATE Catalogo.MotivoEstadoCuenta
+            SET VigenciaDesde=CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+                VigenciaHasta=CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+            WHERE Codigo=:id
+        """,
+        bloquear_vigencia="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoCuenta WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+        """,
+    ),
+    "motivos-estado-tarjeta": replace(
+        CATALOGOS["motivos-estado-tarjeta"],
+        campos=(*CATALOGOS["motivos-estado-tarjeta"].campos, *_CAMPOS_VIGENCIA),
+        listar="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoTarjeta ORDER BY Nombre, Codigo
+        """,
+        actualizar="""
+            UPDATE Catalogo.MotivoEstadoTarjeta
+            SET VigenciaDesde=CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+                VigenciaHasta=CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+            WHERE Codigo=:id
+        """,
+        bloquear_vigencia="""
+            SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+                   VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+            FROM Catalogo.MotivoEstadoTarjeta WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+        """,
+    ),
+}
+_DENOMINACIONES_VIGENCIA = replace(
+    CATALOGOS["denominaciones"],
+    campos=(*CATALOGOS["denominaciones"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT CAST(IdDenominacion AS varchar(10)) AS id, Estado AS estado,
+               TipoPieza AS tipoPieza, Valor AS valor, Descripcion AS descripcion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Denominacion
+        ORDER BY CASE TipoPieza WHEN 'Billete' THEN 0 ELSE 1 END, Valor DESC
+    """,
+    actualizar="""
+        UPDATE Catalogo.Denominacion SET
+            Descripcion = CASE WHEN :c_descripcion = 1 THEN :descripcion ELSE Descripcion END,
+            Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE IdDenominacion = TRY_CAST(:id AS int)
+    """,
+    bloquear_vigencia="""
+        SELECT CAST(IdDenominacion AS varchar(10)) AS id, Estado AS estado,
+               TipoPieza AS tipoPieza, Valor AS valor, Descripcion AS descripcion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Denominacion WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdDenominacion = TRY_CAST(:id AS int)
+    """,
+)
 _TIPOS_RETENCION_VIGENCIA = replace(
     CATALOGOS["tipos-retencion"],
     campos=(*CATALOGOS["tipos-retencion"].campos, *_CAMPOS_VIGENCIA),
@@ -794,6 +907,26 @@ _TIPOS_RETENCION_VIGENCIA = replace(
         SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
                VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
         FROM Catalogo.TipoRetencion WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
+_TIPOS_RELACION_VIGENCIA = replace(
+    CATALOGOS["tipos-relacion-cliente"],
+    campos=(*CATALOGOS["tipos-relacion-cliente"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoRelacionCliente ORDER BY Nombre, Codigo
+    """,
+    actualizar="""
+        UPDATE Catalogo.TipoRelacionCliente
+        SET VigenciaDesde=CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta=CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoRelacionCliente WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
     """,
 )
 _BLOQUEO_CUENTA_VIGENCIA = replace(
@@ -1115,6 +1248,15 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        motivos_estado = _MOTIVOS_ESTADO_VIGENCIA.get(clave)
+        if motivos_estado is not None and vigencias.instalada(conn, catalogo.tabla):
+            return motivos_estado
+        if clave == "tipos-relacion-cliente" and vigencias.instalada(
+            conn, catalogo.tabla
+        ):
+            return _TIPOS_RELACION_VIGENCIA
+        if clave == "denominaciones" and vigencias.instalada(conn, catalogo.tabla):
+            return _DENOMINACIONES_VIGENCIA
         if clave == "tipos-retencion" and vigencias.instalada(conn, catalogo.tabla):
             return _TIPOS_RETENCION_VIGENCIA
         if clave == "sistemas-amortizacion" and vigencias.instalada(
@@ -1844,6 +1986,12 @@ _DUPLICADO = re.compile(r"\((2627|2601)\)")
 _REFERENCIA = re.compile(r"\(547\)")
 
 _ALTA_CON_VIGENCIA = {
+    "denominaciones": """
+        INSERT INTO Catalogo.Denominacion
+          (TipoPieza, Valor, Descripcion, VigenciaDesde, VigenciaHasta)
+        OUTPUT CONVERT(varchar(10), inserted.IdDenominacion)
+        VALUES (:tipoPieza,:valor,:descripcion,:vigenciaDesde,:vigenciaHasta)
+    """,
     "sistemas-amortizacion": """
         INSERT INTO Catalogo.SistemaAmortizacion (Codigo,Nombre,Descripcion,VigenciaDesde,VigenciaHasta)
         OUTPUT inserted.Codigo

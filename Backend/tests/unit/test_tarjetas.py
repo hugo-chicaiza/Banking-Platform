@@ -133,6 +133,9 @@ def dependencias_e610(monkeypatch):
         repository, "motivo_estado", lambda *_a: {"permite_desbloqueo": True}
     )
     monkeypatch.setattr(
+        repository, "motivos_estado_vigentes", lambda *_a: ["PEDIDO_CLIENTE"]
+    )
+    monkeypatch.setattr(
         repository,
         "ultimo_bloqueo",
         lambda *_a: {"realizado_por": 2, "bloqueo_pin": False},
@@ -889,6 +892,23 @@ def test_estado_valido_200_registra_historial_y_fechas(
     # ip_cliente: "testclient" no es una IP válida (ASVS 4.1.3)
     assert capturado["historial"][7] == "desconocida"
     assert conns.coop.commits == 1 and conns.seg.commits == 0
+
+
+def test_bloqueo_rechaza_motivo_fuera_de_vigencia(client, conns, monkeypatch):
+    capturado = _estado(monkeypatch, {**FILA, "estado_actual": "Activa"})
+    monkeypatch.setattr(repository, "motivos_estado_vigentes", lambda *_: [])
+
+    r = client.post(
+        f"{BASE}/301/estado",
+        json={
+            "estado": "Bloqueada",
+            "motivo": "Motivo",
+            "codigoMotivo": "PEDIDO_CLIENTE",
+        },
+    )
+
+    assert r.status_code == 422 and _code(r) == "MOTIVO_INVALIDO"
+    assert "estado" not in capturado and conns.coop.commits == 0
 
 
 def test_aprobar_genera_pin_automatico_sin_exponerlo(

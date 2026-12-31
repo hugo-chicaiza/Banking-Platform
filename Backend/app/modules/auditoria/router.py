@@ -141,7 +141,13 @@ def _evento(
         roles=usuario.roles_texto(),
         agencia=usuario.agencia(),
         sesion=usuario.id_sesion,
-        cambios={"filtros": {k: v for k, v in filtros.items() if v is not None}},
+        cambios={
+            "filtros": {
+                k: v
+                for k, v in filtros.items()
+                if v is not None and k not in ("cedula", "numero_cuenta")
+            }
+        },
     )
 
 

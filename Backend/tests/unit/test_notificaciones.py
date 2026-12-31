@@ -2,6 +2,7 @@
 el SQL se prueba en tests/integration/test_notificaciones_sql.py."""
 
 import ast
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -15,6 +16,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 from sqlalchemy.dialects import mssql
 
+from app.core.api.errors import ProblemDetailsRoute
+from app.core.api.rate_limit import contador
 from app.core.config.logs import _AgregarTraceId
 from app.core.database import entidad
 from app.core.database.db import cooperativa
@@ -788,6 +791,85 @@ def test_ninguna_respuesta_del_modulo_queda_en_cache():
             if dependencia.call.__name__ == "_sin_cache":
                 dependencia.call(respuesta)
         assert respuesta.headers.get("cache-control") == "no-store", nombre
+
+
+def _contextos_del_alcance() -> list[Any]:
+    """Notificaciones y la revisión de alertas de seguridad."""
+    prefijos = (
+        "/api/v1/notificaciones/",
+        "/api/v1/auditoria/alertas",
+        "/api/v1/auditoria/reglas-alerta",
+    )
+    contextos = [
+        c
+        for c in iter_route_contexts(app.routes)
+        if str(c.path or "").startswith(prefijos)
+    ]
+    assert len(contextos) > 25
+    return contextos
+
+
+def test_todas_las_rutas_leen_el_json_con_el_mismo_lector(cliente, monkeypatch):
+    for contexto in _contextos_del_alcance():
+        ruta: Any = contexto
+        assert isinstance(ruta.original_route, ProblemDetailsRoute), contexto.path
+
+    guardados: list[Any] = []
+    monkeypatch.setattr(preferencias, "guardar", lambda *a, **k: guardados.append(a))
+    # Con otro lector, la clave repetida taparía la constante y el cuerpo pasaría
+    for constante in ("NaN", "Infinity", "-Infinity"):
+        cuerpo = f'{{"canales":["SMS"],"montoMinimo":{constante},"montoMinimo":100}}'
+        respuesta = cliente.put(
+            "/api/v1/notificaciones/clientes/11/preferencias",
+            content=cuerpo,
+            headers={"Content-Type": "application/json"},
+        )
+        assert (respuesta.status_code, respuesta.json()["code"]) == (
+            400,
+            "DATOS_INVALIDOS",
+        )
+    assert guardados == []
+
+
+def test_un_metodo_no_declarado_se_rechaza(cliente):
+    contextos = _contextos_del_alcance()
+    patrones = [
+        (re.compile(re.sub(r"\{\w+\}", "[^/]+", str(c.path))), c.methods or set())
+        for c in contextos
+    ]
+    probadas = 0
+    for camino in {re.sub(r"\{\w+\}", "1", str(c.path)) for c in contextos}:
+        declarados = set().union(*(m for p, m in patrones if p.fullmatch(camino)))
+        for metodo in (
+            "GET",
+            "HEAD",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "OPTIONS",
+            "TRACE",
+        ):
+            if metodo not in declarados:
+                contador.reiniciar()  # el máximo por IP no es lo que se prueba
+                respuesta = cliente.request(metodo, camino)
+                assert respuesta.status_code == 405, f"{metodo} {camino}"
+                probadas += 1
+    assert probadas > 100
+
+
+def test_el_despacho_suelta_el_hilo_al_agotar_su_tiempo(base, monkeypatch):
+    def enviar(self, _mensaje):
+        base.reloj += timedelta(seconds=8)  # un conector lento
+        return Respuesta(True)
+
+    monkeypatch.setattr(Simulador, "enviar", enviar)
+    for n in range(10):
+        service.encolar(base, _aviso(clave=f"RETIRO:{n}"))
+    conteo = _correr(base)
+    # Con 20 s de presupuesto empiezan tres; los demás esperan al ciclo siguiente
+    assert conteo.procesados == 3
+    assert [e["Estado"] for e in base.envios.values()].count("Pendiente") == 7
 
 
 def test_otra_agencia_no_ve_el_historial(cliente, monkeypatch):

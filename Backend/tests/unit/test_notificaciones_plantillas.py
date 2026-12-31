@@ -2,6 +2,7 @@
 el SQL se prueba en tests/integration/test_notificaciones_plantillas_sql.py."""
 
 import json
+import logging
 import time as reloj_real
 from contextlib import contextmanager
 from dataclasses import replace
@@ -17,8 +18,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 
 from app.core.database.db import cooperativa
-from app.core.documentos import ArchivoRechazado
+from app.core.documentos import ArchivoRechazado, ServicioDocumentos, analisis
+from app.core.documentos.almacen import AlmacenMemoria
 from app.core.documentos.clamav import AnalisisNoDisponible
+from app.core.pdf import DocumentoPdf
 from app.main import app
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
@@ -59,10 +62,11 @@ from tests.unit.test_notificaciones import (  # noqa: F401
 MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 CONN = cast(Connection, None)
 CUOTA = "{{nombre}}, su cuota de {{monto}} vence el {{fecha_vencimiento}}. {{baja}}"
-RETIRO = (
+SIN_FRASE = (
     "Se debitó {{monto}} de su cuenta {{cuenta}} el {{fecha}}, comprobante "
     "{{referencia}}. Si no lo reconoce, {{canal_reporte}}."
 )
+RETIRO = "Transacción exitosa. " + SIN_FRASE
 SEGURO = "{{canal_reporte}} {{proteccion}}"
 
 
@@ -433,7 +437,10 @@ def test_sin_ningun_canal_no_se_envia():
         ("MOVIMIENTO_DEBITO", RETIRO.replace("{{monto}}", ""), "{{monto}}"),
         ("MOVIMIENTO_CREDITO", RETIRO.replace("{{fecha}}", ""), "{{fecha}}"),
         ("MOVIMIENTO_REVERSO", RETIRO.replace("{{referencia}}", ""), "{{referencia}}"),
-        ("OPERACION_RECHAZADA", RETIRO.replace("{{cuenta}}", ""), "{{cuenta}}"),
+        ("OPERACION_RECHAZADA", SIN_FRASE.replace("{{cuenta}}", ""), "{{cuenta}}"),
+        ("MOVIMIENTO_DEBITO", SIN_FRASE, "transacción exitosa"),
+        ("MOVIMIENTO_CREDITO", SIN_FRASE, "transacción exitosa"),
+        ("MOVIMIENTO_REVERSO", SIN_FRASE, "transacción exitosa"),
         ("CUOTA_VENCIDA", "Avisaremos a su empleador. {{canal_reporte}}", "amenazar"),
         ("PIN_CAMBIADO", "a" * 451 + SEGURO, "SMS"),
     ],
@@ -447,7 +454,9 @@ def test_no_se_guarda_un_texto_que_incumple(evento, cuerpo, parte):
     ("evento", "cuerpo"),
     [
         ("MOVIMIENTO_DEBITO", RETIRO),
-        ("OPERACION_RECHAZADA", RETIRO.replace("{{referencia}}", "")),
+        ("MOVIMIENTO_CREDITO", "Transaccion  Exitosa. " + SIN_FRASE),
+        ("MOVIMIENTO_REVERSO", "{{detalle}} " + SIN_FRASE),
+        ("OPERACION_RECHAZADA", SIN_FRASE.replace("{{referencia}}", "")),
         (
             "PIN_CAMBIADO",
             "No comparta su clave con nadie. {{canal_reporte}} {{proteccion}}",
@@ -467,6 +476,13 @@ def test_no_se_guarda_un_texto_que_incumple(evento, cuerpo, parte):
 )
 def test_un_texto_correcto_se_acepta(evento, cuerpo):
     assert revisar(EVENTOS[evento], "SMS", "Aviso", cuerpo) == []
+
+
+def test_la_frase_va_en_el_cuerpo_y_no_solo_en_el_asunto():
+    faltas = revisar(
+        EVENTOS["MOVIMIENTO_DEBITO"], "CORREO", "Transacción exitosa", SIN_FRASE
+    )
+    assert faltas == ["Incluya la frase «transacción exitosa» o {{detalle}}."]
 
 
 def _faltas(texto: str) -> list[str]:
@@ -984,6 +1000,23 @@ def test_la_vista_previa_no_admite_campos_de_mas(cliente):
     assert otra.status_code == 400
 
 
+def test_un_texto_con_caracteres_especiales_vuelve_igual_como_json(cliente):
+    texto = 'Dijo "sí" \\ no </script> &lt; %41 %2541'
+    datos = {
+        "evento": "CUOTA_POR_VENCER",
+        "canal": "CORREO",
+        "asunto": texto,
+        "cuerpo": texto,
+    }
+    respuesta = cliente.post(f"{URL}/vista-previa", json=datos)
+    assert respuesta.status_code == 200
+    assert respuesta.headers["content-type"] == "application/json"
+    # Ni se decodifica ni cambia la estructura de la respuesta
+    cuerpo = json.loads(respuesta.content)
+    assert set(cuerpo) == {"asunto", "cuerpo", "observaciones"}
+    assert (cuerpo["asunto"], cuerpo["cuerpo"]) == (texto, texto)
+
+
 @pytest.mark.parametrize("ruta", ["", "/catalogo"])
 def test_las_listas_de_plantillas_no_admiten_parametros(cliente, tabla, ruta):
     assert cliente.get(f"{URL}{ruta}").status_code == 200
@@ -1088,6 +1121,59 @@ def test_subir_descargar_y_quitar_un_adjunto(cliente, tabla, almacen):
     assert cliente.get(f"{ruta}/9/contenido").status_code == 404
     assert cliente.delete(f"{ruta}/1").json()["versiones"][0]["adjuntos"] == []
     assert almacen.guardados == {}
+
+
+def test_subir_un_adjunto_no_consulta_servicios_externos(cliente, tabla, monkeypatch):
+    """Con el servicio de documentos real: aun con clave de reputación, nada sale."""
+    almacen = AlmacenMemoria()
+    servicio = ServicioDocumentos(
+        almacen, bytes(32), max_bytes=carga.MAX_BYTES, id_entidad=1
+    )
+    for modulo in (plantillas_router, plantillas_service):
+        monkeypatch.setattr(modulo, "obtener_servicio", lambda: servicio)
+    monkeypatch.setattr(plantillas_service, "analizar_clamav", lambda _c: None)
+    monkeypatch.setattr(analisis, "_clave_reputacion", lambda: "clave-ficticia")
+    salientes: list[Any] = []
+    monkeypatch.setattr(analisis.httpx, "get", lambda *a, **_: salientes.append(a))
+    pdf = DocumentoPdf("Tarifas").contenido()
+    archivo = {"archivo": ("tarifas.pdf", pdf, "application/pdf")}
+    respuesta = cliente.post(f"{URL}/versiones/2/adjuntos", files=archivo)
+    assert salientes == []
+    assert respuesta.status_code == 201 and len(almacen.documentos) == 1
+
+
+def test_lo_rechazado_queda_en_el_log_sin_el_dato(
+    cliente, tabla, almacen, monkeypatch, caplog
+):
+    def sin_antivirus(_contenido):
+        raise AnalisisNoDisponible()
+
+    monkeypatch.setattr(plantillas_service, "analizar_clamav", sin_antivirus)
+    caplog.set_level(logging.INFO)
+    dato = "dato-rechazado-77"
+    version = f"{URL}/versiones/2"
+    archivo = {"archivo": (f"{dato}.pdf", b"%PDF-1.4 " + dato.encode())}
+
+    def editar(asunto, cuerpo):
+        datos = {"asunto": asunto, "cuerpo": cuerpo}
+        return cliente.put(version, json=datos).status_code
+
+    assert editar(f"{dato}\nDos", CUOTA) == 400
+    assert editar("Aviso", f"{dato} sin la baja") == 422
+    assert cliente.post(f"{version}/adjuntos", files=archivo).status_code == 503
+    monkeypatch.setitem(ritmo.POR_MINUTO, "acciones", 1)
+    assert editar("Aviso", f"{dato} {{{{baja}}}}") == 429
+
+    peticiones = [r.getMessage() for r in caplog.records if r.name == "app.peticiones"]
+    for estado in (400, 422, 503, 429):
+        assert any(f"status={estado} " in m for m in peticiones), estado
+    for estado, codigo in (
+        (422, "PLANTILLA_NO_VALIDA"),
+        (503, "ANALISIS_NO_DISPONIBLE"),
+        (429, "DEMASIADAS_SOLICITUDES"),
+    ):
+        assert f"operacion rechazada status={estado} code={codigo}" in caplog.messages
+    assert dato not in caplog.text
 
 
 def test_un_adjunto_que_no_se_registra_no_queda_guardado(

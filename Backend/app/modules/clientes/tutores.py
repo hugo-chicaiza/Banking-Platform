@@ -22,7 +22,7 @@ from app.core.security.auth import (
 from app.core.security.operador import agencia_de_consulta, auditar
 from app.modules.clientes import contacto_tutor
 from app.modules.clientes.habilitacion import activar_si_cumple, respaldo_limpio
-from app.modules.clientes.relaciones import edad_en, edad_mayoria
+from app.modules.clientes.relaciones import edad_en, edad_mayoria, exigir_tipo_para_alta
 from app.modules.clientes.representacion_empresarial import (
     CambioRepresentacion,
     ConsentimientoEmpresarial,
@@ -332,6 +332,7 @@ def _validar_respaldo(conn: Connection, titular: int, archivo: int | None) -> No
 
 
 def insertar_tutor(conn: Connection, titular: int, datos: AltaTutor, actor: int) -> int:
+    exigir_tipo_para_alta(conn, "Tutor", hoy())
     _validar_respaldo(conn, titular, datos.id_archivo_soporte_alta)
     return conn.execute(
         text("""

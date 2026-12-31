@@ -14,6 +14,7 @@ from sqlalchemy import Connection, RowMapping, text
 
 from app.core.api.errors import problema
 from app.core.database import entidad
+from app.modules.cuentas.schemas import CupoEfectivo
 from app.modules.notificaciones.modelos import Aviso, Categoria, en_una_linea
 
 # `service` se importa dentro de las funciones: llega a clientes, que usa este módulo
@@ -39,6 +40,12 @@ _CONTACTOS = (
     ("email", "Email", ":ANTERIOR"),
     ("telefono_celular", "TelefonoCelular", ":ANTERIOR_CELULAR"),
 )
+_LIMITES = {
+    "monto_max_transaccion": "el límite por operación",
+    "cupo_diario": "el límite diario",
+    "cupo_mensual": "el límite mensual",
+    "max_transacciones_dia": "el número de operaciones al día",
+}
 
 
 def movimiento(conn: Connection, id_movimiento: int) -> None:
@@ -81,7 +88,7 @@ def movimiento(conn: Connection, id_movimiento: int) -> None:
         categoria="OPERACION",
         asunto=asunto,
         hecho=(
-            f"{'Reverso de ' if reverso else ''}{tipo}: se "
+            f"Transacción exitosa. {'Reverso de ' if reverso else ''}{tipo}: se "
             f"{'acreditó' if credito else 'debitó'} {_dinero(fila['Monto'])} en su "
             f"cuenta {cuenta} el {fecha}. Referencia: {referencia}."
         ),
@@ -238,7 +245,7 @@ def pin_cambiado(conn: Connection, id_tarjeta: int, clave: str | None = None) ->
         evento="PIN_CAMBIADO",
         categoria="SEGURIDAD",
         asunto="Se cambió la clave de su tarjeta",
-        hecho=f"Se cambió la clave de su tarjeta {tarjeta}.",
+        hecho=f"{_ahora(conn)} se cambió la clave de su tarjeta {tarjeta}.",
         id_cliente=id_cliente,
         que="este cambio",
     )
@@ -260,8 +267,62 @@ def autorizado(conn: Connection, id_titular: int, id_aut: int, alta: bool) -> No
         evento="AUTORIZADO_AGREGADO" if alta else "AUTORIZADO_RETIRADO",
         categoria="SEGURIDAD",
         asunto="Cambio en las personas autorizadas de su cuenta",
-        hecho=f"Se {accion} una persona autorizada en su cuenta {_cuenta(numero)}.",
+        hecho=(
+            f"{_ahora(conn)} se {accion} una persona autorizada en su cuenta "
+            f"{_cuenta(numero)}."
+        ),
         id_cliente=id_titular,
+        que="este cambio",
+    )
+
+
+def cupo_cambiado(
+    conn: Connection,
+    id_cuenta: int,
+    id_canal: int,
+    antes: CupoEfectivo,
+    despues: CupoEfectivo,
+) -> None:
+    """Compara lo que regía con lo que rige; si nada cambió para el cliente, no avisa.
+    Se llama después de escribir el historial: su identificador más alto es la clave."""
+    cambios = [
+        f"{nombre} de {_limite(previo)} a {_limite(nuevo)}"
+        for campo, nombre in _LIMITES.items()
+        if (previo := getattr(antes, campo)) != (nuevo := getattr(despues, campo))
+    ]
+    if not cambios and antes.fecha_vigencia == despues.fecha_vigencia:
+        return
+    if not cambios:
+        cambio = "se cambió la vigencia de los límites"
+    elif len(cambios) == 1:
+        cambio = f"se cambió {cambios[0]}"
+    else:
+        cambio = f"se cambiaron {', '.join(cambios[:-1])} y {cambios[-1]}"
+    hasta = despues.fecha_vigencia
+    vigencia = f" Vigente hasta el {hasta:%d/%m/%Y}." if hasta else ""
+    fila = conn.execute(
+        text("""
+        SELECT c.IdCliente, c.NumeroCuenta, ca.NombreCanal,
+               (SELECT MAX(h.IdCupoModHis) FROM Canal.CuposModHis h
+                WHERE h.IdCanalCupoCliente = cc.IdCanalCupo) AS IdHistorial
+        FROM Canal.CanalCupoClienteCustom cc
+        JOIN Cuentas.Cuenta c ON c.IdCuenta = cc.IdCuenta
+        JOIN Canal.Canal ca ON ca.IdCanal = cc.IdCanal
+        WHERE cc.IdCuenta = :cuenta AND cc.IdCanal = :canal
+    """),
+        {"cuenta": id_cuenta, "canal": id_canal},
+    ).one()
+    _guardar(
+        conn,
+        clave=f"CUPO:{fila.IdHistorial}",
+        evento="CUPO_CAMBIADO",
+        categoria="SEGURIDAD",
+        asunto="Cambio en los límites de su cuenta",
+        hecho=(
+            f"{_ahora(conn)} {cambio} para {en_una_linea(fila.NombreCanal)} en su cuenta "
+            f"{_cuenta(fila.NumeroCuenta)}.{vigencia}"
+        ),
+        id_cliente=fila.IdCliente,
         que="este cambio",
     )
 
@@ -283,7 +344,7 @@ def datos_cambiados(conn: Connection, id_cliente: int, campos: Iterable[str]) ->
         evento="DATOS_CAMBIADOS",
         categoria="SEGURIDAD",
         asunto="Se cambiaron sus datos",
-        hecho=f"Se actualizaron estos datos de su registro: {nombres}.",
+        hecho=f"{_ahora(conn)} se actualizaron estos datos de su registro: {nombres}.",
         id_cliente=id_cliente,
         que="este cambio",
     )
@@ -510,6 +571,18 @@ def _tarjeta(conn: Connection, id_tarjeta: int) -> tuple[int, str]:
     return fila.IdCliente, f"terminada en {_final(fila.NumeroEnmascarado)}"
 
 
+def _ahora(conn: Connection) -> str:
+    """«El 30/12/2026 a las 10:15», hora de Ecuador según SQL Server. Es la lectura de
+    `transacciones.nucleo.reloj`, que no se importa porque ese módulo usa este."""
+    ahora = conn.execute(
+        text(
+            "SELECT CONVERT(datetime2, SYSDATETIMEOFFSET() "
+            "AT TIME ZONE 'SA Pacific Standard Time')"
+        )
+    ).scalar_one()
+    return f"El {ahora:%d/%m/%Y a las %H:%M}"
+
+
 def _final(numero: object) -> str:
     return str(numero or "").strip()[-4:]
 
@@ -524,3 +597,7 @@ def _tipo(nombre: str | None, codigo: str) -> str:
 
 def _dinero(monto: Decimal) -> str:
     return f"${monto:,.2f}"
+
+
+def _limite(valor: Decimal | int) -> str:
+    return _dinero(valor) if isinstance(valor, Decimal) else str(valor)

@@ -5,6 +5,7 @@ import os
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -160,8 +161,18 @@ def laboratorio():
 def test_ficha_aislada_y_auditada(laboratorio, monkeypatch, eventos_auditados):
     conn = laboratorio
     monkeypatch.setattr(funciones, "activa", lambda: False)
+    autorizacion = SimpleNamespace(funciones={"cuentas.verNumero"})
+    monkeypatch.setattr(funciones, "efectivos", lambda _: autorizacion)
     usuario = Usuario(
-        "operador", "sesion", None, "", "", ("CAJERO", "SUPERVISOR"), (), "001", 7
+        "operador",
+        "sesion",
+        None,
+        "",
+        "",
+        ("CAJERO", "SUPERVISOR"),
+        ("cuentas-ver-numero",),
+        "001",
+        7,
     )
     args = (conn, usuario, 7, "127.0.0.1")
     dato = ficha.BuscarSocio(cedula="1234567890")
@@ -230,6 +241,12 @@ def test_ficha_aislada_y_auditada(laboratorio, monkeypatch, eventos_auditados):
     solicitud = ficha.CampoFicha(
         id_atencion=cierre.id_atencion, campo="numeroCuenta", indice=0
     )
+    with pytest.raises(HTTPException, match="403"):
+        ficha.identificador(conn, replace(usuario, permisos=()), 7, "", solicitud)
+    autorizacion.funciones.clear()
+    with pytest.raises(HTTPException, match="403"):
+        ficha.identificador(*args, solicitud)
+    autorizacion.funciones.add("cuentas.verNumero")
     monkeypatch.setattr(
         ficha.mfa,
         "pedir_desafio",
