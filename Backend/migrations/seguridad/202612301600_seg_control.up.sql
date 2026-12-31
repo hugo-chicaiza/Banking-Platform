@@ -16,7 +16,11 @@ BEGIN TRANSACTION;
 
 IF OBJECT_ID('Seguridad.RevisionCritica') IS NULL
  BEGIN
- CREATE TABLE Seguridad.RevisionCritica(IdEntidad smallint NOT NULL DEFAULT CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad')) REFERENCES Organizacion.Entidad(IdEntidad),Id bigint IDENTITY, Proponente int NOT NULL, Datos nvarchar(max) NOT NULL,
+ CREATE TABLE Seguridad.RevisionCritica(
+ IdEntidad smallint NOT NULL CONSTRAINT DF_RevisionCritica_IdEntidad
+     DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+     REFERENCES Organizacion.Entidad(IdEntidad),
+ Id bigint IDENTITY, Proponente int NOT NULL, Datos nvarchar(max) NOT NULL,
  Jefes varchar(max) NOT NULL, Afectados varchar(max) NOT NULL, Firmas varchar(max) NOT NULL DEFAULT '[]',
  Seguridad int NULL, Estado varchar(16) NOT NULL DEFAULT 'Pendiente', Creada datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
  PRIMARY KEY (IdEntidad,Id));
@@ -27,7 +31,11 @@ IF OBJECT_ID('Seguridad.RevisionCritica') IS NULL
  END;
 IF OBJECT_ID('Seguridad.EntregaSiem') IS NULL
  BEGIN
- CREATE TABLE Seguridad.EntregaSiem(IdEntidad smallint NOT NULL DEFAULT CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad')) REFERENCES Organizacion.Entidad(IdEntidad),Evento bigint NOT NULL, Intentos int NOT NULL DEFAULT 0, EnviadoUTC datetime2 NULL,
+ CREATE TABLE Seguridad.EntregaSiem(
+ IdEntidad smallint NOT NULL CONSTRAINT DF_EntregaSiem_IdEntidad
+     DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+     REFERENCES Organizacion.Entidad(IdEntidad),
+ Evento bigint NOT NULL, Intentos int NOT NULL DEFAULT 0, EnviadoUTC datetime2 NULL,
  PRIMARY KEY(IdEntidad,Evento));
  EXEC sys.sp_addextendedproperty @name=N'multientidad',@value=N'Propia',@level0type=N'SCHEMA',@level0name=N'Seguridad',@level1type=N'TABLE',@level1name=N'EntregaSiem';
  EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad

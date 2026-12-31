@@ -2150,11 +2150,16 @@ def test_403_auditado_con_el_usuario_vinculado(client, eventos_auditados, monkey
     r = client.get("/api/v1/tarjetas/1/historial?fechaDesde=2026-01-01")
 
     assert r.status_code == 403
-    evento = eventos_auditados[-1]
-    assert evento.usuario == 12
-    # Sin query string: puede traer datos personales
-    assert "fechaDesde" not in evento.descripcion
-    assert "usuario=" not in evento.descripcion
+    assert sorted(e.accion for e in eventos_auditados) == [
+        "ACCESO_DENEGADO",
+        "TAR_CONSULTADO",
+    ]
+    for evento in eventos_auditados:
+        assert evento.usuario == 12
+        assert evento.resultado == "Fallido"
+        # Sin query string ni identificador externo redundante.
+        assert "fechaDesde" not in evento.descripcion
+        assert "usuario=" not in evento.descripcion
 
 
 def test_403_de_usuario_sin_vinculo_registra_su_id_de_workos(client, eventos_auditados):

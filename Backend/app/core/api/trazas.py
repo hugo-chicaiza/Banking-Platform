@@ -128,18 +128,22 @@ def _cierre(
         )
         if accion is None:
             return
-        descripcion = f"usuario={usuario.id_usuario} {metodo} {ruta}"
+        # El cierre de la traza no abre otra conexión para resolver al actor.
+        interno = usuario.interno(solo_si_leido=True)
+        descripcion = f"{metodo} {ruta}"
+        if not exitoso:
+            descripcion += f" motivo={motivo}"
+        if interno is None:
+            descripcion += f" usuario={usuario.id_usuario}"
         audit.registrar(
             audit.EventoAuditoria(
                 accion=accion,
                 tabla=tabla,
                 id_registro=id_registro if exitoso or referenciar_fallos else None,
                 resultado="Exitoso" if exitoso else "Fallido",
-                usuario=None,
+                usuario=interno,
                 ip=ip,
-                descripcion=descripcion
-                if exitoso
-                else f"{descripcion} motivo={motivo}",
+                descripcion=descripcion,
                 roles=usuario.roles_texto(),
                 agencia=_agencia(usuario),
                 sesion=getattr(usuario, "id_sesion", None),
