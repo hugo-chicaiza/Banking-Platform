@@ -6,6 +6,8 @@ from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
 
+from app.modules.catalogos import denominaciones as catalogo_denominaciones
+
 Fila = dict[str, Any]
 ORDEN_MOVIMIENTOS = {
     "idMovimiento": "IdMovimiento",
@@ -191,14 +193,15 @@ def inventarios(conn: Connection, ids: list[int]) -> dict[int, list[Fila]]:
     return resultado
 
 
-def denominaciones(conn: Connection, ids: list[int]) -> dict[int, Fila]:
-    consulta = text("""
-        SELECT IdDenominacion AS id_denominacion, Valor AS valor, Estado AS estado
-        FROM Catalogo.Denominacion WITH (HOLDLOCK) WHERE IdDenominacion IN :ids
-    """).bindparams(bindparam("ids", expanding=True))
+def denominaciones(
+    conn: Connection, ids: list[int], *, validar_vigencia: bool = True
+) -> dict[int, Fila]:
+    piezas = catalogo_denominaciones.piezas(
+        conn, ids, validar_vigencia=validar_vigencia
+    )
     return {
-        f["id_denominacion"]: dict(f)
-        for f in conn.execute(consulta, {"ids": ids}).mappings()
+        i: {"id_denominacion": i, "valor": fila["valor"], "estado": fila["estado"]}
+        for i, fila in piezas.items()
     }
 
 

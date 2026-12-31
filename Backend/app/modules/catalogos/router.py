@@ -36,6 +36,7 @@ from app.modules.catalogos import (
     repository,
     service,
     tipos_direccion,
+    tipos_retencion,
 )
 from app.modules.catalogos.schemas import (
     ActividadEconomica,
@@ -157,6 +158,11 @@ def listar_denominaciones(conn: Db) -> Any:
 @router.get("/tipos-movimiento-caja", response_model=list[TipoMovimientoCaja])
 def listar_tipos_movimiento_caja(conn: Db) -> Any:
     return repository.listar_tipos_movimiento_caja(conn)
+
+
+@router.get("/tipos-retencion", response_model=list[tipos_retencion.TipoRetencion])
+def listar_tipos_retencion(conn: Db) -> list[tipos_retencion.TipoRetencion]:
+    return tipos_retencion.listar(conn)
 
 
 @router.get("/canales", response_model=list[Canal])
@@ -331,7 +337,10 @@ def crear_registro(
         request.headers.get("x-confirmacion-codigo"),
     )
     if clave in aprobacion.OPERACIONES:
-        _, valores = administracion.validar_alta_completa(clave, payload)
+        catalogo = administracion._catalogo(clave, conn)
+        _, valores = administracion.validar_alta_completa(
+            clave, payload, catalogo=catalogo
+        )
         return _solicitar_cambio(
             clave,
             aprobacion.id_alta(clave, valores),

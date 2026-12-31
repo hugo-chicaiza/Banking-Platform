@@ -3,7 +3,7 @@ from typing import Any
 
 from sqlalchemy import Connection, column, or_, select, table, text
 
-from app.modules.catalogos import vigencia_ubicaciones, vigencias
+from app.modules.catalogos import denominaciones, vigencia_ubicaciones, vigencias
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.parametros.service import hoy
 
@@ -30,17 +30,7 @@ def listar_paises(conn: Connection) -> list[dict[str, Any]]:
 
 
 def listar_denominaciones(conn: Connection) -> list[dict[str, Any]]:
-    # CAT-05: solo activas; billetes primero, luego valor descendente (orden de conteo)
-    return _rows(
-        conn,
-        """
-        SELECT IdDenominacion AS id_denominacion, TipoPieza AS tipo_pieza,
-               Valor AS valor, Descripcion AS descripcion
-        FROM Catalogo.Denominacion
-        WHERE Estado = 'A'
-        ORDER BY CASE TipoPieza WHEN 'Billete' THEN 0 ELSE 1 END, Valor DESC
-        """,
-    )
+    return denominaciones.listar(conn)
 
 
 def listar_tipos_movimiento_caja(conn: Connection) -> list[dict[str, Any]]:

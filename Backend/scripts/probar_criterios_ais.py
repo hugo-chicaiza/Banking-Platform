@@ -59,6 +59,7 @@ _ASIENTO = table(
     "AsientoContable",
     column("IdEntidad"),
     column("IdAsientoContable"),
+    column("FechaAsiento"),
     schema="Contabilidad",
 )
 
@@ -250,7 +251,16 @@ def reportes(pedir: Pedir, informe: Informe) -> None:
                 select(_ASIENTO.c.IdAsientoContable).where(_ASIENTO.c.IdEntidad == B)
             ).scalars()
         )
-    rango = {"fechaDesde": hoy().isoformat(), "fechaHasta": hoy().isoformat()}
+        desde, hasta = conn.execute(
+            select(
+                func.min(_ASIENTO.c.FechaAsiento), func.max(_ASIENTO.c.FechaAsiento)
+            ).where(_ASIENTO.c.IdEntidad == B)
+        ).one()
+    if desde is None or hasta is None:
+        informe.fallo(996, "B no tiene asientos para comprobar sus reportes")
+        return
+    # El registro puede usar el siguiente día contable después del corte.
+    rango = {"fechaDesde": desde.isoformat(), "fechaHasta": hasta.isoformat()}
     for de in (A, B):
         quien = "A" if de == A else "B"
         balance = pedir(de, "GET", "/contabilidad/balance-comprobacion", params=rango)
