@@ -37,9 +37,9 @@ _ORIGEN = """
     LEFT JOIN Auditoria.TipoEvento AS t ON t.CodigoEvento = COALESCE(a.CodigoEvento, a.NombreAccion)
     LEFT JOIN Organizacion.Usuarios AS u ON u.UsuarioID = a.UsuarioID"""
 _ALCANCE = "(:todas = 1 OR a.IdAgencia IN :agencias)"
-_BUSQUEDA = (
-    _ORIGEN
-    + """
+# Predicado fijo compartido por conteo y paginación. Los objetivos viajan
+# como un único parámetro JSON, incluso cuando la selección está vacía.
+_FILTROS_BUSQUEDA = """
     LEFT JOIN Auditoria.vw_EventoDetalle AS ed ON ed.AuditoriaID = a.AuditoriaID
     WHERE ((a.FechaHoraUTC >= :utc_desde AND a.FechaHoraUTC < :utc_hasta)
            OR (a.FechaHoraUTC IS NULL AND a.FechaHora >= :local_desde AND a.FechaHora < :local_hasta))
@@ -64,8 +64,7 @@ _BUSQUEDA = (
            OR (COALESCE(a.TipoObjetivo, a.TablaAfectada) = 'Seguridad.SolicitudAprobacion'
                AND COALESCE(a.IdObjetivo, a.IDRegistro) = :id_solicitud))
       AND """
-    + _ALCANCE
-)
+_BUSQUEDA = _ORIGEN + _FILTROS_BUSQUEDA + _ALCANCE
 _OBJETIVO = (
     _ORIGEN
     + """
