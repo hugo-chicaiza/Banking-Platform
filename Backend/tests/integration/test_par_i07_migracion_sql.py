@@ -438,7 +438,11 @@ def test_campos_con_roles_y_persistencia_aislada(
         motor.dispose()
 
 
-@pytest.mark.parametrize("ambito", ["CLIENTE", "GARANTIA"])
+# REQ asvs 14.2.6
+# REQ cruce K-DAT-06
+@pytest.mark.parametrize(
+    "ambito", ["CLIENTE", "GARANTIA", "PRODUCTO", "OFICINA", "CANAL"]
+)
 def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambito):
     conn = laboratorio
     conn.execute(_sql("up"))
@@ -458,6 +462,32 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
             INSERT Credito.Garante VALUES (41,5,5,NULL),(41,8,NULL,'002'),(42,5,5,NULL);
             INSERT Credito.GaranteBien VALUES (41,5,5),(41,7,5),(41,8,8),(42,5,5);
         """)
+    if ambito == "PRODUCTO":
+        conn.execute("CREATE SCHEMA ProductosFinancieros")
+        conn.execute("""
+            CREATE TABLE ProductosFinancieros.Producto (
+                IdEntidad smallint NOT NULL, IdProducto int NOT NULL,
+                EstadoProducto varchar(12) NOT NULL, PRIMARY KEY (IdEntidad,IdProducto)
+            );
+            INSERT ProductosFinancieros.Producto VALUES
+                (41,5,'Borrador'),(41,7,'Borrador'),(42,5,'Borrador'),(42,8,'Borrador');
+        """)
+    if ambito == "OFICINA":
+        conn.execute("CREATE SCHEMA Organizacion")
+        conn.execute("""
+            CREATE TABLE Organizacion.Agencia (
+                IdEntidad smallint NOT NULL, IdAgencia char(3) NOT NULL, Estado char(1) NOT NULL,
+                PRIMARY KEY (IdEntidad,IdAgencia)
+            );
+            INSERT Organizacion.Agencia VALUES
+                (41,'001','A'),(41,'007','A'),(42,'001','A'),(42,'008','A');
+        """)
+    if ambito == "CANAL":
+        conn.execute("CREATE SCHEMA Canal")
+        conn.execute("""
+            CREATE TABLE Canal.Canal (IdCanal int NOT NULL PRIMARY KEY, Estado char(1) NOT NULL);
+            INSERT Canal.Canal VALUES (5,'A'),(7,'A'),(8,'I');
+        """)
     conn.execute("""
         CREATE TABLE Clientes.Cliente (
             IdEntidad smallint NOT NULL, IdCliente int NOT NULL, Estado varchar(15) NOT NULL,
@@ -472,6 +502,7 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
             Contenido nvarchar(max) NOT NULL
         );
     """)
+    rol_editor = "ASESOR" if ambito in ("CLIENTE", "GARANTIA") else "ADMIN"
     for entidad in (41, 42):
         _entidad(conn, entidad)
         id_campo = _campo(conn, "Dato sintético protegido")
@@ -481,8 +512,9 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
             id_campo,
         )
         conn.execute(
-            "INSERT Parametros.CampoRol(IdCampo,Rol,PuedeEditar) VALUES(?,'ASESOR',1)",
+            "INSERT Parametros.CampoRol(IdCampo,Rol,PuedeEditar) VALUES(?,?,1)",
             id_campo,
+            rol_editor,
         )
     base = conn.execute("SELECT DB_NAME()").fetchval()
     clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
@@ -518,16 +550,28 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
     monkeypatch.setattr("app.core.security.audit.registrar", auditar_directo)
     app = FastAPI()
     app.add_middleware(TraceIdMiddleware)
+    codigo_evento = "PAR_CAMPO_PERSONAL_REVELADO"
+    recurso, otro, ajeno = "5", "7", "8"
+    rol_sin_campo = "SUPERVISOR"
     if ambito == "CLIENTE":
         app.include_router(campos_cliente.router, prefix="/clientes")
         ruta = "/clientes/5/campos-adicionales/personales"
-        rol_sin_campo = "SUPERVISOR"
         codigo_evento = "CLI_DATO_REVELADO"
-    else:
+    elif ambito == "GARANTIA":
         app.include_router(garantes_api.router)
         ruta = "/creditos/bienes-garantia/5/campos-adicionales/personales"
         rol_sin_campo = "ADMIN"
         codigo_evento = "CRE_GARANTE_DATO_REVELADO"
+    elif ambito == "PRODUCTO":
+        app.include_router(campos_adicionales_api.router, prefix="/productos")
+        ruta = "/productos/5/campos-adicionales/personales"
+    elif ambito == "OFICINA":
+        app.include_router(campos_oficina.router)
+        ruta = "/organizacion/agencias/001/campos-adicionales/personales"
+        recurso, otro, ajeno = "001", "007", "008"
+    else:
+        app.include_router(campos_canal.router, prefix="/catalogos")
+        ruta = "/catalogos/canales/5/campos-adicionales/personales"
     entidad_activa = 41
 
     async def conexion():
@@ -535,8 +579,8 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
             yield api
 
     app.dependency_overrides[campos_cliente.cooperativa] = conexion
-    asesor = replace(usuario_con_roles("ASESOR"), id_organizacion="entidad_41")
-    simular_sesion(app, asesor)
+    editor = replace(usuario_con_roles(rol_editor), id_organizacion="entidad_41")
+    simular_sesion(app, editor)
     revelar = ruta + "/revelacion"
     campo = {"clave": "numero_gremial"}
     try:
@@ -559,22 +603,40 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
                 == 204
             )
             assert http.get(ruta).json()[0]["valor"] is None
-            assert http.get(ruta.removesuffix("/personales")).json() == []
+            ordinaria = ruta.removesuffix("/personales")
+            assert http.get(ordinaria).json() == []
+            if rol_editor == "ADMIN":
+                ordinario_rechazado = http.put(
+                    ordinaria, json={"valores": {"numero_gremial": "sin-MFA"}}
+                )
+                assert ordinario_rechazado.status_code == 422
+                error = ordinario_rechazado.json()
+                assert (error.get("code") or error["detail"]["code"]) == (
+                    "CAMPO_NO_HABILITADO"
+                )
 
             simular_sesion(app, usuario_con_roles(rol_sin_campo))
             assert http.get(ruta).json() == []
             assert http.post(revelar + "/desafio", json=campo).status_code == 404
             assert http.put(
                 ruta, json={"valores": {"numero_gremial": "QA"}}
-            ).status_code == (403 if ambito == "CLIENTE" else 422)
+            ).status_code == (422 if ambito == "GARANTIA" else 403)
             if ambito == "GARANTIA":
                 simular_sesion(app, usuario_con_roles("SUPERVISOR"))
                 assert http.get(ruta).status_code == 403
+            if ambito == "OFICINA":
+                assert (
+                    http.post(
+                        revelar.replace("/001/", "/007/") + "/desafio", json=campo
+                    ).status_code
+                    == 403
+                )
             assert workos.mfa.challenge_factor.call_count == 0
-            simular_sesion(app, asesor)
+            simular_sesion(app, editor)
             assert (
                 http.post(
-                    revelar.replace("/5/", "/8/") + "/desafio", json=campo
+                    revelar.replace(f"/{recurso}/", f"/{ajeno}/") + "/desafio",
+                    json=campo,
                 ).status_code
                 == 404
             )
@@ -592,13 +654,19 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
                 "codigo": "123456",
             }
             assert (
-                http.post(revelar.replace("/5/", "/7/"), json=prueba).status_code == 422
+                http.post(
+                    revelar.replace(f"/{recurso}/", f"/{otro}/"), json=prueba
+                ).status_code
+                == 422
             )
             entidad_activa = 42
-            simular_sesion(app, replace(asesor, id_organizacion="entidad_42"))
-            ajeno = http.post(revelar, json=prueba)
-            assert ajeno.status_code == 422
-            assert ajeno.json()["traceId"] == ajeno.headers["X-Request-Id"]
+            simular_sesion(app, replace(editor, id_organizacion="entidad_42"))
+            peticion_ajena = http.post(revelar, json=prueba)
+            assert peticion_ajena.status_code == 422
+            assert (
+                peticion_ajena.json()["traceId"]
+                == peticion_ajena.headers["X-Request-Id"]
+            )
             assert workos.mfa.verify_challenge.call_count == 0
             assert (
                 http.put(
@@ -608,7 +676,7 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
             )
 
             entidad_activa = 41
-            simular_sesion(app, asesor)
+            simular_sesion(app, editor)
             resultado = http.post(revelar, json=prueba)
             assert resultado.status_code == 200, resultado.text
             assert resultado.json() == {"valor": "privado-entidad-41"}
@@ -634,13 +702,32 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
         assert len(eventos) == 1
         contenido = json.loads(eventos[0][0])
         assert contenido["correlacion"] == resultado.headers["x-request-id"]
+        assert contenido["sujeto"] == "user_prueba"
+        assert contenido["agenciaActor"] == "001"
         assert "idCampo" in eventos[0][0] and "entidad_41" in eventos[0][0]
         assert "privado-entidad" not in eventos[0][0] and "123456" not in eventos[0][0]
     finally:
         motor.dispose()
 
 
-def test_catalogo_de_auditoria_de_revelacion_garantia_es_repetible(laboratorio):
+@pytest.mark.parametrize(
+    ("archivo", "codigo", "modulo"),
+    [
+        (
+            "202612291700_par_i07_evento_revelacion_garantia.up.sql",
+            "CRE_GARANTE_DATO_REVELADO",
+            "creditos",
+        ),
+        (
+            "202612301830_par_i07_evento_campo_personal.up.sql",
+            "PAR_CAMPO_PERSONAL_REVELADO",
+            "parametros",
+        ),
+    ],
+)
+def test_catalogo_de_auditoria_de_revelacion_es_repetible(
+    laboratorio, archivo, codigo, modulo
+):
     conn = laboratorio
     conn.execute("CREATE SCHEMA Auditoria")
     conn.execute("""
@@ -652,16 +739,11 @@ def test_catalogo_de_auditoria_de_revelacion_garantia_es_repetible(laboratorio):
             Estado char(1) NOT NULL DEFAULT ('A')
         );
     """)
-    migracion = (
-        BACKEND
-        / "migrations/seguridad/202612291700_par_i07_evento_revelacion_garantia.up.sql"
-    ).read_text(encoding="utf-8")
+    migracion = (BACKEND / "migrations/seguridad" / archivo).read_text(encoding="utf-8")
     conn.execute(migracion)
     conn.execute(migracion)
     filas = conn.execute("SELECT * FROM Auditoria.TipoEvento").fetchall()
-    assert [tuple(fila) for fila in filas] == [
-        ("CRE_GARANTE_DATO_REVELADO", "creditos", "Sensible", True, "A")
-    ]
+    assert [tuple(fila) for fila in filas] == [(codigo, modulo, "Sensible", True, "A")]
     conn.execute("UPDATE Auditoria.TipoEvento SET Estado='I'")
     with pytest.raises(pyodbc.Error, match="57994"):
         conn.execute(migracion)

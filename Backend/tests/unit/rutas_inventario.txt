@@ -156,6 +156,10 @@ entidad GET /api/v1/catalogos/agencias
 entidad GET /api/v1/catalogos/canales
 entidad GET /api/v1/catalogos/canales/{id_canal}/campos-adicionales
 entidad PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales
+entidad GET /api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales
+entidad POST /api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales/revelacion
+entidad POST /api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales/revelacion/desafio
+entidad PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales
 entidad GET /api/v1/catalogos/canales/{id_canal}/horario
 entidad PUT /api/v1/catalogos/canales/{id_canal}/horario/{dia}
 entidad GET /api/v1/catalogos/cantones
@@ -441,6 +445,10 @@ entidad GET /api/v1/organizacion/agencias/{id_agencia}
 entidad PATCH /api/v1/organizacion/agencias/{id_agencia}
 entidad GET /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales
 entidad PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales
+entidad GET /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales
+entidad POST /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales/revelacion
+entidad POST /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales/revelacion/desafio
+entidad PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales
 entidad GET /api/v1/organizacion/agencias/{id_agencia}/bovedas
 entidad POST /api/v1/organizacion/agencias/{id_agencia}/bovedas
 entidad PATCH /api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado
@@ -553,6 +561,10 @@ entidad GET /api/v1/productos/{id_producto}
 entidad PATCH /api/v1/productos/{id_producto}
 entidad GET /api/v1/productos/{id_producto}/campos-adicionales
 entidad PUT /api/v1/productos/{id_producto}/campos-adicionales
+entidad GET /api/v1/productos/{id_producto}/campos-adicionales/personales
+entidad POST /api/v1/productos/{id_producto}/campos-adicionales/personales/revelacion
+entidad POST /api/v1/productos/{id_producto}/campos-adicionales/personales/revelacion/desafio
+entidad PUT /api/v1/productos/{id_producto}/campos-adicionales/personales
 entidad POST /api/v1/productos/{id_producto}/estado
 entidad GET /api/v1/productos/{id_producto}/historial
 entidad POST /api/v1/productos/{id_producto}/subproductos

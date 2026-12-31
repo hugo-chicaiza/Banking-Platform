@@ -207,6 +207,22 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
         ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
+        (
+            "GET",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales",
+        ),
+        (
+            "PUT",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales",
+        ),
+        (
+            "POST",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales/revelacion/desafio",
+        ),
+        (
+            "POST",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales/revelacion",
+        ),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
         ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"),
@@ -230,6 +246,16 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "productos.consultar": (
         ("GET", "/api/v1/productos/{id_producto}/campos-adicionales"),
         ("PUT", "/api/v1/productos/{id_producto}/campos-adicionales"),
+        ("GET", "/api/v1/productos/{id_producto}/campos-adicionales/personales"),
+        ("PUT", "/api/v1/productos/{id_producto}/campos-adicionales/personales"),
+        (
+            "POST",
+            "/api/v1/productos/{id_producto}/campos-adicionales/personales/revelacion/desafio",
+        ),
+        (
+            "POST",
+            "/api/v1/productos/{id_producto}/campos-adicionales/personales/revelacion",
+        ),
         ("GET", "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}"),
         ("GET", "/api/v1/productos/subproductos/{id_sub}/vigencias"),
         ("GET", "/api/v1/productos/subproductos/{id_sub}/activacion"),
@@ -306,6 +332,16 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"),
         ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"),
         ("PUT", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"),
+        ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales"),
+        ("PUT", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales"),
+        (
+            "POST",
+            "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales/revelacion/desafio",
+        ),
+        (
+            "POST",
+            "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales/revelacion",
+        ),
         ("GET", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"),
         ("POST", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"),
         ("POST", "/api/v1/catalogos/administracion/{clave}"),
