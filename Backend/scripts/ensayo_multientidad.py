@@ -90,7 +90,7 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612291100_par_i06_eventos",
         "202612291600_admin_segundo_aprobador",
         "202612310910_gob_i01_eventos",
-        "202612311010_gob_i01_comites_eventos",
+        "202612311410_gob_i01_comites_eventos",
     ),
 }
 
@@ -131,7 +131,7 @@ YA_APLICADA = {
         "WHERE CodigoEvento = 'ORG_ORGANO_CREADO' AND Estado = 'A') "
         "THEN 1 ELSE 0 END"
     ),
-    "202612311010_gob_i01_comites_eventos": (
+    "202612311410_gob_i01_comites_eventos": (
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM Auditoria.TipoEvento "
         "WHERE CodigoEvento = 'ORG_COMITE_CREADO' AND Estado = 'A') "
         "THEN 1 ELSE 0 END"
@@ -253,7 +253,7 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
     ),
     (
         "cooperativa",
-        "202612311000_gob_i01_comites",
+        "202612311400_gob_i01_comites",
         (
             "SELECT CASE WHEN OBJECT_ID(N'Organizacion.ComiteGobierno') IS NULL "
             "THEN 0 ELSE 1 END"
@@ -478,7 +478,7 @@ SIEMBRA = {
     "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
     "202612302410_par_i09_aprobacion": {"Seguridad.TransaccionesInterfaz": 1},
     "202612310910_gob_i01_eventos": {"Auditoria.TipoEvento": 8},
-    "202612311010_gob_i01_comites_eventos": {"Auditoria.TipoEvento": 5},
+    "202612311410_gob_i01_comites_eventos": {"Auditoria.TipoEvento": 5},
 }
 
 

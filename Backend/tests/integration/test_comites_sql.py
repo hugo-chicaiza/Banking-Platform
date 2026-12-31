@@ -28,8 +28,8 @@ from tests.integration.test_notificaciones_sql import (
 
 __all__ = ["_EN_CI", "pytestmark"]
 
-_COMITES = "cooperativa/202612311000_gob_i01_comites"
-_EVENTOS = "seguridad/202612311010_gob_i01_comites_eventos"
+_COMITES = "cooperativa/202612311400_gob_i01_comites"
+_EVENTOS = "seguridad/202612311410_gob_i01_comites_eventos"
 _TABLAS = ("ComiteGobierno", "ComiteIncompatible", "IntegranteComite")
 HOY = base_gobierno.HOY
 APLICACION = base_gobierno.APLICACION
