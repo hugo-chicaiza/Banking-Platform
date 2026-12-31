@@ -198,6 +198,22 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
         "202612302300_par_i09_carga",
         "SELECT CASE WHEN OBJECT_ID(N'Sistema.AbsorcionCarga') IS NULL THEN 0 ELSE 1 END",
     ),
+    (
+        "cooperativa",
+        "202612310900_gob_i01_organos",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Organizacion.OrganoGobierno') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
+    ),
+    (
+        "seguridad",
+        "202612310910_gob_i01_eventos",
+        (
+            "SELECT COUNT(*) FROM Auditoria.TipoEvento "
+            "WHERE CodigoEvento = 'ORG_ORGANO_CREADO' AND Estado = 'A'"
+        ),
+    ),
 )
 
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles

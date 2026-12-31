@@ -511,6 +511,15 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"),
     ("GET", "/api/v1/organizacion/encargos/avisos"),
     ("GET", "/api/v1/organizacion/encargos/mios-vigentes"),
+    # GOB-I01: órganos de gobierno; se controlan por rol
+    ("GET", "/api/v1/organizacion/gobierno"),
+    ("POST", "/api/v1/organizacion/gobierno/organos"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/registro"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/cese"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/anulacion"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/dignidades"),
+    ("POST", "/api/v1/organizacion/gobierno/dignidades/{id_dignidad}/cese"),
 )
 
 AMBITOS = (

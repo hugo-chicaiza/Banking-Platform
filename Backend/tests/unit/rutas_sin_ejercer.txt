@@ -22,6 +22,7 @@ POST /api/v1/sistema/lotes/programaciones
 GET /api/v1/organizacion/encargos/mios-vigentes
 POST /api/v1/organizacion/cargos
 POST /api/v1/organizacion/encargos
+POST /api/v1/organizacion/gobierno/organos
 POST /api/v1/organizacion/unidades
 PUT /api/v1/organizacion/cargos/{id_cargo}
 DELETE /api/v1/catalogos/administracion/{clave}/{id_registro}
