@@ -431,6 +431,7 @@ SIEMBRA = {
         "Seguridad.TransaccionesInterfaz": 1,
     },
     "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
+    "202612302410_par_i09_aprobacion": {"Seguridad.TransaccionesInterfaz": 1},
 }
 
 

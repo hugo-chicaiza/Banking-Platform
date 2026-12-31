@@ -7,6 +7,10 @@ IF OBJECT_ID(N'Seguridad.TransaccionesInterfaz', N'U') IS NULL
     THROW 57955, 'Falta el catalogo de aprobaciones.', 1;
 
 BEGIN TRANSACTION;
+-- La reversa la deja desactivada si ya tenía solicitudes
+UPDATE Seguridad.TransaccionesInterfaz SET Estado = 'A'
+WHERE CodigoTransaccion = 'PAR-ABSORCION' AND Estado = 'I';
+
 INSERT Seguridad.TransaccionesInterfaz
     (CodigoTransaccion, NombreTransaccion, Modulo, BaseObjetivo, RolesEjecucion,
      PermisoAprobacion, EsSensible, Estado)
