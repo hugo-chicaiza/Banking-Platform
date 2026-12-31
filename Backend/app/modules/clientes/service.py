@@ -1661,7 +1661,8 @@ def exigir_evaluacion_inmediata(
 ) -> None:
     """Lo declarado debe aprobarse sin supervisor; si no, el socio se tramita aparte
     (PAR-I09.2). No escribe nada."""
-    contenido, _ = contenido_evaluacion(conn, declarado, 1, "")
+    # Evaluador e IP de relleno: el modelo los pide y aquí no se guarda nada
+    contenido, _ = contenido_evaluacion(conn, declarado, 1, "-")
     validar_datos_riesgo(conn, contenido, fecha)
     if contenido.resultado_evaluacion != "Aprobado" or requiere_revision_supervisor(
         contenido

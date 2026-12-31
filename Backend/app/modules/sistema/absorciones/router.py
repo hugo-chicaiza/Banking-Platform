@@ -7,6 +7,7 @@ from sqlalchemy import Connection
 from starlette.concurrency import run_in_threadpool
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
 from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
@@ -151,7 +152,7 @@ def preparar(
     agencia = usuario.agencia()
     if agencia is None:
         raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
-    ip = request.client.host if request.client else ""
+    ip = ip_cliente(request.scope)
     return confirmacion.preparar(conn, idAbsorcion, limite, agencia, actor, ip)
 
 

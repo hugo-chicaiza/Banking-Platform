@@ -1,9 +1,13 @@
 """PAR-I09.2 (#895): simulación de la absorción. Datos sintéticos."""
 
+from datetime import date
 from decimal import Decimal
 
+import pytest
 from fastapi import HTTPException
 
+from app.modules.clientes import service as clientes
+from app.modules.clientes.schemas import RiesgoCreate
 from app.modules.sistema.absorciones.simulacion import (
     estado_de,
     riesgo_de,
@@ -136,3 +140,16 @@ def test_la_declaracion_de_riesgo_no_se_supone() -> None:
     r = _simular("500.50", clientes)
     assert [(h.anexo, h.numero_fila) for h in r.hallazgos] == [("CLIENTES", 2)]
     assert "esPEP" in r.hallazgos[0].motivo and not r.puede_confirmar
+
+
+def test_solo_pasa_lo_que_se_aprueba_sin_supervisor(monkeypatch) -> None:
+    monkeypatch.setattr(clientes, "validar_datos_riesgo", lambda *_: 12)
+
+    def exigir(pep: bool) -> None:
+        declarado = RiesgoCreate.model_validate({"esPEP": pep})
+        clientes.exigir_evaluacion_inmediata(None, declarado, date(2026, 12, 31))  # type: ignore[arg-type]
+
+    exigir(False)
+    with pytest.raises(HTTPException) as error:
+        exigir(True)
+    assert error.value.status_code == 422

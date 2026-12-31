@@ -92,7 +92,9 @@ def _cortar(id_absorcion: int, exigir: Any) -> None:
         conn.rollback()
         vueltas = 0
         while True:
-            paso = confirmacion.preparar(conn, id_absorcion, 2, agencia, actor, "")
+            paso = confirmacion.preparar(
+                conn, id_absorcion, 2, agencia, actor, "127.0.0.1"
+            )
             vueltas += 1
             if not paso.pendientes or vueltas > 10:
                 break
