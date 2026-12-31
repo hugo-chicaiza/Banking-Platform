@@ -4,7 +4,11 @@ from decimal import Decimal
 
 from fastapi import HTTPException
 
-from app.modules.sistema.absorciones.simulacion import estado_de, simular
+from app.modules.sistema.absorciones.simulacion import (
+    estado_de,
+    riesgo_de,
+    simular,
+)
 
 
 def _cliente(numero: str, identificacion: str) -> dict[str, str]:
@@ -19,6 +23,7 @@ def _cliente(numero: str, identificacion: str) -> dict[str, str]:
         "telefonoCelular": "0990000000",
         "email": "persona@example.com",
         "consentimientoDatos": "true",
+        "esPEP": "NO",
         "idCiudad": "1",
         "calleDireccion": "Calle 1",
         "referenciaUbicacion": "Junto al parque",
@@ -53,6 +58,7 @@ def _simular(balance_depositos: str, clientes=None):
         cuentas_contables={"2101": "ACREEDORA", "1101": "DEUDORA"},
         existe_cliente=lambda i: i == "P1",
         revisar_alta=lambda _: None,
+        revisar_riesgo=lambda _: None,
         numeros_usados=set(),
     )
 
@@ -87,6 +93,7 @@ def test_fila_incompleta_y_codigo_sin_equivalencia_se_informan() -> None:
         cuentas_contables={},
         existe_cliente=lambda _: False,
         revisar_alta=lambda _: None,
+        revisar_riesgo=lambda _: None,
         numeros_usados=set(),
     )
     assert not sin_mapa.puede_confirmar
@@ -113,7 +120,19 @@ def test_socio_existente_no_activo_se_informa() -> None:
         cuentas_contables={},
         existe_cliente=existe,
         revisar_alta=lambda _: None,
+        revisar_riesgo=lambda _: None,
         numeros_usados=set(),
     )
     assert [h.motivo for h in r.hallazgos] == ["No está Activa."]
     assert not r.puede_confirmar
+
+
+def test_la_declaracion_de_riesgo_no_se_supone() -> None:
+    declarado = riesgo_de({"esPEP": False, "antecedentes": "3; 5"})
+    assert (declarado.es_pep, declarado.antecedentes) == (False, [3, 5])
+    assert riesgo_de({"esPEP": "si"}).es_pep
+    clientes = [_cliente(f"A-{i}", f"P{i}") for i in range(1, 6)]
+    del clientes[1]["esPEP"]
+    r = _simular("500.50", clientes)
+    assert [(h.anexo, h.numero_fila) for h in r.hallazgos] == [("CLIENTES", 2)]
+    assert "esPEP" in r.hallazgos[0].motivo and not r.puede_confirmar

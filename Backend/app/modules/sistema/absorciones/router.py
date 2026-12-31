@@ -133,17 +133,21 @@ def simular(idAbsorcion: IdAbsorcion, conn: Db, _usuario: Operador) -> Simulacio
 
 
 @router.post(
-    "/{idAbsorcion}/preparacion", operation_id="ABSPreparar", openapi_extra=_ROLES
+    "/{idAbsorcion}/preparacion",
+    operation_id="ABSPreparar",
+    openapi_extra={"x-roles": ["ADMIN"]},
 )
 def preparar(
     idAbsorcion: IdAbsorcion,
     request: Request,
     conn: Db,
-    usuario: Operador,
+    usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
     actor: UsuarioAuditoria,
     limite: Annotated[int, Query(ge=1, le=500)] = 200,
 ) -> Preparacion:
-    """Fase 1: repetir hasta que `pendientes` sea 0."""
+    """Fase 1: repetir hasta que `pendientes` sea 0.
+
+    Solo ADMIN: registra evaluaciones de riesgo, que CONTADOR no puede hacer."""
     agencia = usuario.agencia()
     if agencia is None:
         raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")

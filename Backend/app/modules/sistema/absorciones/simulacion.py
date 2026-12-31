@@ -10,7 +10,11 @@ from typing import Any
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.modules.clientes.schemas import ClienteCreate, DatosAltaCliente
+from app.modules.clientes.schemas import (
+    ClienteCreate,
+    DatosAltaCliente,
+    RiesgoCreate,
+)
 from app.modules.sistema.absorciones.schemas import (
     Cuadre,
     Filas,
@@ -27,6 +31,22 @@ _DIRECCION = (
     "referenciaUbicacion",
     "codigoPostal",
 )
+_RIESGO = ("esPEP", "antecedentes", "observaciones")
+_SI_NO = {"SI": True, "SÍ": True, "TRUE": True, "NO": False, "FALSE": False}
+
+
+def riesgo_de(fila: dict[str, Any]) -> RiesgoCreate:
+    """La declaración de la evaluación de riesgo. `esPEP` no se supone: va siempre."""
+    valor = {k: "" if fila.get(k) is None else str(fila[k]).strip() for k in _RIESGO}
+    return RiesgoCreate.model_validate(
+        {
+            "esPEP": _SI_NO.get(valor["esPEP"].upper()),
+            "antecedentes": [
+                a.strip() for a in valor["antecedentes"].split(";") if a.strip()
+            ],
+            "observaciones": valor["observaciones"] or None,
+        }
+    )
 
 
 def cliente_de(fila: dict[str, Any]) -> DatosAltaCliente:
@@ -34,7 +54,8 @@ def cliente_de(fila: dict[str, Any]) -> DatosAltaCliente:
     datos = {
         k: str(v).strip()
         for k, v in fila.items()
-        if k != "numeroAnterior" and str(v if v is not None else "").strip()
+        if k not in ("numeroAnterior", *_RIESGO)
+        and str(v if v is not None else "").strip()
     }
     datos["direccion"] = {k: datos.pop(k) for k in _DIRECCION if k in datos}  # type: ignore[assignment]
     modelo = (
@@ -84,6 +105,7 @@ def simular(
     cuentas_contables: dict[str, str],
     existe_cliente: Callable[[str], bool],
     revisar_alta: Callable[[DatosAltaCliente], None],
+    revisar_riesgo: Callable[[RiesgoCreate], None],
     numeros_usados: set[tuple[str, str]],
 ) -> Simulacion:
     """`subproductos`: código destino -> su cuenta contable de depósitos.
@@ -115,6 +137,7 @@ def simular(
                     personas[identificacion] = True
                     continue
                 revisar_alta(cliente_de(fila))
+                revisar_riesgo(riesgo_de(fila))
             except ValidationError as exc:
                 campos = sorted({str(e["loc"][-1]) for e in exc.errors() if e["loc"]})
                 anotar(

@@ -18,6 +18,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
+from app.core.security import audit
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import repository as clientes_repository
 from app.modules.clientes import service as clientes
@@ -29,7 +30,11 @@ from app.modules.cuentas import repository as cuentas
 from app.modules.cuentas.service import siguiente_numero_cuenta
 from app.modules.sistema.absorciones import service
 from app.modules.sistema.absorciones.schemas import Preparacion, Simulacion
-from app.modules.sistema.absorciones.simulacion import cliente_de, estado_de
+from app.modules.sistema.absorciones.simulacion import (
+    cliente_de,
+    estado_de,
+    riesgo_de,
+)
 from app.modules.transacciones import catalogo_operacion, nucleo
 from app.modules.transacciones import repository as transacciones
 from app.modules.transacciones.numeracion import (
@@ -166,6 +171,7 @@ def preparar(
     for fila in faltan_clientes[:limite]:
         numero = _texto(fila, "numeroAnterior")
         identificacion = _texto(fila, "identificacion").upper()
+        evaluado = False
         try:
             existente = clientes_repository.obtener_cliente_por_identificacion(
                 conn, identificacion
@@ -181,11 +187,33 @@ def preparar(
                 id_cliente = clientes.registrar_cliente(
                     conn, alta, actor, ip, agencia, confirmar_transaccion=False
                 ).id_cliente
+                # Sin evaluación el socio queda Pendiente y no admite cuentas
+                if not clientes.aplicar_evaluacion(
+                    conn, id_cliente, riesgo_de(fila), evaluador=actor, direccion_ip=ip
+                ):
+                    raise problema(
+                        409,
+                        "SOCIO_NO_ACTIVADO",
+                        f"El socio {numero} no quedó Activo: regístrelo en Clientes.",
+                    )
+                evaluado = True
             _anotar_numero(conn, id_absorcion, origen, "CLIENTE", numero, id_cliente)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+        if evaluado:
+            audit.registrar(
+                audit.EventoAuditoria(
+                    accion="CLI_RIESGO_EVALUADO",
+                    tabla="Clientes.Cliente",
+                    id_registro=str(id_cliente),
+                    resultado="Exitoso",
+                    usuario=actor,
+                    ip=ip,
+                    descripcion=f"Evaluado y habilitado en la absorción {id_absorcion}",
+                )
+            )
         titulares[numero] = id_cliente
         creados += 1
 
@@ -577,8 +605,7 @@ class AprobacionAbsorcion:
             {"estado": "SIMULADA"},
             {
                 "estado": "CONFIRMADA",
-                "nuevos": simulacion.nuevos,
-                "unidos": simulacion.unidos,
+                "socios": simulacion.clientes,
                 "cuentas": simulacion.cuentas,
                 "totalCuentas": str(simulacion.total_cuentas),
                 "totalDebito": str(simulacion.total_deudor),

@@ -10,7 +10,8 @@ from app.core.api.errors import problema
 from app.modules.clientes import repository as clientes_repository
 from app.modules.clientes import service as clientes
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
-from app.modules.clientes.schemas import DatosAltaCliente
+from app.modules.clientes.schemas import DatosAltaCliente, RiesgoCreate
+from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 from app.modules.sistema.absorciones.schemas import (
     Absorcion,
@@ -254,6 +255,16 @@ def calcular(conn: Connection, id_absorcion: int, *, soltar: bool = True) -> Sim
                 "necesitan representante o tutor.",
             )
         clientes.revisar_alta(conn, payload, fecha)
+        if general.valor(conn, "CLI_EXIGE_ARCHIVOS", fecha) is True:
+            raise problema(
+                422,
+                "ALTA_MANUAL",
+                "La entidad exige archivos para activar un socio: regístrelo antes "
+                "en Clientes.",
+            )
+
+    def revisar_riesgo(declarado: RiesgoCreate) -> None:
+        clientes.exigir_evaluacion_inmediata(conn, declarado, fecha)
 
     def existe(identificacion: str) -> bool:
         encontrado = clientes_repository.obtener_cliente_por_identificacion(
@@ -277,6 +288,7 @@ def calcular(conn: Connection, id_absorcion: int, *, soltar: bool = True) -> Sim
             cuentas_contables=_cuentas_contables(conn),
             existe_cliente=existe,
             revisar_alta=revisar_alta,
+            revisar_riesgo=revisar_riesgo,
             numeros_usados=usados,
         )
     finally:

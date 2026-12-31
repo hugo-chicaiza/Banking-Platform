@@ -70,6 +70,7 @@ def _cliente(n: int, identificacion: str) -> dict[str, Any]:
         "telefonoCelular": "0990000000",
         "email": f"absorbida{n}@example.com",
         "consentimientoDatos": "true",
+        "esPEP": "NO",
         "idCiudad": "1",
         "calleDireccion": "Calle 1",
         "referenciaUbicacion": "Junto al parque",

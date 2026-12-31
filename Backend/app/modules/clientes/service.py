@@ -1656,17 +1656,34 @@ def contenido_evaluacion(
     return contenido, tipos
 
 
-def aplicar_evaluacion_reincorporado(
+def exigir_evaluacion_inmediata(
+    conn: Connection, declarado: RiesgoCreate, fecha: date
+) -> None:
+    """Lo declarado debe aprobarse sin supervisor; si no, el socio se tramita aparte
+    (PAR-I09.2). No escribe nada."""
+    contenido, _ = contenido_evaluacion(conn, declarado, 1, "")
+    validar_datos_riesgo(conn, contenido, fecha)
+    if contenido.resultado_evaluacion != "Aprobado" or requiere_revision_supervisor(
+        contenido
+    ):
+        raise _problema(
+            422,
+            "EVALUACION_MANUAL",
+            "PEP, riesgo alto u observado: regístrelo y evalúelo antes en Clientes.",
+        )
+
+
+def aplicar_evaluacion(
     conn: Connection,
     id_cliente: int,
     declarado: RiesgoCreate,
     *,
     evaluador: int,
     direccion_ip: str,
-    id_solicitud: int,
-) -> None:
-    """E5-07 · Registra la evaluación aprobada junto con la reincorporación: consume el
-    turno y activa al cliente si cumple todo. La transacción es la de la cola."""
+    id_solicitud: int | None = None,
+) -> bool:
+    """E5-07 y PAR-I09.2 · Registra la evaluación dentro de una transacción ajena:
+    consume el turno y activa al cliente si cumple todo (devuelve si lo activó)."""
     fecha_evaluacion = datetime.now(UTC)
     fecha_operativa = fecha_evaluacion.astimezone(ZONA_ECUADOR).date()
     id_apertura = _turno_evaluacion(conn, id_cliente)
@@ -1690,7 +1707,7 @@ def aplicar_evaluacion_reincorporado(
     repository.vincular_intento_riesgo(
         conn, id_intento, id_evaluacion=fila["id_evaluacion"]
     )
-    activar_si_cumple(
+    return activar_si_cumple(
         conn,
         id_cliente,
         fecha_operativa,

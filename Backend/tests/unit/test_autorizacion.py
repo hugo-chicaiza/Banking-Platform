@@ -1430,10 +1430,7 @@ ROLES_POR_RUTA.update(
             "ADMIN",
             "CONTADOR",
         ),
-        ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/preparacion"): (
-            "ADMIN",
-            "CONTADOR",
-        ),
+        ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/preparacion"): ("ADMIN",),
         ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/corte"): (
             "ADMIN",
             "CONTADOR",
