@@ -290,6 +290,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
             "canales",
             "tipos-credito",
             "tipos-movimiento-caja",
+            "tipos-retencion",
         )
     },
     ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR",),
