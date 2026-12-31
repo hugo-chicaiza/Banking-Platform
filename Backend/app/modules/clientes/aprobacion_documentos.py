@@ -6,6 +6,8 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.catalogos import vigencias
+from app.modules.clientes import documentos_identidad
 from app.modules.clientes import gestion_documentos as documentos
 from app.modules.clientes.schemas import DocumentoPrincipal, TipoDocumentoEscritura
 from app.modules.notificaciones import eventos
@@ -76,7 +78,7 @@ class Catalogo:
                     RequiereVencimiento AS requiere_vencimiento,
                     DigitoVerificadorBloquea AS digito_verificador_bloquea,
                     PermitePrincipal AS permite_principal, AccionAlVencer AS accion_al_vencer,
-                    Activo AS activo, CONVERT(varchar(16), Version, 2) AS version
+                    Activo AS activo, CONVERT(varchar(16), CONVERT(binary(8), Version), 2) AS version
                     FROM Catalogo.TipoDocumentoIdentidad WITH (UPDLOCK, HOLDLOCK)
                     WHERE Codigo = :codigo"""),
                 {"codigo": objetivo.id},
@@ -120,7 +122,8 @@ class Catalogo:
                 "REGLAS_INVALIDAS",
                 "El pasaporte requiere país emisor y vencimiento.",
             )
-        campos = datos.model_dump(exclude={"motivo", "version"})
+        fechas = {"vigencia_desde", "vigencia_hasta"}
+        campos = datos.model_dump(mode="json", exclude={"motivo", "version", *fechas})
         if fila and any(
             fila[c] != campos[c]
             for c in (
@@ -142,7 +145,47 @@ class Catalogo:
                     "TIPO_EN_USO",
                     "Conserva el formato de los documentos ya registrados.",
                 )
-        return Plan(contenido, dict(fila) if fila else {}, campos, actual or "nuevo")
+        antes = dict(fila) if fila else {}
+        if fechas & datos.model_fields_set:
+            self._preparar_vigencia(conn, objetivo.id, antes, campos, datos)
+        return Plan(contenido, antes, campos, actual or "nuevo")
+
+    def _preparar_vigencia(
+        self,
+        conn: Connection,
+        codigo: str,
+        antes: dict[str, Any],
+        campos: dict[str, Any],
+        datos: TipoDocumentoEscritura,
+    ) -> None:
+        if not vigencias.instalada(conn, documentos_identidad.TABLA):
+            raise problema(
+                503, "CATALOGO_NO_DISPONIBLE", "Falta instalar las vigencias."
+            )
+        rango = (
+            conn.execute(
+                text("""
+                SELECT VigenciaDesde AS vigencia_desde, VigenciaHasta AS vigencia_hasta
+                FROM Catalogo.TipoDocumentoIdentidad WHERE Codigo=:codigo
+            """),
+                {"codigo": codigo},
+            )
+            .mappings()
+            .first()
+        )
+        originales = dict(rango) if rango is not None else {}
+        pendientes = datos.model_dump(
+            include={"vigencia_desde", "vigencia_hasta"}, exclude_unset=True
+        )
+        desde = pendientes.get("vigencia_desde", originales.get("vigencia_desde"))
+        hasta = pendientes.get("vigencia_hasta", originales.get("vigencia_hasta"))
+        if desde is not None and hasta is not None and hasta < desde:
+            raise problema(422, "REGLAS_INVALIDAS", "Revisa las fechas de vigencia.")
+        antes.update(
+            {c: valor.isoformat() if valor else None for c, valor in originales.items()}
+        )
+        campos["vigencia_desde"] = desde.isoformat() if desde else None
+        campos["vigencia_hasta"] = hasta.isoformat() if hasta else None
 
     def aplicar(
         self,
@@ -174,6 +217,15 @@ class Catalogo:
                     :digito_verificador_bloquea, :permite_principal, :accion_al_vencer, :activo
                 )"""
         conn.execute(text(sql), {"codigo": objetivo.id, **plan.despues})
+        if "vigencia_desde" in plan.despues:
+            conn.execute(
+                text("""
+                    UPDATE Catalogo.TipoDocumentoIdentidad
+                    SET VigenciaDesde=:vigencia_desde, VigenciaHasta=:vigencia_hasta
+                    WHERE Codigo=:codigo
+                """),
+                {"codigo": objetivo.id, **plan.despues},
+            )
 
 
 OPERACION_DOCUMENTOS = Operacion(

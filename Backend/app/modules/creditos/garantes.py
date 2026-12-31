@@ -88,12 +88,15 @@ def registrar(conn: Connection, datos: GaranteCreate, agencia: str | None) -> in
             codigo_pais_emision=datos.codigo_pais_emision,
             tipo_cliente="Natural",
         )
+        fecha = hoy()
         documentos_identidad.validar(conn, consulta)
+        if not documentos_identidad.tipo_vigente(conn, consulta.tipo_documento, fecha):
+            raise problema(422, "DOCUMENTO_INVALIDO", "El tipo no está vigente.")
         # El mismo bloqueo que toma el alta de clientes: la persona queda como garante o
         # como cliente, nunca en dos registros sueltos (CLI-I02.2).
         documentos_identidad.bloquear_identidad(conn, consulta)
         ficha = documentos_identidad.buscar(
-            conn, consulta, hoy(), requiere_vencimiento=False
+            conn, consulta, fecha, requiere_vencimiento=False
         )
         # Un documento anulado no identifica a la ficha que lo tuvo por error
         es_cliente = ficha.existe and ficha.estado_documento != "ANULADO"

@@ -42,9 +42,13 @@ from app.modules.catalogos import (
     repository as catalogos_repository,
 )
 from app.modules.catalogos.router import router as catalogos_router
+from app.modules.clientes import documentos_identidad
 from app.modules.clientes import repository as clientes_repository
+from app.modules.clientes.aprobacion_documentos import Catalogo as CatalogoDocumentos
+from app.modules.clientes.schemas import ConsultaDocumentoBody
 from app.modules.cuentas import estado_operativo
 from app.modules.organizacion import repository as organizacion_repository
+from app.modules.parametros import service as parametros
 from app.modules.parametros.denominaciones_serie import billetes_activos
 from app.modules.tarjetas import repository as tarjetas_repository
 from scripts.generar_aislamiento import _base, politicas
@@ -668,6 +672,107 @@ def test_seccion_ciiu_vigente_en_selector_y_alta(
         assert creada.status_code == 201, creada.json()
         assert creada.json()["codigoCiiu"] == "01"
         assert len(http.get(ruta).json()) == 5
+
+
+def test_tipos_documento_programados_conservan_consulta_historica(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    migracion = MIGRACION.with_name(
+        "202612302110_par_i02_vigencia_tipos_documento.up.sql"
+    ).read_text(encoding="utf-8")
+    ddl = (MIGRACION.parents[2] / "linea_base/cooperativa.sql").read_text(
+        encoding="utf-8"
+    )
+    inicio = ddl.index("CREATE TABLE [Catalogo].[TipoDocumentoIdentidad]")
+    fecha = date(2026, 12, 30)
+    monkeypatch.setattr(parametros, "hoy", lambda: fecha)
+    catalogo = CatalogoDocumentos()
+    objetivo = Objetivo("TipoDocumentoIdentidad", "SINT", None)
+    cambio = {
+        "nombre": "Identificación sintética",
+        "algoritmo": "NINGUNO",
+        "patronCaracteres": "ALFANUMERICO",
+        "longitudMinima": 3,
+        "longitudMaxima": 10,
+        "aplicaNatural": True,
+        "aplicaJuridico": False,
+        "requierePais": False,
+        "requiereVencimiento": False,
+        "permitePrincipal": True,
+        "accionAlVencer": "Avisar",
+        "activo": True,
+        "motivo": "Validación del catálogo común",
+    }
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql(ddl[inicio : ddl.index("\nGO", inicio)])
+        conn.exec_driver_sql("""
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                N'SCHEMA', N'Catalogo', N'TABLE', N'TipoDocumentoIdentidad';
+        """)
+        catalogo.aplicar(conn, objetivo, cambio, "solicitante-qa", 1)
+        [legado] = documentos_identidad.listar_tipos(conn)
+        assert legado.activo and not legado.admite_vigencia
+    for _ in range(2):
+        with motor_oficial.begin() as conn:
+            conn.exec_driver_sql("""
+                DECLARE @base sysname=DB_NAME();
+                EXEC sys.sp_set_session_context N'migration_database', @base;
+            """)
+            conn.exec_driver_sql(migracion)
+    with motor_oficial.begin() as conn:
+        actualizar = {
+            **cambio,
+            "version": catalogo.version(conn, objetivo),
+            "vigenciaDesde": "2026-12-31",
+            "vigenciaHasta": "2027-01-02",
+        }
+        with pytest.raises(HTTPException) as error:
+            catalogo.preparar(
+                conn, objetivo, {**actualizar, "vigenciaHasta": "2026-12-30"}, fecha
+            )
+        assert error.value.status_code == 422
+        plan = catalogo.preparar(conn, objetivo, actualizar, fecha)
+        assert plan.antes["vigencia_desde"] is None
+        assert plan.despues["vigencia_desde"] == "2026-12-31"
+        catalogo.aplicar(conn, objetivo, actualizar, "solicitante-qa", 2)
+        assert not documentos_identidad.tipo_vigente(conn, "SINT", fecha)
+        assert documentos_identidad.tipo_vigente(conn, "SINT", date(2026, 12, 31))
+        assert documentos_identidad.tipo_vigente(conn, "SINT", date(2027, 1, 2))
+        assert not documentos_identidad.tipo_vigente(conn, "SINT", date(2027, 1, 3))
+        assert documentos_identidad.validar(
+            conn, ConsultaDocumentoBody(tipo_documento="SINT", numero="ABC")
+        )["Activo"]
+        # Una edición legacy solo cambia los campos que conoce.
+        catalogo.aplicar(
+            conn,
+            objetivo,
+            {**cambio, "version": catalogo.version(conn, objetivo)},
+            "solicitante-qa",
+            3,
+        )
+        assert not documentos_identidad.tipo_vigente(conn, "SINT", fecha)
+
+    simular_sesion(app_catalogos_vigencia, usuario_con_roles("ADMIN"))
+    with TestClient(app_catalogos_vigencia) as http:
+        for id_entidad in (41, 42):
+            with en_entidad(Entidad(id_entidad)):
+                ruta = "/catalogos/tipos-documento"
+                seleccion = http.get(ruta)
+                assert seleccion.status_code == 200 and seleccion.json() == []
+                resultado = http.get(ruta, params={"incluirNoVigentes": "true"})
+                assert resultado.status_code == 200, resultado.json()
+                [fila] = resultado.json()
+                assert fila["activo"] and fila["admiteVigencia"] and not fila["vigente"]
+                assert fila["vigenciaHasta"] == "2027-01-02"
+
+    with (
+        pytest.raises(DBAPIError, match="CK_TipoDocumentoIdentidad_Vigencia"),
+        motor_oficial.begin() as conn,
+    ):
+        conn.exec_driver_sql("""
+            UPDATE Catalogo.TipoDocumentoIdentidad SET VigenciaHasta='20261230'
+            WHERE Codigo='SINT';
+        """)
 
 
 def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
