@@ -67,6 +67,13 @@ class Cuadre(CamelModel):
     diferencia: Decimal
 
 
+class Repetido(CamelModel):
+    """Fila de socios que se une a una persona que ya está."""
+
+    numero_fila: int
+    numero_anterior: str
+
+
 class Simulacion(CamelModel):
     clientes: int
     nuevos: int
@@ -78,6 +85,7 @@ class Simulacion(CamelModel):
     cuadre: list[Cuadre]
     sin_equivalencia: list[SinEquivalencia]
     hallazgos: list[Hallazgo]
+    repetidos: list[Repetido]
     puede_confirmar: bool
 
 
