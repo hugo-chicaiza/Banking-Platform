@@ -39,6 +39,10 @@ on:
       - "Backend/app/modules/clientes/tareas.py"
       - "Backend/app/modules/tarjetas/tareas.py"
       - "Backend/app/modules/auditoria/alertas.py"
+      - "Backend/app/modules/cuentas/certificados_libro.py"
+      - "Backend/app/modules/verificacion/**"
+      - "Backend/tests/integration/test_gob_i02_certificados_sql.py"
+      - "Backend/migrations/cooperativa/2026123012*_gob_i02_*"
       - "Backend/scripts/sql/restaurar_objetos_e7_laboratorio.sql"
       - ".github/workflows/e6-concurrencia-sql.yml"
 
@@ -79,6 +83,7 @@ jobs:
       - run: >-
           python -m pytest -q
           Backend/tests/integration/test_e6_concurrencia_sql.py
+          Backend/tests/integration/test_gob_i02_certificados_sql.py
           Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
           Backend/tests/integration/test_notificaciones_sql.py
           Backend/tests/integration/test_notificaciones_plantillas_sql.py

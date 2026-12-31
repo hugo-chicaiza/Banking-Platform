@@ -30,6 +30,7 @@ PUBLICAS = {
     "POST /api/v1/auth/refresh": "trabaja con la cookie dentro del manejador",
     "POST /api/v1/auth/logout": "cerrar sesión es idempotente, con o sin sesión",
     "GET /api/v1/institucion": "presentación para la pantalla de acceso",
+    "POST /api/v1/verificacion/documentos": "quien recibe un documento no tiene sesión",
     "GET /smoke-test": "comprobación temporal del despliegue, sin datos de entidad",
 }
 # Documentación de la API: solo existe fuera de producción
