@@ -1093,7 +1093,8 @@ def fijar_dia_contable(conn: Connection, fecha_hora: datetime) -> int | None:
         DECLARE @entidad smallint = ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1);
         WHILE @id IS NOT NULL
         BEGIN
-            SET @clave = CONCAT(N'Contabilidad.DiaContable:', @entidad, N':', @id);
+            SET @clave = CONCAT(N'Contabilidad.DiaContable:',
+                ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1), N':', @id);
             EXEC @bloqueo = sys.sp_getapplock
                 @Resource = @clave,
                 @LockMode = 'Shared',
