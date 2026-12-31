@@ -89,6 +89,7 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612291000_par_i06_organigrama",
         "202612291100_par_i06_eventos",
         "202612291600_admin_segundo_aprobador",
+        "202612310910_gob_i01_eventos",
     ),
 }
 
@@ -122,6 +123,11 @@ YA_APLICADA = {
     "202612291600_admin_segundo_aprobador": (
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM Seguridad.TransaccionesInterfaz "
         "WHERE CodigoTransaccion = 'SEG-ADMIN-ROL' AND Estado = 'A') "
+        "THEN 1 ELSE 0 END"
+    ),
+    "202612310910_gob_i01_eventos": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Auditoria.TipoEvento "
+        "WHERE CodigoEvento = 'ORG_ORGANO_CREADO' AND Estado = 'A') "
         "THEN 1 ELSE 0 END"
     ),
 }
@@ -212,6 +218,14 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
         (
             "SELECT COUNT(*) FROM Seguridad.TransaccionesInterfaz "
             "WHERE CodigoTransaccion = 'PAR-ABSORCION'"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612310900_gob_i01_organos",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Organizacion.OrganoGobierno') IS NULL "
+            "THEN 0 ELSE 1 END"
         ),
     ),
 )
@@ -432,6 +446,7 @@ SIEMBRA = {
     },
     "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
     "202612302410_par_i09_aprobacion": {"Seguridad.TransaccionesInterfaz": 1},
+    "202612310910_gob_i01_eventos": {"Auditoria.TipoEvento": 8},
 }
 
 

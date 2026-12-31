@@ -4,8 +4,8 @@ Cómo se guarda un archivo:
 1. Se valida: tamaño (máximo DOCUMENTOS_MAX_BYTES, 5 MB) y tipo por su contenido
    (PDF, JPG o PNG); el nombre o la extensión que mande el cliente no cuentan.
 2. Se calcula su SHA-256 (para el registro y para detectar duplicados).
-3. Se cifra con AES-256-GCM (DOCUMENTOS_CLAVE); el dato asociado ata el contenido a su
-   clave, así no se puede servir el contenido de otro documento.
+3. Se cifra con AES-256-GCM (DOCUMENTOS_CLAVE o el gestor de claves); el dato asociado
+   ata el contenido a su clave, así no se puede servir el contenido de otro documento.
 4. Se guarda en MongoDB bajo una clave generada (UUID), nunca el nombre original.
    Nunca se sobrescribe: reemplazar es guardar otro y versionar en la tabla del módulo.
 
@@ -43,6 +43,7 @@ from app.core.documentos.almacen import (
     ErrorAlmacen,
 )
 from app.core.documentos.analisis import analizar
+from app.core.security import claves
 
 logger = logging.getLogger(__name__)
 _NONCE = 12
@@ -140,6 +141,8 @@ class ServicioDocumentos:
     clave_cifrado: bytes
     max_bytes: int
     id_entidad: int | None = None
+    # Con gestor de claves; sin él, `clave_cifrado` y el formato sin versión
+    llavero: claves.Llavero | None = None
 
     def _exigir_entidad(self) -> int:
         if self.id_entidad is None or self.id_entidad <= 0:
@@ -152,8 +155,18 @@ class ServicioDocumentos:
     def _dato_asociado_legado(self, clave: str) -> bytes:
         return f"documento:{clave}".encode()
 
-    def _clave_entidad(self, id_entidad: int) -> bytes:
-        return derivar_clave_entidad(self.clave_cifrado, id_entidad)
+    def cifrar(self, clave: str, contenido: bytes, id_entidad: int) -> bytes:
+        dato = self._dato_asociado(clave, id_entidad)
+        if self.llavero is not None:
+            return claves.sellar(
+                self.llavero,
+                lambda maestra: derivar_clave_entidad(maestra, id_entidad),
+                contenido,
+                dato,
+            )
+        nonce = os.urandom(_NONCE)
+        clave_entidad = derivar_clave_entidad(self.clave_cifrado, id_entidad)
+        return nonce + AESGCM(clave_entidad).encrypt(nonce, contenido, dato)
 
     def guardar(
         self,
@@ -186,10 +199,7 @@ class ServicioDocumentos:
                 analisis_adicional(contenido)
         clave = (clave_reservada or uuid.uuid4()).hex
         sha256 = hashlib.sha256(contenido).hexdigest()
-        nonce = os.urandom(_NONCE)
-        cifrado = nonce + AESGCM(self._clave_entidad(id_entidad)).encrypt(
-            nonce, contenido, self._dato_asociado(clave, id_entidad)
-        )
+        cifrado = self.cifrar(clave, contenido, id_entidad)
         analisis: Analisis = "Limpio"
         try:
             self.almacen.guardar(
@@ -207,8 +217,45 @@ class ServicioDocumentos:
             raise AlmacenamientoNoDisponible() from None
         return Referencia(clave, sha256, len(contenido), tipo, analisis)
 
-    def _descifrar(
+    def descifrar(
         self,
+        clave: str,
+        cifrado: bytes,
+        id_entidad: int,
+        doc_entidad: int | None,
+    ) -> bytes:
+        """InvalidTag si no es de esta entidad, de este documento o de estas claves."""
+        if self.llavero is None:
+            return self._descifrar_sin_version(
+                self.clave_cifrado, clave, cifrado, id_entidad, doc_entidad
+            )
+        version = claves.version_de(cifrado)
+        if version is not None:
+            return claves.abrir(
+                self._llavero_con(version),
+                lambda maestra: derivar_clave_entidad(maestra, id_entidad),
+                cifrado,
+                self._dato_asociado(clave, id_entidad),
+            )
+        # Cifrado antes del gestor: la clave de entonces es una de sus versiones
+        for maestra in self.llavero.claves.values():
+            try:
+                return self._descifrar_sin_version(
+                    maestra, clave, cifrado, id_entidad, doc_entidad
+                )
+            except InvalidTag:
+                continue
+        raise InvalidTag()
+
+    def _llavero_con(self, version: str) -> claves.Llavero:
+        assert self.llavero is not None  # nosec B101 - solo se llama con llavero
+        if version in self.llavero.claves:
+            return self.llavero
+        return claves.llavero("documentos", exige=version) or self.llavero
+
+    def _descifrar_sin_version(
+        self,
+        maestra: bytes,
         clave: str,
         cifrado: bytes,
         id_entidad: int,
@@ -219,11 +266,11 @@ class ServicioDocumentos:
         if doc_entidad is None:
             if id_entidad != 1:
                 raise InvalidTag()
-            return AESGCM(self.clave_cifrado).decrypt(
+            return AESGCM(maestra).decrypt(
                 nonce, cuerpo, self._dato_asociado_legado(clave)
             )
         try:
-            return AESGCM(self._clave_entidad(id_entidad)).decrypt(
+            return AESGCM(derivar_clave_entidad(maestra, id_entidad)).decrypt(
                 nonce, cuerpo, self._dato_asociado(clave, id_entidad)
             )
         except InvalidTag:
@@ -231,7 +278,7 @@ class ServicioDocumentos:
             # cifrados con la clave base.
             if id_entidad != 1:
                 raise
-            return AESGCM(self.clave_cifrado).decrypt(
+            return AESGCM(maestra).decrypt(
                 nonce, cuerpo, self._dato_asociado_legado(clave)
             )
 
@@ -248,9 +295,11 @@ class ServicioDocumentos:
         if guardado.analisis != "Limpio":
             raise DocumentoNoDisponible()
         try:
-            contenido = self._descifrar(
+            contenido = self.descifrar(
                 clave, guardado.contenido, id_entidad, guardado.id_entidad
             )
+        except claves.ClavesNoDisponibles:
+            raise AlmacenamientoNoDisponible() from None
         except InvalidTag:
             # Otra clave de cifrado o contenido de otro documento: nunca se entrega
             logger.error("documentos: no se pudo descifrar el documento")
@@ -307,6 +356,17 @@ def obtener_servicio() -> ServicioDocumentos:
         id_entidad = entidad.id_actual()
     except (entidad.EntidadNoResuelta, entidad.RegistroNoDisponible):
         raise EntidadNoResuelta() from None
+    try:
+        llavero = claves.llavero("documentos")
+    except claves.ClavesNoDisponibles:
+        raise AlmacenamientoNoDisponible() from None
+    if llavero is not None:
+        destino = coleccion(COLECCION)
+        if destino is None:
+            raise AlmacenamientoNoDisponible()
+        return ServicioDocumentos(
+            AlmacenMongo(destino), b"", s.documentos_max_bytes, id_entidad, llavero
+        )
     servicio = _servicio_configurado(
         s.documentos_clave.get_secret_value(), s.documentos_max_bytes, id_entidad
     )

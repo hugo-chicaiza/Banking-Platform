@@ -415,7 +415,7 @@ def test_quien_es_socio(estado, pagado, socio):
             "ATTACH DATABASE ':memory:' AS ProductosFinancieros",
             (
                 "CREATE TABLE Cuentas.Cuenta (IdCuenta INT, IdCliente INT, "
-                "IdSubProducto INT, Estado TEXT)"
+                "IdSubProducto INT, Estado TEXT, FechaActivacion TEXT)"
             ),
             (
                 "CREATE TABLE Cuentas.RedencionAportes "
@@ -442,7 +442,7 @@ def test_quien_es_socio(estado, pagado, socio):
         ):
             conn.execute(text(sql))
         conn.execute(
-            text("INSERT INTO Cuentas.Cuenta VALUES (1,9,1,:e)"), {"e": estado}
+            text("INSERT INTO Cuentas.Cuenta VALUES (1,9,1,:e,NULL)"), {"e": estado}
         )
         if pagado is not None:
             conn.execute(
@@ -450,4 +450,5 @@ def test_quien_es_socio(estado, pagado, socio):
                 {"p": pagado},
             )
         assert bool(conn.execute(socios._ES_SOCIO, {"cliente": 9}).scalar()) is socio
+        assert socios.total(conn) == int(socio)
     engine.dispose()

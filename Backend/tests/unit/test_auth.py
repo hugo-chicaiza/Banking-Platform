@@ -4,9 +4,10 @@ import base64
 import hashlib
 import json
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -293,9 +294,11 @@ def _sellar(
     return sellada.decode()
 
 
-def _iniciar(client: TestClient, return_to: str = "/clientes") -> tuple[str, str]:
+def _iniciar(
+    client: TestClient, return_to: str = "/clientes", **extra: str
+) -> tuple[str, str]:
     """GET /login: devuelve el state de la URL y el valor de la cookie de state."""
-    r = client.get(f"{BASE}/login", params={"return_to": return_to})
+    r = client.get(f"{BASE}/login", params={"return_to": return_to, **extra})
     state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
     cookie = _cookies(r)[COOKIE_STATE].split(";")[0].split("=", 1)[1]
     return state, cookie
@@ -332,7 +335,10 @@ def test_login_redirige_al_hosted_ui_con_state_y_pkce(client, workos):
     cookie = _cookies(r)[COOKIE_STATE]
     for atributo in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=600"):
         assert atributo in cookie
-    state, verificador, destino = cookie.split(";")[0].split("=", 1)[1].split(".")
+    state, verificador, destino, intento = (
+        cookie.split(";")[0].split("=", 1)[1].split(".")
+    )
+    assert intento == ""
     assert state == argumentos["state"] and len(state) >= 43
     assert len(verificador) == 43
     assert verificador != state
@@ -351,7 +357,7 @@ def test_login_redirige_al_hosted_ui_con_state_y_pkce(client, workos):
 def test_login_return_to_externo_vuelve_al_inicio(client, workos, return_to):
     _, cookie = _iniciar(client, return_to)
 
-    assert _ruta(cookie.split(".", 2)[2]) == "/"
+    assert _ruta(cookie.split(".")[2]) == "/"
 
 
 # --- AUT-01 GET /auth/callback -----------------------------------------------------
@@ -377,7 +383,7 @@ def test_callback_crea_la_sesion_y_vuelve_a_return_to(
     assert "Max-Age=0" in cookies[COOKIE_STATE]
     argumentos = dict(workos.llamadas)["code"]
     assert argumentos["code"] == "code-1"
-    assert argumentos["code_verifier"] == cookie.split(".", 2)[1]
+    assert argumentos["code_verifier"] == cookie.split(".")[1]
     assert argumentos["session"]["seal_session"] is True
     assert eventos_auditados[-1].resultado == "Exitoso"
     assert eventos_auditados[-1].sesion == "session_1"
@@ -608,7 +614,7 @@ def test_callback_sin_verificador_valido_no_canjea_el_codigo(
     client, workos, verificador
 ):
     state, cookie = _iniciar(client)
-    destino = cookie.split(".", 2)[2]
+    destino = cookie.split(".")[2]
     cookie = (
         f"{state}.{destino}"
         if verificador is None
@@ -639,6 +645,100 @@ def test_callback_code_rechazado(client, workos):
 
     assert r.headers["location"] == f"{FRONT}/login?error=CREDENCIALES_INVALIDAS"
     assert COOKIE_SESION not in _cookies(r)
+
+
+INTENTO = "3f0c2a52-7d5e-4c0c-9b0e-1f2a3b4c5d6e"
+
+
+@pytest.fixture()
+def bloqueada(workos, monkeypatch):
+    """Identidad verificada y sin acceso. Devuelve quién consultó el fin del bloqueo."""
+    from app.modules.auth import acceso_personal, control_personal, personal
+
+    monkeypatch.setattr(personal, "verificar", workos.verificar_personal)
+    claims = {
+        "sub": workos.usuario.id,
+        "sid": "session_1",
+        "org_id": "org_1",
+        "client_id": get_settings().workos_client_id,
+        "auth_time": int(time.time()),
+    }
+    monkeypatch.setattr(personal, "_token", lambda _: claims)
+    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: False)
+    orden = MagicMock()
+    orden.claims = claims
+    monkeypatch.setattr(control_personal, "acreditar", orden.acreditar)
+    monkeypatch.setattr(acceso_personal, "bloqueo_temporal", orden.consultar)
+    return orden
+
+
+def _aviso(r) -> dict[str, list[str]]:
+    assert COOKIE_SESION not in _cookies(r)
+    return parse_qs(urlsplit(r.headers["location"]).query)
+
+
+@pytest.mark.parametrize("minutos", [None, -1, 30])
+def test_callback_bloqueo_confirmado(client, bloqueada, minutos):
+    hasta = datetime.now(UTC) + timedelta(minutes=minutos) if minutos else None
+    bloqueada.consultar.return_value = hasta
+    state, cookie = _iniciar(client, intento=INTENTO)
+    aviso = _aviso(_callback(client, cookie, code="code-1", state=state))
+    # Primero se acredita la identidad y solo después se consulta el vencimiento
+    assert [c[0] for c in bloqueada.mock_calls] == ["acreditar", "consultar"]
+    if hasta is None or minutos < 0:
+        assert aviso == {"error": ["CREDENCIALES_INVALIDAS"]}
+        return
+    assert aviso.pop("error") == ["BLOQUEO_TEMPORAL"]
+    assert aviso.pop("intento") == [INTENTO]
+    [mostrado] = aviso.pop("bloqueoHasta")
+    assert not aviso
+    fin = datetime.fromisoformat(mostrado)
+    assert fin.utcoffset() == timedelta(0) and fin.microsecond == 0
+    assert timedelta(0) <= fin - hasta < timedelta(seconds=1)
+
+
+@pytest.mark.parametrize(
+    "intento", [None, "", "corto", "x" * 23 + "&error=OTRO", "a.b" * 10, "é" * 30]
+)
+def test_bloqueo_sin_intento_valido_no_lo_devuelve(client, bloqueada, intento):
+    bloqueada.consultar.return_value = datetime.now(UTC) + timedelta(minutes=30)
+    extra = {} if intento is None else {"intento": intento}
+    state, cookie = _iniciar(client, **extra)
+    aviso = _aviso(_callback(client, cookie, code="code-1", state=state))
+    assert set(aviso) == {"error", "bloqueoHasta"}
+    assert aviso["error"] == ["BLOQUEO_TEMPORAL"]
+
+
+def test_intento_del_callback_no_sustituye_al_de_la_cookie(client, bloqueada):
+    bloqueada.consultar.return_value = datetime.now(UTC) + timedelta(minutes=30)
+    state, cookie = _iniciar(client, intento=INTENTO)
+    r = _callback(client, cookie, code="code-1", state=state, intento="z" * 36)
+    assert _aviso(r)["intento"] == [INTENTO]
+
+
+def test_cookie_de_ingreso_anterior_al_intento_sigue_valida(client, workos):
+    state, cookie = _iniciar(client)
+    r = _callback(client, cookie.rsplit(".", 1)[0], code="code-1", state=state)
+    assert COOKIE_SESION in _cookies(r)
+
+
+@pytest.mark.parametrize(
+    "cambio", [{"sub": "user_otro"}, {"org_id": "org_2"}, {"auth_time": 0}]
+)
+def test_sin_identidad_verificada_no_se_consulta_el_bloqueo(client, bloqueada, cambio):
+    bloqueada.claims.update(cambio)
+    state, cookie = _iniciar(client, intento=INTENTO)
+    aviso = _aviso(_callback(client, cookie, code="code-1", state=state))
+    assert aviso == {"error": ["CREDENCIALES_INVALIDAS"]}
+    assert not bloqueada.mock_calls
+
+
+def test_login_correcto_y_otros_errores_no_devuelven_el_intento(client, workos):
+    state, cookie = _iniciar(client, intento=INTENTO)
+    ok = _callback(client, cookie, code="code-1", state=state)
+    cancelado = _callback(client, cookie, error="access_denied", state=state)
+    assert INTENTO not in ok.headers["location"]
+    assert INTENTO not in cancelado.headers["location"]
 
 
 def test_callback_workos_caido(client, workos):

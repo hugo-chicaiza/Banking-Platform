@@ -90,7 +90,7 @@ def excepcion_authkit_vigente(
               AND u.UsuarioID NOT IN (a.IdInternoSolicitante,a.IdInternoResolutor)
             JOIN Seguridad.AprobacionAplicada p ON p.IdEntidad=a.IdEntidad
               AND p.IdSolicitud=a.IdSolicitud AND p.IdOrganizacion=a.IdOrganizacion
-              AND p.HashContenido=a.HashContenido AND p.CodigoTransaccion=a.CodigoTransaccion
+              AND p.HashContenido=a.HashContenido AND p.CodigoTransaccion COLLATE Latin1_General_100_BIN2=a.CodigoTransaccion
             WHERE u.IdEntidad=:e AND u.KeyUsuario=:k AND u.Estado='Activo'
               AND u.SolicitudMfa IS NOT NULL AND LEN(u.ControlesMfa)>=20
               AND u.ExcepcionMfaDesdeUTC<=:fecha AND u.ExcepcionMfaHasta>SYSUTCDATETIME()

@@ -42,13 +42,31 @@ def motor(monkeypatch):
 
 # REQ asvs 7.4.2
 def test_inactividad_y_acceso(motor):
+    from datetime import UTC, datetime
+
     from app.core.security.auth import Usuario
     from app.core.tareas import registro
 
     u = Usuario("user_1", "sid", "org_1", "", "", ("ADMIN",), ())
-    motor.scalar.side_effect = ["ADMIN", "CAJERO", 7, None]
-    assert acceso.vigente(u, 100)
+    hasta = datetime(2026, 12, 31, 4, 30)
+    # Roles guardados y fin del bloqueo → ingreso permitido y vencimiento informado
+    for roles, bloqueo, permitido, avisado in [
+        ("ADMIN", None, True, None),
+        ("CAJERO", None, False, None),
+        ("ADMIN", hasta, False, hasta.replace(tzinfo=UTC)),
+        ("CAJERO", hasta, False, None),
+        (None, hasta, False, None),
+    ]:
+        motor.execute.return_value.mappings.return_value.first.return_value = {
+            "RolesWorkOS": roles,
+            "BloqueadoHasta": bloqueo,
+        }
+        assert acceso.vigente(u, 100) is permitido
+        assert acceso.bloqueo_temporal(u, 100) == avisado
+    motor.execute.return_value.mappings.return_value.first.return_value = None
     assert not acceso.vigente(u, 100)
+    assert acceso.bloqueo_temporal(u, 100) is None
+    motor.scalar.side_effect = [7, None]
     assert acceso.registrar_ingreso(u)
     assert not acceso.registrar_ingreso(u)
     motor.scalars.return_value.all.side_effect = [[7], [b"a" * 32]]
