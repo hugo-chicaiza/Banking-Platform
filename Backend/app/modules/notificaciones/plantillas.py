@@ -237,6 +237,13 @@ def revisar(evento: Evento, canal: Canal, asunto: str, cuerpo: str) -> list[str]
     if faltan := [v for v in evento.exigidas if v not in en_cuerpo]:
         lista = ", ".join(f"{{{{{v}}}}}" for v in faltan)
         faltas.append(f"Incluya los datos del movimiento: {lista}.")
+    # {{detalle}} ya trae la frase (K-CAN-27)
+    if (
+        evento.codigo.startswith("MOVIMIENTO_")
+        and "detalle" not in en_cuerpo
+        and "transaccion exitosa" not in " ".join(_sin_tildes(cuerpo).split())
+    ):
+        faltas.append("Incluya la frase «transacción exitosa» o {{detalle}}.")
     if evento.categoria == "SEGURIDAD" and "proteccion" not in en_cuerpo:
         faltas.append("Incluya {{proteccion}}: nunca se piden claves.")
     if evento.categoria not in OBLIGATORIAS and "baja" not in en_cuerpo:

@@ -81,7 +81,7 @@ def movimiento(conn: Connection, id_movimiento: int) -> None:
         categoria="OPERACION",
         asunto=asunto,
         hecho=(
-            f"{'Reverso de ' if reverso else ''}{tipo}: se "
+            f"Transacción exitosa. {'Reverso de ' if reverso else ''}{tipo}: se "
             f"{'acreditó' if credito else 'debitó'} {_dinero(fila['Monto'])} en su "
             f"cuenta {cuenta} el {fecha}. Referencia: {referencia}."
         ),
@@ -238,7 +238,7 @@ def pin_cambiado(conn: Connection, id_tarjeta: int, clave: str | None = None) ->
         evento="PIN_CAMBIADO",
         categoria="SEGURIDAD",
         asunto="Se cambió la clave de su tarjeta",
-        hecho=f"Se cambió la clave de su tarjeta {tarjeta}.",
+        hecho=f"{_ahora(conn)} se cambió la clave de su tarjeta {tarjeta}.",
         id_cliente=id_cliente,
         que="este cambio",
     )
@@ -260,7 +260,10 @@ def autorizado(conn: Connection, id_titular: int, id_aut: int, alta: bool) -> No
         evento="AUTORIZADO_AGREGADO" if alta else "AUTORIZADO_RETIRADO",
         categoria="SEGURIDAD",
         asunto="Cambio en las personas autorizadas de su cuenta",
-        hecho=f"Se {accion} una persona autorizada en su cuenta {_cuenta(numero)}.",
+        hecho=(
+            f"{_ahora(conn)} se {accion} una persona autorizada en su cuenta "
+            f"{_cuenta(numero)}."
+        ),
         id_cliente=id_titular,
         que="este cambio",
     )
@@ -283,7 +286,7 @@ def datos_cambiados(conn: Connection, id_cliente: int, campos: Iterable[str]) ->
         evento="DATOS_CAMBIADOS",
         categoria="SEGURIDAD",
         asunto="Se cambiaron sus datos",
-        hecho=f"Se actualizaron estos datos de su registro: {nombres}.",
+        hecho=f"{_ahora(conn)} se actualizaron estos datos de su registro: {nombres}.",
         id_cliente=id_cliente,
         que="este cambio",
     )
@@ -493,6 +496,18 @@ def _tarjeta(conn: Connection, id_tarjeta: int) -> tuple[int, str]:
         {"id": id_tarjeta},
     ).one()
     return fila.IdCliente, f"terminada en {_final(fila.NumeroEnmascarado)}"
+
+
+def _ahora(conn: Connection) -> str:
+    """«El 30/12/2026 a las 10:15», hora de Ecuador según SQL Server. Es la lectura de
+    `transacciones.nucleo.reloj`, que no se importa porque ese módulo usa este."""
+    ahora = conn.execute(
+        text(
+            "SELECT CONVERT(datetime2, SYSDATETIMEOFFSET() "
+            "AT TIME ZONE 'SA Pacific Standard Time')"
+        )
+    ).scalar_one()
+    return f"El {ahora:%d/%m/%Y a las %H:%M}"
 
 
 def _final(numero: object) -> str:

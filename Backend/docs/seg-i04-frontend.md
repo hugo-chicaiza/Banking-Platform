@@ -2,6 +2,36 @@
 
 [OpenAPI de acceso y directorio](seg-i04.openapi.json) · Backend #1069 y #1070
 
+## LoginPage · Bloqueo temporal · #1069
+
+Tras superar los intentos permitidos la cuenta queda bloqueada durante el plazo configurado. Si la persona completa el ingreso en AuthKit mientras dura el bloqueo, el callback vuelve a `/login` con la hora de desbloqueo:
+
+```text
+/login?error=BLOQUEO_TEMPORAL&bloqueoHasta=2026-12-31T04%3A30%3A00%2B00%3A00&intento=3f0c2a52-7d5e-4c0c-9b0e-1f2a3b4c5d6e
+```
+
+| Parámetro | Contenido |
+|---|---|
+| `error` | `BLOQUEO_TEMPORAL` |
+| `bloqueoHasta` | Fin del bloqueo, ISO 8601 en UTC con zona y sin fracciones. Se redondea al segundo superior |
+| `intento` | El mismo valor que el frontend envió a `/auth/login`. Falta si no se envió o no era válido |
+
+### Comprobar que el aviso es auténtico
+
+Cualquiera puede escribir los parámetros de una URL. El aviso solo es válido si corresponde a un ingreso iniciado en esa pestaña.
+
+1. Al pulsar «Iniciar sesión», generar `intento` con `crypto.randomUUID()`, guardarlo en `sessionStorage` y navegar a `GET /api/v1/auth/login?return_to=…&intento=…`. Se aceptan de 22 a 64 caracteres `A-Z a-z 0-9 _ -`. Un valor distinto se ignora y el ingreso continúa.
+2. El backend lo guarda en la cookie `__Host-oauth_state`, que JavaScript no puede leer. Solo lo devuelve junto a `BLOQUEO_TEMPORAL`. No concede acceso ni sustituye a `state` ni a PKCE.
+3. En `/login`, leer y borrar el valor guardado una sola vez, y quitar los tres parámetros de la URL.
+4. Mostrar la hora solo si `intento` coincide y `bloqueoHasta` tiene zona y es futura. En cualquier otro caso mostrar el mensaje de `CREDENCIALES_INVALIDAS`, sin afirmar que hay un bloqueo.
+5. No enviar `intento` ni la hora a telemetría. La cuenta atrás es informativa: el servidor decide cada ingreso.
+
+### Cuándo se informa
+
+Solo con la identidad verificada en el canje, un ingreso de los últimos cinco minutos y la MFA exigida ya cumplida, y si el bloqueo por intentos es la única causa que impide entrar. Una baja, una cuenta inactiva, una vigencia no iniciada o terminada, el desuso, un corte de sesiones posterior o un cambio de roles devuelven `CREDENCIALES_INVALIDAS`, aunque la cuenta también esté bloqueada.
+
+No se avisa antes del segundo factor: Hosted AuthKit no documenta un punto de control entre la contraseña y el TOTP, y hacerlo confirmaría a quien solo tiene la contraseña que es correcta.
+
 ## DetalleUsuarioPage
 
 ### Expiración retroactiva y sincronización · #1070 #1071
