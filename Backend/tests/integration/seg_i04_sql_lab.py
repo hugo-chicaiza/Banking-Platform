@@ -703,3 +703,62 @@ def test_migracion_intentos_por_entidad(lab):
                 )
                 == 3
             )
+
+
+def test_directorio_comprobante_binario_por_entidad(lab, monkeypatch):
+    from app.modules.auth import directorio
+
+    monkeypatch.setattr(directorio, "get_organizacion_id", lambda: "org_A")
+    with entidad.en_entidad(entidad.Entidad(1)), lab.begin() as c:
+        # E0-08: 202611180801 y 202611180802 en SQL_Latin1_General_CP1_CI_AS.
+        c.exec_driver_sql("""
+            CREATE TABLE Seguridad.SolicitudAprobacion(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                HashContenido binary(32), Estado varchar(20), Contenido nvarchar(max),
+                SolicitadoPor varchar(64), ResueltoPor varchar(64), IdObjetivo varchar(60),
+                IdInternoSolicitante int, IdInternoResolutor int, IdEncargo bigint,
+                PRIMARY KEY(IdEntidad,IdSolicitud));
+            CREATE TABLE Seguridad.AprobacionAplicada(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+                HashContenido binary(32), PRIMARY KEY(IdEntidad,IdSolicitud));
+        """)
+        c.exec_driver_sql("""
+            ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.AprobacionAplicada,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.AprobacionAplicada;
+        """)
+        c.exec_driver_sql("""
+            INSERT Seguridad.DirectorioPersonal(IdEntidad,IdSolicitud) VALUES (1,10),(1,11),(1,12),(1,13),(1,14);
+            INSERT Seguridad.SolicitudAprobacion
+                (IdEntidad,IdSolicitud,IdOrganizacion,CodigoTransaccion,HashContenido,Estado,Contenido)
+            SELECT IdEntidad,IdSolicitud,'org_A','SEG-DIRECTORIO',0x01,'Ejecutada',N'prueba'
+            FROM Seguridad.DirectorioPersonal;
+            INSERT Seguridad.AprobacionAplicada VALUES
+                (1,10,'org_A','SEG-DIRECTORIO',0x01),
+                (1,11,'org_A','seg-directorio',0x01),
+                (1,12,'org_a','SEG-DIRECTORIO',0x01),
+                (1,13,'org_A','SEG-DIRECTORIO',0x02);
+        """)
+    with entidad.en_entidad(entidad.Entidad(2)), lab.begin() as c:
+        c.exec_driver_sql("""
+            INSERT Seguridad.AprobacionAplicada VALUES (2,14,'org_A','SEG-DIRECTORIO',0x01);
+        """)
+    with entidad.en_entidad(entidad.Entidad(1)), lab.begin() as c:
+        fila = directorio._solicitud_ejecutada(c, 10)
+        assert fila is not None and fila.Contenido == "prueba"
+        for solicitud in (11, 12, 13, 14):
+            assert directorio._solicitud_ejecutada(c, solicitud) is None
+        assert (
+            c.scalar(
+                text(
+                    "SELECT COUNT(*) FROM Seguridad.DirectorioPersonal WHERE AplicadoUTC IS NULL"
+                )
+            )
+            == 5
+        )

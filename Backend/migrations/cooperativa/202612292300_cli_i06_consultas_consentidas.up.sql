@@ -41,7 +41,7 @@ BEGIN
         Finalidad varchar(32) NOT NULL,
         VersionAviso int NOT NULL,
         Canal varchar(16) NOT NULL,
-        IdArchivo bigint NOT NULL REFERENCES Clientes.ClienteArchivo(IdArchivo),
+        IdArchivo bigint NOT NULL,
         IdVersionRepresentacion int NULL,
         IdFirmante int NULL,
         OtorgadoUTC datetime2(3) NOT NULL CONSTRAINT DF_ConsentimientoFinalidad_Fecha DEFAULT SYSUTCDATETIME(),
@@ -52,6 +52,8 @@ BEGIN
         CONSTRAINT UQ_ConsentimientoFinalidad_Consulta UNIQUE
             (IdEntidad, IdConsentimiento, IdCliente, Finalidad, VersionAviso),
         CONSTRAINT UQ_ConsentimientoFinalidad_Evidencia UNIQUE (IdEntidad, IdArchivo),
+        CONSTRAINT FK_ConsentimientoFinalidad_Archivo FOREIGN KEY (IdEntidad, IdArchivo)
+            REFERENCES Clientes.ClienteArchivo(IdEntidad, IdArchivo),
         CONSTRAINT FK_ConsentimientoFinalidad_Cliente FOREIGN KEY (IdCliente, IdEntidad)
             REFERENCES Clientes.Cliente(IdCliente, IdEntidad),
         CONSTRAINT FK_ConsentimientoFinalidad_Aviso FOREIGN KEY (Finalidad, VersionAviso)

@@ -23,10 +23,12 @@ from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import audit, plataforma
 from app.modules.catalogos import (
     administracion,
+    clases_documento_cliente,
     instituciones_financieras,
     motivos_operativos,
     oficiales,
     tipos_direccion,
+    tipos_retencion,
     vigencia_ubicaciones,
 )
 from app.modules.catalogos import (
@@ -52,6 +54,75 @@ MIGRACION = (
     / "migrations/cooperativa/202612281750_par_i02_ediciones_oficiales"
 )
 _OPCIONES_DINAMICAS = administracion._opciones_dinamicas
+
+
+def test_retenciones_futuras_excluidas_en_http_y_en_operaciones(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    migracion = MIGRACION.with_name(
+        "202612302010_par_i02_vigencia_tipos_retencion.up.sql"
+    ).read_text(encoding="utf-8")
+    monkeypatch.setattr(tipos_retencion, "hoy", lambda: date(2026, 12, 30))
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.TipoRetencion (
+                Codigo varchar(20) NOT NULL PRIMARY KEY,
+                Nombre nvarchar(60) NOT NULL, Estado char(1) NOT NULL
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                N'SCHEMA', N'Catalogo', N'TABLE', N'TipoRetencion';
+            INSERT Catalogo.TipoRetencion VALUES
+                ('OrdenJudicial', N'Orden judicial', 'A'),
+                ('GarantiaCredito', N'Garantía de crédito', 'A'),
+                ('Administrativa', N'Administrativa', 'A');
+            DECLARE @base sysname=DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+        """)
+        assert len(tipos_retencion.listar(conn)) == 3
+        conn.exec_driver_sql(migracion)
+        conn.exec_driver_sql(migracion)
+
+    app = app_catalogos_vigencia
+    ruta = "/catalogos/administracion/tipos-retencion"
+    inicio = {"vigenciaDesde": "2026-12-31"}
+    admin = usuario_con_roles("ADMIN")
+    with TestClient(app) as cliente:
+        simular_sesion(app, replace(admin, id_interno=2))
+        assert cliente.patch(f"{ruta}/GarantiaCredito", json=inicio).status_code == 403
+
+        simular_sesion(app, replace(admin, id_interno=1))
+        futura = cliente.patch(f"{ruta}/GarantiaCredito", json=inicio)
+        vencida = cliente.patch(
+            f"{ruta}/Administrativa", json={"vigenciaHasta": "2026-12-29"}
+        )
+        assert futura.status_code == 200, futura.json()
+        assert vencida.status_code == 200, vencida.json()
+        trazas = {futura.headers["x-request-id"], vencida.headers["x-request-id"]}
+        assert futura.json()["vigenciaDesde"] == "2026-12-31"
+        assert vencida.json()["vigenciaHasta"] == "2026-12-29"
+
+        simular_sesion(app, usuario_con_roles("ASESOR"))
+        respuesta = cliente.get("/catalogos/tipos-retencion")
+        assert respuesta.status_code == 200, respuesta.json()
+        assert respuesta.json() == [
+            {"codigo": "OrdenJudicial", "nombre": "Orden judicial"}
+        ]
+
+    with motor_oficial.begin() as conn:
+        catalogo = administracion._catalogo("tipos-retencion", conn)
+        assert "vigenciaDesde" in catalogo.editables
+        assert len(administracion.listar(conn, "tipos-retencion")) == 3
+        tipos_retencion.exigir_seleccionable(conn, "OrdenJudicial")
+        for tipo in ("GarantiaCredito", "Administrativa"):
+            with pytest.raises(HTTPException) as error:
+                tipos_retencion.exigir_seleccionable(conn, tipo)
+            assert error.value.status_code == 422
+        eventos = conn.exec_driver_sql(
+            "SELECT Contenido FROM Auditoria.EventoPendiente"
+        )
+        assert {
+            json.loads(evento)["correlacion"] for evento in eventos.scalars()
+        } == trazas
 
 
 def test_amortizacion_con_vigencia_excluye_futuros_y_preserva_administracion(
@@ -108,6 +179,74 @@ def test_amortizacion_con_vigencia_excluye_futuros_y_preserva_administracion(
         filas = conn.execute(text(catalogo.listar)).mappings().all()
         assert {fila["codigo"] for fila in filas} == {"FRANCES", "ALEMAN"}
         assert administracion._configuracion_alta(catalogo).insertar is not None
+
+
+def test_clases_documentales_con_vigencia_en_sql_server(motor_oficial, monkeypatch):
+    migracion = MIGRACION.with_name(
+        "202612301840_par_i02_vigencia_clase_documental.up.sql"
+    ).read_text(encoding="utf-8")
+    monkeypatch.setattr(clases_documento_cliente, "hoy", lambda: date(2026, 12, 30))
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.ClaseDocumentoCliente (
+                Codigo varchar(30) NOT NULL PRIMARY KEY, Nombre nvarchar(80) NOT NULL,
+                ObligatorioNatural bit NOT NULL, ObligatorioJuridico bit NOT NULL,
+                Estado char(1) NOT NULL
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                 N'SCHEMA', N'Catalogo', N'TABLE', N'ClaseDocumentoCliente';
+            INSERT Catalogo.ClaseDocumentoCliente VALUES
+                ('ACTUAL',N'Actual',0,0,'A'),('FUTURA',N'Futura',0,0,'A'),
+                ('PASAPORTE_DATOS',N'Pasaporte',0,0,'A');
+        """)
+        assert {r["codigo"] for r in clases_documento_cliente.listar(conn)} == {
+            "ACTUAL",
+            "FUTURA",
+            "PASAPORTE_DATOS",
+        }
+    for _ in range(2):
+        with motor_oficial.begin() as conn:
+            conn.exec_driver_sql("""
+                DECLARE @base sysname=DB_NAME();
+                EXEC sys.sp_set_session_context N'migration_database', @base;
+            """)
+            conn.exec_driver_sql(migracion)
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaDesde='20261231' WHERE Codigo='FUTURA';
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaHasta='20261230' WHERE Codigo='ACTUAL';
+        """)
+        assert {r["codigo"] for r in clases_documento_cliente.listar(conn)} == {
+            "ACTUAL",
+            "PASAPORTE_DATOS",
+        }
+        assert (
+            clases_documento_cliente.disponible(conn, "ACTUAL", bloquear=True)
+            == "ACTUAL"
+        )
+        assert (
+            clases_documento_cliente.disponible(conn, "FUTURA", bloquear=True) is None
+        )
+        filas = {
+            f["id"]: f for f in administracion.listar(conn, "clases-documento-cliente")
+        }
+        assert set(filas) == {"ACTUAL", "FUTURA", "PASAPORTE_DATOS"}
+        assert filas["PASAPORTE_DATOS"]["vigenciaProtegida"]
+    with (
+        pytest.raises(DBAPIError, match="CK_ClaseDocumentoCliente_Vigencia"),
+        motor_oficial.begin() as conn,
+    ):
+        conn.exec_driver_sql("""
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaHasta='20261230' WHERE Codigo='FUTURA';
+        """)
+    with (
+        pytest.raises(DBAPIError, match="CK_ClaseDocumentoCliente_EvidenciaVigencia"),
+        motor_oficial.begin() as conn,
+    ):
+        conn.exec_driver_sql("""
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaDesde='20261231'
+            WHERE Codigo='PASAPORTE_DATOS';
+        """)
 
 
 @pytest.fixture

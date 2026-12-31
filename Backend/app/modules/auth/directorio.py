@@ -14,7 +14,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Row, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
@@ -340,6 +340,23 @@ def _expirar(conn: Connection, usuario: int, solicitud: int, hasta: datetime) ->
     _finalizar(conn, usuario, solicitud, "Cambio")
 
 
+def _solicitud_ejecutada(conn: Connection, solicitud: int) -> Row[Any] | None:
+    return conn.execute(
+        text("""
+        SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
+               s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
+        FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
+        JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
+        JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
+          AND a.IdOrganizacion=s.IdOrganizacion AND a.HashContenido=s.HashContenido
+          AND a.CodigoTransaccion COLLATE Latin1_General_100_BIN2=s.CodigoTransaccion
+        WHERE d.IdEntidad=:e AND d.IdSolicitud=:s AND d.AplicadoUTC IS NULL
+          AND s.Estado='Ejecutada' AND s.CodigoTransaccion='SEG-DIRECTORIO' AND s.IdOrganizacion=:org
+    """),
+        {"e": id_actual(), "s": solicitud, "org": get_organizacion_id()},
+    ).one_or_none()
+
+
 def _sincronizar(solicitud: int) -> bool:
     deshacer: service.Deshacer = []
     try:
@@ -349,20 +366,7 @@ def _sincronizar(solicitud: int) -> bool:
         ):
             service.bloquear_corte_caja(coop)
             service._serializar_cambios_administrativos(conn)
-            fila = conn.execute(
-                text("""
-                SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
-                       s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
-                FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
-                JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
-                JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
-                  AND a.IdOrganizacion=s.IdOrganizacion AND a.HashContenido=s.HashContenido
-                  AND a.CodigoTransaccion=s.CodigoTransaccion
-                WHERE d.IdEntidad=:e AND d.IdSolicitud=:s AND d.AplicadoUTC IS NULL
-                  AND s.Estado='Ejecutada' AND s.CodigoTransaccion='SEG-DIRECTORIO' AND s.IdOrganizacion=:org
-            """),
-                {"e": id_actual(), "s": solicitud, "org": get_organizacion_id()},
-            ).one_or_none()
+            fila = _solicitud_ejecutada(conn, solicitud)
             if not fila:
                 return False
             decision = verificar(fila.Contenido, bytes(fila.HashContenido))

@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from pydantic import AfterValidator, ConfigDict, Field, model_validator
 
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
-from app.modules.notificaciones.modelos import Canal, Categoria
+from app.modules.notificaciones.modelos import Canal, Categoria, unidades
 from app.modules.notificaciones.plantillas import Segmento
 from app.modules.notificaciones.preferencias import Accion, Medio, Otorgante, TipoEnvio
 
@@ -30,8 +30,23 @@ def _una_linea(valor: str) -> str:
     return valor
 
 
-Asunto = Annotated[str, Field(min_length=1, max_length=150), AfterValidator(_una_linea)]
-Cuerpo = Annotated[str, Field(min_length=1, max_length=2000), AfterValidator(_limpio)]
+def _cabe(maximo: int) -> AfterValidator:
+    """`max_length` cuenta caracteres; la columna, unidades UTF-16."""
+
+    def comprobar(valor: str) -> str:
+        if unidades(valor) > maximo:
+            raise ValueError(f"El texto supera los {maximo} caracteres.")
+        return valor
+
+    return AfterValidator(comprobar)
+
+
+Asunto = Annotated[
+    str, Field(min_length=1, max_length=150), AfterValidator(_una_linea), _cabe(150)
+]
+Cuerpo = Annotated[
+    str, Field(min_length=1, max_length=2000), AfterValidator(_limpio), _cabe(2000)
+]
 CodigoEvento = Annotated[str, Field(pattern=r"^[A-Z0-9_]{1,40}$")]
 Importe = Annotated[
     Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
@@ -101,6 +116,8 @@ class PlantillaItem(CamelModel):
 
 class PlantillaDetalle(PlantillaItem):
     versiones: list[VersionItem]
+    # Lo que se pide en `antesDe` para ver las anteriores; nulo si no hay más
+    antes_de: int | None
 
 
 class _Texto(CamelModel):
@@ -179,6 +196,8 @@ class Preferencias(CamelModel):
     hora_desde: time | None
     hora_hasta: time | None
     monto_minimo: Money | None
+    # Opaca: se devuelve al guardar para no pisar un cambio de otra persona
+    version: str
     suscripciones: list[SuscripcionEstado]
     historial: list[SuscripcionRegistro]
     obligatorios: list[AvisoObligatorio]
@@ -192,6 +211,8 @@ class PreferenciasEdicion(CamelModel):
     hora_desde: time | None = None
     hora_hasta: time | None = None
     monto_minimo: Importe | None = None
+    # La que se leyó. Sin ella se guarda sin comparar
+    version: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
     @model_validator(mode="after")
     def _horario(self) -> Self:
@@ -214,11 +235,13 @@ class SuscripcionNueva(CamelModel):
     accion: Accion
     medio: Medio
     referencia: (
-        Annotated[str, Field(max_length=100), AfterValidator(_una_linea)] | None
+        Annotated[str, Field(max_length=100), AfterValidator(_una_linea), _cabe(100)]
+        | None
     ) = None
     # Solo en una autorización comercial; al confirmar rige la versión ya aceptada
     version_texto: (
-        Annotated[str, Field(max_length=80), AfterValidator(_una_linea)] | None
+        Annotated[str, Field(max_length=80), AfterValidator(_una_linea), _cabe(80)]
+        | None
     ) = None
     otorgante: Otorgante | None = None
 

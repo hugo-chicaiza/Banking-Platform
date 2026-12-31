@@ -58,7 +58,7 @@ from app.integrations.workos_client import (
 )
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
-from app.modules.auth import politica_roles, repository
+from app.modules.auth import mfa_personal, politica_roles, repository
 from app.modules.auth.schemas import (
     BloqueoVigente,
     EstadoInvitacion,
@@ -419,7 +419,11 @@ def completar_login(
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion")
     # Rechazar otra organizacion antes de vincular o modificar datos locales.
     try:
-        validada = validar_sesion(resultado.sealed_session)
+        validada = (
+            validar_sesion(resultado.sealed_session, ingreso=resultado)
+            if get_settings().personal_mfa_obligatorio
+            else validar_sesion(resultado.sealed_session)
+        )
     except HTTPException as exc:
         if exc.status_code == 403:
             # Membresía inactiva (usuario Inactivo o Bloqueado): WorkOS igual crea la
@@ -430,6 +434,9 @@ def completar_login(
     if validada is None:
         _descartar(sid_de_cookie(resultado.sealed_session))
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
+    sellada = resultado.sealed_session
+    if get_settings().personal_mfa_obligatorio:
+        sellada = mfa_personal.marcar(sellada, validada.solicitud_mfa)
     usuario = validada.usuario
     anteriores: list[str] = []
 
@@ -466,23 +473,29 @@ def completar_login(
         unicidad_comprobada=bool(activado),
     )
     if codigo is not None:
-        logger.info("auth: login rechazado usuario=%s", resultado.user.id)
+        logger.info("auth: login rechazado")
         return fallo(codigo, "no_habilitado")
     from app.modules.auth.acceso_personal import registrar_ingreso
 
-    if not registrar_ingreso(usuario):
+    if not (
+        registrar_ingreso(usuario, solicitud_mfa=validada.solicitud_mfa)
+        if get_settings().personal_mfa_obligatorio
+        else registrar_ingreso(usuario)
+    ):
         _descartar(usuario.id_sesion)
         return fallo("USUARIO_NO_HABILITADO", "vigencia")
     _auditar(
         "LOGIN",
         "Exitoso",
-        f"AUT-01 Inicio de sesión workos_user={resultado.user.id}",
+        ("SEG009 AuthKit excepción" if validada.solicitud_mfa else "SEG009 Passkey")
+        if get_settings().personal_mfa_obligatorio
+        else "AUT-01 Inicio de sesión",
         ip,
         resultado.user.id,
         sesion=validada.usuario.id_sesion,
     )
-    logger.info("auth: login usuario=%s", resultado.user.id)
-    return f"{origen}{ruta}", resultado.sealed_session
+    logger.info("auth: login completado")
+    return f"{origen}{ruta}", sellada
 
 
 # --- AUT-02 refresh ----------------------------------------------------------------
