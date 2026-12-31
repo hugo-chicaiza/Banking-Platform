@@ -20,7 +20,13 @@ from app.core.documentos import ServicioDocumentos
 from app.core.documentos.almacen import AlmacenMongo
 from app.core.pdf import Institucion
 from app.modules.creditos import instrumentos_demo_api as instrumentos
-from app.modules.creditos import plan_pdf, plan_versionado, recuperar_planes, resolucion
+from app.modules.creditos import (
+    niveles,
+    plan_pdf,
+    plan_versionado,
+    recuperar_planes,
+    resolucion,
+)
 from app.modules.creditos.amortizacion import calcular_plan
 from app.modules.creditos.schemas import Simulacion, SistemaAmortizacion
 
@@ -101,16 +107,21 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
                 "EXEC sys.sp_set_session_context @key=N'migration_database', "
                 "@value=N'tempdb'"
             )
-            conn.exec_driver_sql(
-                (
-                    Path(__file__).resolve().parents[2]
-                    / "migrations/cooperativa/202612291400_par_i06_voto_delegado.up.sql"
-                ).read_text(encoding="utf-8-sig")
-            )
+            for migracion in (
+                "202612291400_par_i06_voto_delegado",
+                "202612310910_bpm_i01_voto_motivos",
+            ):
+                conn.exec_driver_sql(
+                    (
+                        Path(__file__).resolve().parents[2]
+                        / f"migrations/cooperativa/{migracion}.up.sql"
+                    ).read_text(encoding="utf-8-sig")
+                )
         # The authorization and policy fixtures are tested separately; contention,
         # row locks, status, vote and history below are real SQL Server operations.
         monkeypatch.setattr(resolucion, "_excluir_participantes", lambda *_: None)
-        monkeypatch.setattr(resolucion, "regla", lambda *_: (3, 1))
+        monkeypatch.setattr(niveles, "exigir", lambda *_: niveles.Exigencia(3, 1))
+        monkeypatch.setattr(niveles, "por_quien_decide", lambda *_: niveles.Quien(3))
         listo = Event()
         segundo_listo = Event()
         decidir = resolucion.Decision(decision="RECHAZAR", observacion="QA sintetico")

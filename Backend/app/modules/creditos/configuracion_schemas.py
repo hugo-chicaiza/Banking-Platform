@@ -16,9 +16,23 @@ Clase = Literal[
     "categorias",
     "recargos",
     "bandas",
+    "escalamientos",
+    "aprobadores",
 ]
 POR_SUBPRODUCTO = frozenset({"tasas", "seguros", "impuestos", "condiciones"})
-POR_OPCION_TIPO = frozenset({"niveles", "categorias", "recargos", "bandas"})
+POR_OPCION_TIPO = frozenset(
+    {"niveles", "categorias", "recargos", "bandas", "escalamientos"}
+)
+Criterio = Literal[
+    "RIESGO_ALTO",
+    "RIESGO_MEDIO",
+    "PEP",
+    "SIN_GARANTIA",
+    "OFICINA",
+    "SUJETO_CUPO",
+    "VINCULADO",
+]
+Organo = Literal["ConsejoAdministracion", "Gerencia"]
 Monto = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2), ValidarDecimal]
 Porcentaje = Annotated[Decimal, Field(ge=0, le=100, decimal_places=4), ValidarDecimal]
 TasaNominal = Annotated[Decimal, Field(ge=0, le=1, decimal_places=4), ValidarDecimal]
@@ -110,6 +124,39 @@ class Nivel(Fila):
     aprobaciones_requeridas: Annotated[int, Field(ge=1, le=255)] = 1
 
 
+class Escalamiento(Fila):
+    """Nivel y firmas mínimos cuando la operación cumple el criterio."""
+
+    criterio: Criterio
+    nivel_jerarquia_minimo: Annotated[int, Field(ge=1, le=32767)]
+    aprobaciones_requeridas: Annotated[int, Field(ge=1, le=255)] = 1
+    id_agencia: Annotated[str, Field(pattern=r"^\d{3}$")] | None = None
+    monto_desde: Monto | None = None
+
+    @model_validator(mode="after")
+    def agencia_solo_por_oficina(self):
+        if (self.criterio == "OFICINA") != (self.id_agencia is not None):
+            raise ValueError("La agencia corresponde al criterio OFICINA.")
+        return self
+
+
+class Aprobador(Fila):
+    id_usuario: Id
+    nivel_jerarquia: Annotated[int, Field(ge=1, le=32767)]
+    organo: Organo | None = None
+    monto_maximo: Annotated[Monto, Field(gt=0)] | None = None
+    # Estatuto, reglamento o resolución que fija el tope
+    sustento: Annotated[str, Field(min_length=3, max_length=250)] | None = None
+
+    @model_validator(mode="after")
+    def tope_con_sustento(self):
+        if (self.monto_maximo is None) != (self.sustento is None):
+            raise ValueError("El tope y su sustento se registran juntos.")
+        if self.organo == "Gerencia" and self.monto_maximo is None:
+            raise ValueError("La Gerencia requiere tope y sustento.")
+        return self
+
+
 class Categoria(Fila):
     dias_desde: Dias
     dias_hasta: Dias | None = None
@@ -139,6 +186,8 @@ MODELOS: dict[Clase, type[Fila]] = {
     "categorias": Categoria,
     "recargos": Recargo,
     "bandas": Banda,
+    "escalamientos": Escalamiento,
+    "aprobadores": Aprobador,
 }
 
 

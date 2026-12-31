@@ -24,6 +24,7 @@ from app.modules.auth import politica_roles
 from app.modules.creditos import (
     configuracion,
     expediente,
+    niveles,
     refinanciacion,
     refinanciacion_aplicacion,
     refinanciacion_decision,
@@ -194,6 +195,13 @@ def decidir(
             datos=payload,
             usuario=usuario,
         )
+        voto = conn.execute(
+            text("""
+                SELECT NivelJerarquia,Organo FROM Credito.CreditoRevisionVoto
+                WHERE IdRevision=:revision AND UsuarioID=:actor
+            """),
+            {"revision": idRevision, "actor": vigente.id_interno},
+        ).one()
         # PAR-I06: revocado o vencido no decide; el delegante queda en el evento
         encargo = reemplazo.confirmar(usuario)
         encolar_evento(
@@ -213,7 +221,9 @@ def decidir(
                 "estado": resultado.estado,
                 "idCredito": idCredito,
                 "decision": payload.decision,
-                "nivel": nivel,
+                "nivel": voto.NivelJerarquia,
+                "organo": voto.Organo,
+                "motivos": resultado.motivos,
                 "idUsuarioInterno": vigente.id_interno,
                 **({"encargos": encargo} if encargo else {}),
             },
@@ -325,6 +335,13 @@ def listar_pendientes(
         usuario, "creditos.refinanciacion.decidir"
     )
     fecha = configuracion.fecha_contable(conn)
+    visible = niveles.nivel_visible(
+        conn,
+        actor,
+        [d.delegante.id_interno for d in delegaciones or []],
+        nivel,
+        fecha,
+    )
     filas = (
         conn.execute(
             text("""
@@ -359,7 +376,7 @@ def listar_pendientes(
             {
                 "agencia": agencia,
                 "actor": actor,
-                "nivel": nivel,
+                "nivel": visible,
                 "doc": documento,
                 "fecha": fecha,
             },

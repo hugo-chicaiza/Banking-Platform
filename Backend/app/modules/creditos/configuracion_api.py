@@ -1,23 +1,27 @@
 from datetime import date
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.modules.aprobaciones import router as apr
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.creditos import configuracion as c
-from app.modules.creditos import repository
+from app.modules.creditos import niveles, repository
 from app.modules.creditos.configuracion_schemas import (
     POR_SUBPRODUCTO,
     CambioConfiguracion,
     CambioPolitica,
     Clase,
     Configuracion,
+    Criterio,
+    Organo,
     Politica,
 )
 from app.modules.parametros import general
@@ -134,6 +138,55 @@ def proponer(
         apr.contexto(request, usuario),
     )
     return SolicitudAceptada(id_solicitud=solicitud)
+
+
+class NivelExigido(CamelModel):
+    nivel_requerido: int
+    aprobaciones_requeridas: int
+    # Cualquiera de estos; vacío: basta el nivel
+    organos_requeridos: list[Organo]
+    motivos: list[niveles.Motivo]
+
+
+@router.get(
+    "/niveles-aprobacion",
+    operation_id="CRESimularNivel",
+    dependencies=LECTURA,
+)
+def simular_nivel(
+    conn: Db,
+    usuario: UsuarioActual,
+    monto: Annotated[Decimal, Query(gt=0, max_digits=18, decimal_places=2)],
+    id_tipo_credito: Annotated[
+        int, Query(alias="idTipoCredito", ge=0, le=2147483647)
+    ] = 0,
+    criterio: Annotated[list[Criterio] | None, Query(max_length=7)] = None,
+    id_agencia: Annotated[
+        str | None, Query(alias="idAgencia", pattern=r"^\d{3}$")
+    ] = None,
+    operacion: niveles.Operacion = "OTORGAMIENTO",
+    original_consejo: Annotated[bool, Query(alias="originalConsejo")] = False,
+    fecha: date | None = None,
+) -> NivelExigido:
+    """Quién tendría que aprobar una operación con la configuración vigente. No lee
+    ninguna solicitud: los criterios los elige quien consulta."""
+    c.alcance(conn, "niveles", id_tipo_credito)
+    exigencia = niveles.resolver(
+        conn,
+        monto=monto,
+        fecha=fecha or c.fecha_contable(conn),
+        agencia=id_agencia or usuario.agencia() or "",
+        tipo=id_tipo_credito,
+        criterios={"OFICINA", *(criterio or [])},
+        operacion=operacion,
+        original=niveles.Original(consejo=original_consejo),
+    )
+    return NivelExigido(
+        nivel_requerido=exigencia.nivel,
+        aprobaciones_requeridas=exigencia.votos,
+        organos_requeridos=list(exigencia.organos),
+        motivos=list(exigencia.motivos),
+    )
 
 
 def _politica(conn: Connection, clave: str) -> dict[str, Any]:

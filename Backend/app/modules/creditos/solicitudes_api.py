@@ -28,7 +28,13 @@ from app.core.security.operador import (
 )
 from app.modules.aprobaciones import identidad, reemplazo
 from app.modules.auth import politica_roles
-from app.modules.creditos import expediente, plan_versionado, resolucion, situacion
+from app.modules.creditos import (
+    expediente,
+    niveles,
+    plan_versionado,
+    resolucion,
+    situacion,
+)
 from app.modules.creditos import registro_solicitud as registro
 from app.modules.creditos.schemas import CondicionesSeguro, Simulacion
 
@@ -96,13 +102,23 @@ _SOLICITUDES = text("""
           )) AND (:documento IN (LTRIM(RTRIM(g.Identificacion)), LTRIM(RTRIM(titular.Identificacion))))
       )
           AND EXISTS (
-            SELECT 1 FROM Credito.fn_ConfiguracionVigente('niveles', 0, :dia) c
-            CROSS APPLY OPENJSON(c.Filas) WITH (
-              Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
-              Nivel int '$.nivelJerarquiaMinimo'
+            SELECT 1
+            FROM Credito.fn_ConfiguracionVigente('niveles', s.IdTipoCredito, :dia) c
+            CROSS APPLY (
+              SELECT COALESCE(
+                MAX(x.Banda), CASE WHEN MIN(x.Supera)=1 THEN MAX(x.Nivel) END) AS Nivel
+              FROM (
+                SELECT n.Nivel,
+                  CASE WHEN s.Monto>=n.Desde AND (n.Hasta IS NULL OR s.Monto<=n.Hasta)
+                       THEN n.Nivel END AS Banda,
+                  CASE WHEN s.Monto>n.Hasta THEN 1 ELSE 0 END AS Supera
+                FROM OPENJSON(c.Filas) WITH (
+                  Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
+                  Nivel int '$.nivelJerarquiaMinimo'
+                ) n
+              ) x
             ) r
-            WHERE s.Monto>=r.Desde AND (r.Hasta IS NULL OR Monto<=r.Hasta)
-              AND r.Nivel<=CAST(:nivel AS int)
+            WHERE r.Nivel<=CAST(:nivel AS int)
           ))
       )
       AND (CAST(:id AS bigint) IS NULL OR IdSolicitud=:id)
@@ -133,13 +149,25 @@ def _buscar(
     actor = visor if "ASESOR" in usuario.roles else None
     revisor = "APROBADOR_CREDITO" in usuario.roles and actor is None
     # PAR-I06: el reemplazo ve además lo que puede decidir, sin perder lo propio
-    delegado = not revisor and bool(
-        reemplazo.jefes_de_credito(usuario, reemplazo.VER_SOLICITUDES)
+    encargos = (
+        []
+        if revisor
+        else reemplazo.jefes_de_credito(usuario, reemplazo.VER_SOLICITUDES)
     )
+    delegado = bool(encargos)
     propias = not revisor and bool(set(ROLES_LECTURA) & set(usuario.roles))
     revisor = revisor or delegado
+    dia = registro.hoy()
     nivel = (
-        politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0) if revisor else 0
+        niveles.nivel_visible(
+            conn,
+            visor,
+            [d.delegante.id_interno for d in encargos],
+            politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0),
+            dia,
+        )
+        if revisor
+        else 0
     )
     documento = expediente.documento_operador(visor) if revisor else None
     if revisor and not propias:
@@ -156,7 +184,7 @@ def _buscar(
             "revisor": int(revisor),
             "propias": int(propias),
             "nivel": nivel,
-            "dia": registro.hoy(),
+            "dia": dia,
             "desplazamiento": (pagina - 1) * limite,
             "limite": limite,
         },
@@ -260,7 +288,13 @@ def expediente_aprobacion(
             idSolicitud,
             agencia,
             actor,
-            nivel,
+            niveles.nivel_visible(
+                conn,
+                actor,
+                [d.delegante.id_interno for d in delegaciones or []],
+                nivel,
+                registro.hoy(),
+            ),
             ver_financiero=situacion.VER_FINANCIERO in usuario.permisos,
         )
         evento.confirmar(conn)
@@ -338,23 +372,25 @@ def decidir_solicitud(
             registro.hoy(),
             usuario=usuario,
         )
-        id_voto = conn.execute(
+        voto = conn.execute(
             text("""
-                SELECT IdAprobacion FROM Credito.CreditoAprobacion
+                SELECT IdAprobacion,NivelJerarquia,Organo FROM Credito.CreditoAprobacion
                 WHERE IdSolicitud=:solicitud AND UsuarioID=:actor
             """),
             {"solicitud": idSolicitud, "actor": actor},
-        ).scalar_one()
+        ).one()
         evento.confirmar(
             conn,
             cambios={
-                "idAprobacion": str(id_voto),
+                "idAprobacion": str(voto.IdAprobacion),
                 "estado": resultado.estado,
                 "idHistorial": str(resultado.id_historial)
                 if resultado.id_historial
                 else None,
                 "decision": datos.decision,
-                "nivel": nivel,
+                "nivel": voto.NivelJerarquia,
+                "organo": voto.Organo,
+                "motivos": resultado.motivos,
                 "monto": str(resultado.monto) if resultado.monto is not None else None,
                 "plazo": resultado.plazo_meses,
             },
@@ -468,7 +504,7 @@ def consultar_resolucion(
     datos = (
         conn.execute(
             text("""
-        SELECT s.Estado AS estado,s.InicioVigenciaAprobacion AS inicio_vigencia,
+        SELECT s.Estado AS estado,s.IdAgencia AS agencia,s.InicioVigenciaAprobacion AS inicio_vigencia,
                c.Monto AS monto_propuesto,c.Plazo AS plazo_propuesto,c.Simulacion AS plan_propuesto,
                CAST(CASE WHEN s.Estado='REVISION_MANUAL' AND c.RequiereConfirmacion=1
                    AND c.ConfirmadoUTC IS NULL AND c.VotosRequeridos<=(
@@ -496,14 +532,23 @@ def consultar_resolucion(
         .all()
     )
     response.headers["Cache-Control"] = "no-store"
+    # Si la exigencia subió después de votar, todavía faltan firmas
+    pendiente = bool(datos["confirmacion_pendiente"]) and resolucion.votacion_completa(
+        conn, idSolicitud, datos["agencia"], registro.hoy()
+    )
     plan = datos["plan_propuesto"]
     seguro = (
         Simulacion.model_validate_json(plan).condiciones_seguro
-        if plan and datos["confirmacion_pendiente"]
+        if plan and pendiente
         else None
     )
     return SeguimientoDecision.model_validate(
-        {**datos, "votos": votos, "condiciones_seguro": seguro}
+        {
+            **datos,
+            "votos": votos,
+            "confirmacion_pendiente": pendiente,
+            "condiciones_seguro": seguro,
+        }
     )
 
 

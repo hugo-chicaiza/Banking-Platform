@@ -190,6 +190,7 @@ GET /api/v1/contabilidad/cierres-diarios/pendiente
 GET /api/v1/contabilidad/cortes-e201/contexto
 GET /api/v1/contabilidad/fechas-contables/actual
 GET /api/v1/contabilidad/redenciones-aportes/control-anual
+GET /api/v1/creditos/niveles-aprobacion
 GET /api/v1/creditos/parametros-politica
 GET /api/v1/creditos/refinanciaciones/pendientes
 GET /api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion

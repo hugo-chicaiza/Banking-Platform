@@ -16,8 +16,10 @@ from app.modules.contabilidad.service import (
 from app.modules.creditos import (
     cartera_devengo,
     devengo_cierre,
+    niveles,
     plan_versionado,
     refinanciacion,
+    refinanciacion_decision,
     resolucion,
 )
 from app.modules.creditos.devengo import BaseDevengo
@@ -284,7 +286,8 @@ def aplicar(
     if fila is None:
         raise problema(404, "REVISION_NO_ENCONTRADA", "La revisión no existe.")
     resolucion._excluir_participantes(conn, fila._mapping, actor)
-    if nivel < fila.NivelRequerido:
+    propio = niveles.aprobador(conn, actor, nivel, fila.FechaContable).nivel
+    if propio < fila.NivelRequerido:
         raise problema(
             403, "NIVEL_INSUFICIENTE", "El nivel no permite aplicar esta revisión."
         )
@@ -308,11 +311,18 @@ def aplicar(
     fecha, id_fecha = calendario["fecha"], calendario["id_fecha_contable"]
     if repository.dia_cerrado(conn, id_fecha):
         raise problema(409, "REVISION_DIA_CERRADO", "El día contable está cerrado.")
-    minimo, quorum = resolucion.regla(
-        conn, fila.Capital + fila.InteresCapitalizado, fecha, agencia
+    exigencia = refinanciacion_decision.exigencia_vigente(
+        conn,
+        solicitud=fila.IdSolicitud,
+        monto=fila.Capital + fila.InteresCapitalizado,
+        tipo=fila.Tipo,
+        nivel=fila.NivelRequerido,
+        votos=fila.AprobacionesRequeridas,
+        fecha=fecha,
+        agencia=agencia,
     )
-    requerido = max(minimo, fila.NivelRequerido)
-    if nivel < requerido:
+    # Aplicar ejecuta lo ya aprobado: pide el nivel, no el órgano
+    if niveles.aprobador(conn, actor, nivel, fecha).nivel < exigencia.nivel:
         raise problema(
             403,
             "NIVEL_INSUFICIENTE",
@@ -320,12 +330,13 @@ def aplicar(
         )
     votos = conn.execute(
         text("""
-        SELECT COUNT(*) FROM Credito.CreditoRevisionVoto WITH (HOLDLOCK)
-        WHERE IdRevision=:revision AND Decision='APROBAR' AND NivelJerarquia>=:nivel
+        SELECT NivelJerarquia,Organo FROM Credito.CreditoRevisionVoto WITH (HOLDLOCK)
+        WHERE IdRevision=:revision AND Decision='APROBAR'
         """),
-        {"revision": revision, "nivel": requerido},
-    ).scalar_one()
-    if votos < max(quorum, fila.AprobacionesRequeridas):
+        {"revision": revision},
+    ).all()
+    validos = sum(exigencia.cumple(v.NivelJerarquia, v.Organo) for v in votos)
+    if validos < exigencia.votos:
         raise problema(
             409,
             "QUORUM_REVISION_DESACTUALIZADO",

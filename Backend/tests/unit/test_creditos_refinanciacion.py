@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from app.modules.creditos import refinanciacion as revision
 from app.modules.creditos import refinanciacion_api
 from app.modules.creditos import refinanciacion_decision as decision
+from tests.niveles_credito import fijar
 from tests.sesion import simular_sesion, usuario_con_roles
 from tests.unit.test_creditos_refinanciacion_aplicacion import PLAN
 
@@ -181,9 +182,9 @@ def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch, vencida):
     cotizar = Mock(
         return_value=revision.PropuestaRevision(10, Decimal(100), Decimal(0), plan)
     )
-    regla = Mock(return_value=(3, 2))
+    exigir = Mock(return_value=revision.niveles.Exigencia(3, 2))
     monkeypatch.setattr(revision, "cotizar", cotizar)
-    monkeypatch.setattr(revision.resolucion, "regla", regla)
+    monkeypatch.setattr(revision.niveles, "exigir", exigir)
 
     recepcion, creada = _solicitar(conn)
 
@@ -193,7 +194,9 @@ def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch, vencida):
         and recepcion.aprobaciones_requeridas == 2
     )
     assert cotizar.call_args.kwargs["ultima_situacion"] == 9
-    regla.assert_called_once_with(conn, Decimal(100), FECHA, "001")
+    exigir.assert_called_once_with(
+        conn, 12, Decimal(100), FECHA, "001", "REFINANCIAMIENTO"
+    )
     if vencida:
         assert "SET Estado='VENCIDA'" in str(conn.execute.call_args_list[-2].args[0])
     persistido = conn.execute.call_args.args[1]
@@ -322,6 +325,7 @@ def _contexto_comite(monkeypatch, *, votos=(), version=2, saldo=Decimal(100)):
         "CreadoPor": 8,
         "IdSolicitud": 12,
         "Capital": Decimal(100),
+        "Tipo": "Refinanciacion",
         "InteresCapitalizado": Decimal(0),
         "VersionPlanOrigen": 2,
         "NivelRequerido": 3,
@@ -342,7 +346,7 @@ def _contexto_comite(monkeypatch, *, votos=(), version=2, saldo=Decimal(100)):
         "_documento_vigente",
         Mock(return_value=SimpleNamespace(VersionPlan=version)),
     )
-    monkeypatch.setattr(revision.resolucion, "regla", Mock(return_value=(3, 2)))
+    fijar(monkeypatch, 3, 2)
     monkeypatch.setattr(
         revision.resolucion.expediente,
         "documento_operador",
@@ -378,7 +382,11 @@ def test_nivel_y_segunda_aprobacion_no_aplican_el_credito(monkeypatch):
         monkeypatch,
         votos=[
             SimpleNamespace(
-                UsuarioID=10, Decision="APROBAR", NivelJerarquia=3, IdDelegante=None
+                UsuarioID=10,
+                Decision="APROBAR",
+                NivelJerarquia=3,
+                IdDelegante=None,
+                Organo=None,
             ),
         ],
     )
@@ -401,7 +409,7 @@ def test_rechaza_solicitante_y_nivel_insuficiente(monkeypatch):
     monkeypatch.setattr(revision.resolucion, "_excluir_participantes", Mock())
     with pytest.raises(HTTPException, match="NIVEL_INSUFICIENTE"):
         _decidir(conn, nivel=2)
-    assert conn.execute.call_count == 1
+    assert conn.execute.call_count == 2
 
 
 @pytest.mark.parametrize(

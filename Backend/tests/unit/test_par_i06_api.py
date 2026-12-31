@@ -26,6 +26,7 @@ from tests.boveda_contexto import BASE as BOVEDA
 from tests.boveda_contexto import BovedaContexto
 from tests.caja_contexto import BASE as CAJA_BASE
 from tests.caja_contexto import CAJA, JORNADA, TOTALES, crear_contexto, cuadre
+from tests.niveles_credito import fijar
 from tests.sesion import simular_sesion
 from tests.unit.test_creditos_resolucion import FECHA, solicitud
 from tests.unit.test_par_i06_encargos import (
@@ -275,6 +276,7 @@ def test_el_encargo_no_abre_otra_agencia(motor, dia, monkeypatch, ruta):
 
 @pytest.fixture
 def credito(motor, dia, monkeypatch):
+    fijar(monkeypatch)
     aprobador = replace(
         ACTORES["user_jefe"],
         roles=("APROBADOR_CREDITO",),
@@ -310,7 +312,13 @@ def test_resolucion_de_credito_por_encargo(credito, dia, solicitud):
     r = credito.post(ruta, json=cuerpo)
     assert r.status_code == 200, r.text
     assert votos == [
-        {"UsuarioID": REEMPLAZO, "Decision": "APROBAR", "IdDelegante": JEFE}
+        {
+            "UsuarioID": REEMPLAZO,
+            "Decision": "APROBAR",
+            "IdDelegante": JEFE,
+            "NivelJerarquia": 3,
+            "Organo": None,
+        }
     ]
 
     dia["hoy"] = VENCIDO
@@ -395,7 +403,9 @@ def _con_voto(conn):
     def con_voto(sentencia, parametros):
         respuesta = ejecutar(sentencia, parametros)
         if "SELECT IdAprobacion" in str(sentencia):
-            respuesta.scalar_one.return_value = 1
+            respuesta.one.return_value = MagicMock(
+                IdAprobacion=1, NivelJerarquia=3, Organo=None
+            )
         return respuesta
 
     conn.execute.side_effect = con_voto
@@ -424,7 +434,15 @@ def test_puede_decidir_coincide_con_la_decision(
     autor = {"propia": REEMPLAZO, "del_delegante": JEFE, "de_quien_encargo": SEGUNDO}
     fila["CreadoPor"] = autor.get(caso, 8)
     if caso == "delegante_ya_voto":
-        votos.append({"UsuarioID": JEFE, "Decision": "APROBAR", "IdDelegante": None})
+        votos.append(
+            {
+                "UsuarioID": JEFE,
+                "Decision": "APROBAR",
+                "IdDelegante": None,
+                "NivelJerarquia": 3,
+                "Organo": None,
+            }
+        )
     if caso in ("sin_encargo", "con_su_rol"):
         dia["hoy"] = VENCIDO
 
@@ -520,7 +538,7 @@ def test_las_refinanciaciones_pendientes_dicen_si_puede(
     monkeypatch.setattr(
         refinanciacion_api.configuracion, "fecha_contable", lambda _: FECHA
     )
-    monkeypatch.setattr(resolucion, "regla", lambda *_: (3, 1))
+    fijar(monkeypatch, 3, 1)
     monkeypatch.setattr(
         refinanciacion_api.politica_roles,
         "vigente",

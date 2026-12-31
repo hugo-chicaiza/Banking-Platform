@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -20,11 +21,12 @@ from app.modules.aprobaciones.servicio import Delegacion
 from app.modules.creditos import (
     consentimiento_seguro,
     expediente,
+    niveles,
     plan_versionado,
     service,
 )
+from app.modules.creditos.configuracion_schemas import Organo
 from app.modules.creditos.schemas import Simulacion, SimulacionRequest
-from app.modules.parametros import general
 
 PERMISO = "cre-solicitar:aprobar"
 logger = logging.getLogger(__name__)
@@ -60,6 +62,9 @@ class Resultado(CamelModel):
     monto: Decimal | None = None
     plazo_meses: int | None = None
     inicio_vigencia: date | None = None
+    # Solo para quien decide; el asesor que confirma recibe las listas vacías
+    organos_requeridos: list[Organo] = Field(default_factory=list)
+    motivos: list[niveles.Motivo] = Field(default_factory=list)
     id_historial: int | None = Field(default=None, exclude=True)
 
 
@@ -97,21 +102,14 @@ _GARANTES_LECTURA = text("""
         WHERE v.IdSolicitud=:id AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
     )
 """)
-_NIVELES = text("""
-    SELECT r.Desde,r.Hasta,r.Nivel,r.Votos
-    FROM Credito.fn_ConfiguracionVigente('niveles', 0, :fecha) cfg
-    CROSS APPLY OPENJSON(cfg.Filas) WITH (
-      Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
-      Nivel int '$.nivelJerarquiaMinimo', Votos int '$.aprobacionesRequeridas'
-    ) r
-""")
 _CONDICIONES = text("""
     SELECT Monto, Plazo, NivelRequerido, VotosRequeridos, Simulacion,
            RequiereConfirmacion, ConfirmadoUTC, ReferenciaAceptacion
     FROM Credito.CreditoCondicionesAprobacion WHERE IdSolicitud=:id
 """)
 _VOTOS = text("""
-    SELECT UsuarioID, Decision, IdDelegante FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
+    SELECT UsuarioID, Decision, IdDelegante, NivelJerarquia, Organo
+    FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
 """)
 
 
@@ -131,35 +129,42 @@ def solicitud_en_revision(
     return fila
 
 
-def regla(
-    conn: Connection, monto: Decimal, fecha: date, agencia: str
-) -> tuple[int, int]:
-    filas = conn.execute(_NIVELES, {"fecha": fecha}).mappings().all()
-    aplican = [
-        fila
-        for fila in filas
-        if fila["Desde"] <= monto and (fila["Hasta"] is None or monto <= fila["Hasta"])
-    ]
-    if len(aplican) == 1 and aplican[0]["Nivel"] and aplican[0]["Votos"]:
-        return int(aplican[0]["Nivel"]), int(aplican[0]["Votos"])
-    if (
-        not aplican
-        and filas
-        and all(fila["Hasta"] is not None and monto > fila["Hasta"] for fila in filas)
-    ):
-        try:
-            votos = general.valor(conn, "CRE_APROBACIONES_SOBRE_MAXIMO", fecha, agencia)
-        except HTTPException as exc:
-            if exc.status_code != 404:
-                raise
-        else:
-            if type(votos) is int and 2 <= votos <= 255:
-                return max(int(fila["Nivel"]) for fila in filas), votos
-    raise problema(
-        503,
-        "POLITICA_APROBACION_NO_DISPONIBLE",
-        "No hay politica vigente para el monto.",
+def exigencia_vigente(
+    conn: Connection,
+    fila: RowMapping,
+    condiciones: RowMapping | None,
+    fecha: date,
+    agencia: str,
+) -> niveles.Exigencia:
+    """La de hoy, sin bajar nunca de la que se fijó con el primer voto."""
+    exigencia = niveles.exigir(conn, fila["IdSolicitud"], fila["Monto"], fecha, agencia)
+    if condiciones is None:
+        return exigencia
+    return replace(
+        exigencia,
+        nivel=max(exigencia.nivel, condiciones["NivelRequerido"]),
+        votos=max(exigencia.votos, condiciones["VotosRequeridos"]),
     )
+
+
+def favorables(
+    votos: Iterable[RowMapping], exigencia: niveles.Exigencia
+) -> list[RowMapping]:
+    """Las aprobaciones que aún valen: si la exigencia subió, las menores no cuentan."""
+    return [
+        voto
+        for voto in votos
+        if voto["Decision"] == "APROBAR"
+        and exigencia.cumple(voto["NivelJerarquia"], voto["Organo"])
+    ]
+
+
+def votacion_completa(conn: Connection, id_: int, agencia: str, fecha: date) -> bool:
+    fila = solicitud_en_revision(conn, id_, agencia, False)
+    condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
+    exigencia = exigencia_vigente(conn, fila, condiciones, fecha, agencia)
+    votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
+    return len(favorables(votos, exigencia)) >= exigencia.votos
 
 
 def _excluir_participantes(
@@ -198,7 +203,9 @@ def admite_voto(
     usuario: Usuario,
     delegaciones: list[Delegacion],
     nivel: int,
-    requerido: int,
+    exigencia: niveles.Exigencia,
+    monto: Decimal,
+    fecha: date,
     ocupados: set[int],
 ) -> None:
     """Los rechazos de una decisión por quien decide, sin registrar nada."""
@@ -207,9 +214,12 @@ def admite_voto(
     reemplazo.usar(quien, delegaciones)
     actor = exigir_id_interno(usuario.interno())
     _excluir_participantes(conn, solicitud, actor, quien, bloquear=False)
-    if nivel < requerido:
-        raise problema(403, "NIVEL_INSUFICIENTE", "El nivel no cubre el monto.")
-    reemplazo.puesto_libre(quien, actor, ocupados)
+    delegante = reemplazo.puesto_libre(quien, actor, ocupados)
+    niveles.comprobar(
+        exigencia,
+        niveles.por_quien_decide(conn, actor, delegante, nivel, fecha),
+        monto,
+    )
 
 
 def puede_decidir(
@@ -227,18 +237,25 @@ def puede_decidir(
         return False
     try:
         fila = solicitud_en_revision(conn, id_, agencia, False)
-        requerido, cantidad = regla(conn, fila["Monto"], fecha, agencia)
         votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
         condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
-        if condiciones is not None:
-            requerido = max(requerido, condiciones["NivelRequerido"])
-            cantidad = condiciones["VotosRequeridos"]
-        if sum(v["Decision"] == "APROBAR" for v in votos) >= cantidad:
+        exigencia = exigencia_vigente(conn, fila, condiciones, fecha, agencia)
+        if len(favorables(votos, exigencia)) >= exigencia.votos:
             return False
         ocupados = {v["UsuarioID"] for v in votos} | {
             v["IdDelegante"] for v in votos if v["IdDelegante"] is not None
         }
-        admite_voto(conn, fila, usuario, delegaciones, nivel, requerido, ocupados)
+        admite_voto(
+            conn,
+            fila,
+            usuario,
+            delegaciones,
+            nivel,
+            exigencia,
+            fila["Monto"],
+            fecha,
+            ocupados,
+        )
     except HTTPException:
         return False
     except SQLAlchemyError:
@@ -325,6 +342,7 @@ def _aprobar(
     condiciones: RowMapping,
     fecha: date,
     votos: int,
+    requeridos: int,
     *,
     referencia_seguro: str | None = None,
     actor_seguro: int | None = None,
@@ -367,7 +385,7 @@ def _aprobar(
         estado="APROBADA",
         id_historial=id_historial,
         votos=votos,
-        requeridos=condiciones["VotosRequeridos"],
+        requeridos=requeridos,
         confirmacion_pendiente=False,
         monto=condiciones["Monto"],
         plazo_meses=condiciones["Plazo"],
@@ -387,14 +405,10 @@ def decidir(
 ) -> Resultado:
     fila = solicitud_en_revision(conn, id_, agencia)
     _excluir_participantes(conn, fila, actor, usuario)
-    requerido, cantidad = regla(conn, fila["Monto"], fecha, agencia)
     existentes = conn.execute(_VOTOS, {"id": id_}).mappings().all()
     condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
-    if condiciones is not None:
-        requerido = max(requerido, condiciones["NivelRequerido"])
-        cantidad = condiciones["VotosRequeridos"]
-    if nivel < requerido:
-        raise problema(403, "NIVEL_INSUFICIENTE", "El nivel no cubre el monto.")
+    exigencia = exigencia_vigente(conn, fila, condiciones, fecha, agencia)
+    cantidad = exigencia.votos
     ocupados = {v["UsuarioID"] for v in existentes} | {
         v["IdDelegante"] for v in existentes if v["IdDelegante"] is not None
     }
@@ -405,7 +419,9 @@ def decidir(
         raise problema(
             409, "DECISION_DUPLICADA", "El aprobador ya emitio una decision."
         )
-    aprobaciones = sum(v["Decision"] == "APROBAR" for v in existentes)
+    quien = niveles.por_quien_decide(conn, actor, delegante, nivel, fecha)
+    niveles.comprobar(exigencia, quien, fila["Monto"])
+    aprobaciones = len(favorables(existentes, exigencia))
     modificada = datos.monto is not None or datos.plazo_meses is not None
     if datos.decision == "RECHAZAR" and modificada:
         raise problema(
@@ -467,7 +483,7 @@ def decidir(
                     "id": id_,
                     "monto": monto,
                     "plazo": plazo,
-                    "nivel": requerido,
+                    "nivel": exigencia.nivel,
                     "votos": cantidad,
                     "plan": plan.model_dump_json(),
                     "cambio": int(cambio),
@@ -477,16 +493,18 @@ def decidir(
     conn.execute(
         text("""
         INSERT Credito.CreditoAprobacion
-            (IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante)
-        VALUES(:id,:actor,:nivel,:decision,:observacion,:delegante)
+            (IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante,Organo,Motivos)
+        VALUES(:id,:actor,:nivel,:decision,:observacion,:delegante,:organo,:motivos)
     """),
         {
             "id": id_,
             "actor": actor,
-            "nivel": nivel,
+            "nivel": quien.nivel,
             "decision": datos.decision,
             "observacion": datos.observacion,
             "delegante": delegante,
+            "organo": quien.organo,
+            "motivos": exigencia.constancia(),
         },
     )
     if datos.decision == "RECHAZAR":
@@ -507,12 +525,22 @@ def decidir(
             votos=aprobaciones,
             requeridos=cantidad,
             confirmacion_pendiente=False,
+            organos_requeridos=list(exigencia.organos),
+            motivos=list(exigencia.motivos),
         )
     if condiciones is None:
         raise RuntimeError("Faltan las condiciones de una aprobacion registrada.")
     aprobaciones += 1
     if aprobaciones >= cantidad and not condiciones["RequiereConfirmacion"]:
-        return _aprobar(conn, id_, actor, condiciones, fecha, aprobaciones)
+        aprobada = _aprobar(
+            conn, id_, actor, condiciones, fecha, aprobaciones, cantidad
+        )
+        return aprobada.model_copy(
+            update={
+                "organos_requeridos": list(exigencia.organos),
+                "motivos": list(exigencia.motivos),
+            }
+        )
     _historial(conn, id_, actor, "REVISION_MANUAL", "CRE_DECISION")
     return Resultado(
         id_solicitud=id_,
@@ -522,6 +550,8 @@ def decidir(
         confirmacion_pendiente=bool(condiciones["RequiereConfirmacion"]),
         monto=condiciones["Monto"],
         plazo_meses=condiciones["Plazo"],
+        organos_requeridos=list(exigencia.organos),
+        motivos=list(exigencia.motivos),
     )
 
 
@@ -542,12 +572,13 @@ def confirmar(
         )
     condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
     votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
-    favorables = [voto for voto in votos if voto["Decision"] == "APROBAR"]
+    exigencia = exigencia_vigente(conn, fila, condiciones, fecha, agencia)
+    validos = favorables(votos, exigencia)
     if (
         condiciones is None
         or not condiciones["RequiereConfirmacion"]
         or condiciones["ConfirmadoUTC"] is not None
-        or len(favorables) < condiciones["VotosRequeridos"]
+        or len(validos) < exigencia.votos
     ):
         raise problema(
             409,
@@ -574,10 +605,11 @@ def confirmar(
     return _aprobar(
         conn,
         id_,
-        int(favorables[-1]["UsuarioID"]),
+        int(validos[-1]["UsuarioID"]),
         condiciones,
         fecha,
-        len(favorables),
+        len(validos),
+        exigencia.votos,
         referencia_seguro=str(datos.referencia_aceptacion) if seguro else None,
         actor_seguro=actor if seguro else None,
     )

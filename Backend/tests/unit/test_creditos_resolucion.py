@@ -6,8 +6,9 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
-from app.modules.creditos import resolucion
+from app.modules.creditos import niveles, resolucion
 from app.modules.creditos.schemas import Simulacion
+from tests.niveles_credito import fijar
 
 FECHA = date(2026, 12, 1)
 
@@ -54,7 +55,7 @@ def solicitud(monkeypatch):
     monkeypatch.setattr(
         resolucion.expediente, "documento_operador", lambda _: "APROBADOR"
     )
-    monkeypatch.setattr(resolucion, "regla", lambda *_: (3, 2))
+    fijar(monkeypatch, 3, 2)
     monkeypatch.setattr(resolucion, "_plan", lambda *_: plan)
     monkeypatch.setattr(resolucion, "_limite_cuota", lambda *_: Decimal(30))
     monkeypatch.setattr(resolucion.plan_versionado, "guardar_plan", almacen)
@@ -75,6 +76,8 @@ def solicitud(monkeypatch):
                     "UsuarioID": parametros["actor"],
                     "Decision": parametros["decision"],
                     "IdDelegante": parametros["delegante"],
+                    "NivelJerarquia": parametros["nivel"],
+                    "Organo": parametros["organo"],
                 }
             )
         elif "INSERT Credito.CreditoCondicionesAprobacion" in consulta:
@@ -170,14 +173,20 @@ def test_fallo_del_documento_impide_actualizar_a_aprobada(solicitud):
     )
 
 
-def test_regla_comite_usa_parametro_vigente_sobre_maximo(monkeypatch):
+def test_sobre_el_maximo_va_al_consejo_con_las_firmas_del_parametro(monkeypatch):
     conn = MagicMock()
     conn.execute.return_value.mappings.return_value.all.return_value = [
         {"Desde": Decimal(1), "Hasta": Decimal(100), "Nivel": 3, "Votos": 1}
     ]
     parametro = MagicMock(return_value=2)
-    monkeypatch.setattr(resolucion.general, "valor", parametro)
-    assert resolucion.regla(conn, Decimal(101), FECHA, "002") == (3, 2)
+    monkeypatch.setattr(niveles.general, "valor", parametro)
+    monkeypatch.setattr(niveles.configuracion, "vigente", lambda *_: None)
+    exigencia = niveles.resolver(
+        conn, monto=Decimal(101), fecha=FECHA, agencia="002", tipo=4
+    )
+    assert exigencia == niveles.Exigencia(
+        3, 2, ("ConsejoAdministracion",), ("MONTO", "SOBRE_LIMITE_ADMINISTRACION")
+    )
     parametro.assert_called_once_with(
         conn, "CRE_APROBACIONES_SOBRE_MAXIMO", FECHA, "002"
     )
