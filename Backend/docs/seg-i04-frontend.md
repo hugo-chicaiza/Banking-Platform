@@ -42,6 +42,10 @@ El movimiento se aplica al sincronizar. La fecha pasada limita la vigencia y el 
 
 Si el periodo venció en cola, no reinterpretar la decisión ni reenviar la misma solicitud. Si sigue pendiente de decisión, rechazar o cancelar según autorización. Si se ejecutó y sigue sin aplicar, conservar la solicitud, su comprobante, la comparación y la bitácora para conciliación. Revisar la ficha actual y obtener una nueva aprobación si aún corresponde retirar el acceso.
 
+La expiración retroactiva no asigna roles ni agencias. Por eso no vuelve a validar la matriz de agencias ni las incompatibilidades de la asignación existente. Mantiene la decisión directa e independiente, el nivel y los permisos de quien solicita, la versión del usuario, la jornada de caja, la conciliación y el último administrador.
+
+Un rechazo definitivo se audita una vez y deja de reintentarse. `AplicadoUTC` permanece en NULL y la solicitud conserva su decisión. Los motivos son `VIGENCIA_AGOTADA`, `SOLICITUD_DESACTUALIZADA`, `CONTENIDO_ALTERADO`, `OBJETIVO_INVALIDO`, `AUTOGESTION_NO_PERMITIDA`, `DECISION_NO_DIRECTA` y `USUARIO_NO_ENCONTRADO`. Cualquier otro motivo se corrige o es temporal y se vuelve a intentar. En la bitácora `SEG_DIRECTORIO`, `definitivo` distingue ambos casos.
+
 En `POST /api/v1/usuarios/directorio/sincronizar`, un 200 con `errores > 0` requiere revisar los movimientos y revocaciones. Mostrar y permitir copiar `X-Request-Id` también en ese caso. Vincular ejecuciones distintas con la entidad de sesión y el identificador de solicitud. La traza del lote se conserva en la auditoría de cada movimiento.
 
 Enviar la cookie de sesión con el cliente habitual y conservar las protecciones de origen. La entidad se toma de la sesión. Nunca enviar IdEntidad, el identificador de WorkOS ni una contraseña. El identificador usuario es el entero institucional.

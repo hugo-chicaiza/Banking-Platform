@@ -422,6 +422,59 @@ def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
         )
 
 
+def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
+    from app.core.api.errors import problema
+    from app.core.trazabilidad import en_traza
+    from app.modules.auth import directorio
+
+    _auditoria(lab)
+    monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
+    monkeypatch.setattr(directorio.audit, "get_engine", lambda _: lab)
+    monkeypatch.setattr(directorio.audit, "_persistir", persistir_auditoria)
+    monkeypatch.setattr(directorio.acceso_personal, "despachar", lambda: 0)
+    codigos = {30: "VIGENCIA_AGOTADA", 31: "PRINCIPAL_NO_ASIGNADA"}
+    intentos = []
+
+    def rechazar(solicitud):
+        intentos.append((entidad.id_actual(), solicitud))
+        raise problema(409, codigos[solicitud], "privado")
+
+    monkeypatch.setattr(directorio, "_sincronizar", rechazar)
+    for numero in (1, 2):
+        with entidad.en_entidad(entidad.Entidad(numero)), lab.begin() as c:
+            c.exec_driver_sql(
+                "INSERT Seguridad.DirectorioPersonal(IdSolicitud,UsuarioID) VALUES(30,7),(31,7)"
+            )
+    with entidad.en_entidad(entidad.Entidad(1)), en_traza("rechazo-1070"):
+        assert directorio.sincronizar().errores == 2
+        assert directorio._pendientes() == [31]
+        assert directorio.sincronizar().errores == 1
+    # La misma referencia en otra entidad no queda descartada.
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert directorio._pendientes() == [30, 31]
+    assert intentos == [(1, 30), (1, 31), (1, 31)]
+    with entidad.en_entidad(entidad.Entidad(1)), lab.connect() as c:
+        assert (
+            c.scalar(
+                text(
+                    "SELECT COUNT(*) FROM Seguridad.DirectorioPersonal WHERE AplicadoUTC IS NULL"
+                )
+            )
+            == 2
+        )
+        assert [
+            tuple(f)
+            for f in c.exec_driver_sql("""
+            SELECT IdObjetivo,Descripcion FROM Auditoria.vw_Bitacora
+            WHERE IdCorrelacion='rechazo-1070' AND Hash IS NOT NULL ORDER BY AuditoriaID
+        """)
+        ] == [
+            ("30", "VIGENCIA_AGOTADA"),
+            ("31", "PRINCIPAL_NO_ASIGNADA"),
+            ("31", "PRINCIPAL_NO_ASIGNADA"),
+        ]
+
+
 # REQ asvs 7.4.2
 def test_baja_en_transaccion(lab, monkeypatch):
     import time
