@@ -385,6 +385,21 @@ def alerta(conn: Connection, id_alerta: int, regla: str, id_usuario: int) -> Non
     )
 
 
+def acceso_personal(conn: Connection, clave: str, hecho: str, id_usuario: int) -> None:
+    """Cambio o intento sobre la cuenta de un usuario interno, avisado a esa persona."""
+    _guardar(
+        conn,
+        clave=clave,
+        evento="SEG_PERSONAL",
+        categoria="SEGURIDAD",
+        asunto="Seguridad de su cuenta",
+        hecho=hecho,
+        id_usuario=id_usuario,
+        que="esta actividad",
+        omitir_si_existe=True,
+    )
+
+
 def alertas_negocio_creadas(
     conn: Connection, usuarios: Iterable[int], regla: str, ids: Sequence[int]
 ) -> None:
