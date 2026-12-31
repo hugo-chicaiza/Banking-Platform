@@ -15,7 +15,7 @@ from app.core.security.auth import Rol, Usuario, require_roles
 from app.core.security.operador import auditar
 from app.modules.parametros.campos_adicionales import Tipo, entidad_sesion
 
-Ambito = Literal["PRODUCTO", "CLIENTE", "GARANTIA", "OFICINA", "CANAL"]
+Ambito = Literal["PRODUCTO", "CLIENTE", "EMPRESA", "GARANTIA", "OFICINA", "CANAL"]
 Limite = Annotated[Decimal, ValidarDecimal, Field(max_digits=18, decimal_places=4)]
 Administrador = Annotated[Usuario, Depends(require_roles("ADMIN"))]
 Db = Annotated[Connection, Depends(cooperativa)]

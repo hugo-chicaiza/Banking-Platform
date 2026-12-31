@@ -244,9 +244,10 @@ def test_campos_con_roles_y_persistencia_aislada(
         INSERT Organizacion.Agencia VALUES (41,'001','A'),(42,'001','A'),(42,'002','A');
         CREATE TABLE Clientes.Cliente (
             IdEntidad smallint NOT NULL, IdCliente int NOT NULL, Estado varchar(15) NOT NULL,
-            IdAgenciaRegistro char(3) NOT NULL, PRIMARY KEY (IdEntidad,IdCliente)
+            IdAgenciaRegistro char(3) NOT NULL,
+            TipoCliente varchar(12) NOT NULL DEFAULT 'Natural', PRIMARY KEY (IdEntidad,IdCliente)
         );
-        INSERT Clientes.Cliente VALUES
+        INSERT Clientes.Cliente (IdEntidad,IdCliente,Estado,IdAgenciaRegistro) VALUES
             (41,5,'Activo','001'),(41,6,'Bloqueado','001'),(42,5,'Activo','001'),
             (42,7,'Activo','001'),(41,8,'Activo','002');
         CREATE TABLE Credito.Garante (
@@ -351,6 +352,71 @@ def test_campos_con_roles_y_persistencia_aislada(
                 ):
                     api_campos.consultar("002", admin, api, Response())
             if ambito == "CLIENTE":
+                migracion = BACKEND / (
+                    "migrations/cooperativa/202612311310_cli_i04_campos_empresa.up.sql"
+                )
+                conn.execute(migracion.read_text(encoding="utf-8"))
+                conn.execute(migracion.read_text(encoding="utf-8"))
+                conn.execute("""
+                    UPDATE Clientes.Cliente SET TipoCliente='Juridico' WHERE IdCliente=5;
+                """)
+                with motor.connect() as api:
+                    campos_definicion_api.crear(
+                        "EMPRESA",
+                        datos.model_copy(update={"etiqueta": "Control empresarial"}),
+                        admin,
+                        api,
+                        request,
+                    )
+                with motor.connect() as api:
+                    assert (
+                        api_campos.guardar(
+                            5,
+                            entrada(valores={"control": "Empresa A"}),
+                            request,
+                            admin,
+                            api,
+                            ambito="EMPRESA",
+                        ).status_code
+                        == 204
+                    )
+                with motor.connect() as api:
+                    empresarial = api_campos.consultar(
+                        5, admin, api, Response(), ambito="EMPRESA"
+                    )
+                    general = api_campos.consultar(5, admin, api, Response())
+                    assert [(c.etiqueta, c.valor) for c in empresarial] == [
+                        ("Control empresarial", "Empresa A")
+                    ]
+                    assert [(c.etiqueta, c.valor) for c in general] == [
+                        ("Control adicional", "QA-A")
+                    ]
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CLIENTE_NO_ENCONTRADO"),
+                ):
+                    api_campos.consultar(8, admin, api, Response(), ambito="EMPRESA")
+                # REQ asvs 15.3.3
+                # REQ cruce K-DES-10
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CAMPO_NO_HABILITADO"),
+                ):
+                    api_campos.guardar(
+                        5,
+                        entrada(valores={"Estado": "Eliminado"}),
+                        request,
+                        admin,
+                        api,
+                        ambito="EMPRESA",
+                    )
+                with en_entidad(Entidad(42)), motor.connect() as api:
+                    assert (
+                        api_campos.consultar(
+                            5, admin, api, Response(), ambito="EMPRESA"
+                        )
+                        == []
+                    )
                 with motor.connect() as api:
                     campos_definicion_api.crear(
                         ambito,
@@ -433,7 +499,7 @@ def test_campos_con_roles_y_persistencia_aislada(
             assert api_campos.consultar(recurso, admin, api, Response()) == []
         assert conn.execute(
             "SELECT COUNT(*) FROM Auditoria.EventoPendiente"
-        ).fetchval() == (3 if ambito == "CLIENTE" else 2)
+        ).fetchval() == (5 if ambito == "CLIENTE" else 2)
     finally:
         motor.dispose()
 
@@ -491,9 +557,10 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
     conn.execute("""
         CREATE TABLE Clientes.Cliente (
             IdEntidad smallint NOT NULL, IdCliente int NOT NULL, Estado varchar(15) NOT NULL,
-            IdAgenciaRegistro char(3) NOT NULL, PRIMARY KEY (IdEntidad,IdCliente)
+            IdAgenciaRegistro char(3) NOT NULL,
+            TipoCliente varchar(12) NOT NULL DEFAULT 'Natural', PRIMARY KEY (IdEntidad,IdCliente)
         );
-        INSERT Clientes.Cliente VALUES
+        INSERT Clientes.Cliente (IdEntidad,IdCliente,Estado,IdAgenciaRegistro) VALUES
             (41,5,'Activo','001'),(41,7,'Activo','001'),(41,8,'Activo','002'),
             (42,5,'Activo','001');
         CREATE TABLE Auditoria.EventoPendiente (
