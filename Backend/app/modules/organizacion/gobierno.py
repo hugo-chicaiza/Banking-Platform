@@ -6,7 +6,7 @@ leer períodos (K-DES-07) y deja su evento en la misma transacción, con ids, ca
 fechas: ni nombres ni el detalle del cese (K-REG-04). Las reglas, en gobierno_reglas.
 """
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -53,6 +53,7 @@ _ORGANO = table(
     column("ModalidadAsamblea"),
     column("PrincipalesEstatuto"),
     column("AniosPeriodo"),
+    column("AntiguedadMinimaAnios"),
     column("Estado"),
     column("Version"),
     column("RegistradoPor"),
@@ -150,6 +151,20 @@ class _Entrada(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ImpedimentoEntrada(_Entrada):
+    codigo: Annotated[str, StringConstraints(min_length=1, max_length=30)]
+    declarado: bool
+    fecha_hecho: date | None = None
+    gravedad: Literal["MuyGrave", "Grave", "Leve"] | None = None
+    referencia: Referencia | None = None
+
+
+class DeclaracionAlta(_Entrada):
+    """Las respuestas a las preguntas de impedimentos del cargo."""
+
+    impedimentos: Annotated[list[ImpedimentoEntrada], Field(max_length=40)]
+
+
 class OrganoAlta(_Entrada):
     tipo: Tipo
     nombre: Nombre
@@ -157,6 +172,7 @@ class OrganoAlta(_Entrada):
     modalidad_asamblea: Literal["Socios", "Representantes"] | None = None
     principales_estatuto: Annotated[int, Field(ge=1, le=100)]
     anios_periodo: Annotated[int, Field(ge=1, le=reglas.MAX_ANIOS)]
+    antiguedad_minima_anios: Annotated[int, Field(ge=0, le=20)] | None = None
 
 
 class OrganoGobierno(CamelModel):
@@ -167,6 +183,7 @@ class OrganoGobierno(CamelModel):
     modalidad_asamblea: Literal["Socios", "Representantes"] | None
     principales_estatuto: int
     anios_periodo: int
+    antiguedad_minima_anios: int | None = None
     estado: str
     version: int
 
@@ -188,6 +205,7 @@ class MiembroAlta(_Entrada):
     referencia_resolucion: Referencia | None = None
     # Solo en un período anterior de vocal principal: el puesto que tuvo
     dignidad: NombreDignidad | None = None
+    declaracion: DeclaracionAlta | None = None
 
 
 class MiembroRegistro(_Entrada):
@@ -241,6 +259,8 @@ class MiembroGobierno(CamelModel):
     # Asumió por el cese de su titular: anularlo devuelve al titular a su cargo
     asumio: bool
     version: int
+    # Solo en la consulta; None: no se le exige
+    expediente_completo: bool | None = None
 
 
 class AvisoGobierno(CamelModel):
@@ -303,6 +323,13 @@ Db = Annotated[Connection, Depends(cooperativa)]
 Administra = Annotated[Usuario, Depends(require_roles("ADMIN"))]
 Consulta = Annotated[Usuario, Depends(require_roles("ADMIN", "SUPERVISOR", "AUDITOR"))]
 Id = Annotated[int, Path(gt=0, le=2147483647)]
+
+
+def _expediente() -> Any:
+    """expediente.py importa este módulo: se resuelve al usarlo."""
+    from app.modules.organizacion import expediente
+
+    return expediente
 
 
 # --- Errores y transacción -------------------------------------------------------------
@@ -389,6 +416,13 @@ def _auditable(m: reglas.Miembro) -> dict[str, Any]:
 # --- Lecturas --------------------------------------------------------------------------
 
 
+def _en_lotes[T: (int, str)](valores: Iterable[T]) -> Iterator[list[T]]:
+    """SQL Server admite 2.100 parámetros por consulta."""
+    orden = sorted(set(valores))
+    for desde in range(0, len(orden), 900):
+        yield orden[desde : desde + 900]
+
+
 def _de_la_entidad(tabla: Any) -> Any:
     """Además del aislamiento de la base, cada lectura filtra su entidad."""
     return tabla.c.IdEntidad == id_actual()
@@ -403,6 +437,7 @@ def _organo_salida(f: Mapping[Any, Any]) -> OrganoGobierno:
         modalidad_asamblea=f["ModalidadAsamblea"],
         principales_estatuto=f["PrincipalesEstatuto"],
         anios_periodo=f["AniosPeriodo"],
+        antiguedad_minima_anios=f["AntiguedadMinimaAnios"],
         estado=f["Estado"],
         version=f["Version"],
     )
@@ -497,22 +532,28 @@ def _nombres(conn: Connection, clientes: set[int] | None = None) -> dict[int, st
         _CLIENTE.c.RazonSocial,
     ).where(_de_la_entidad(_CLIENTE))
     if clientes is None:
-        consulta = consulta.where(
-            or_(
-                _CLIENTE.c.IdCliente.in_(
-                    select(_MIEMBRO.c.IdCliente).where(_de_la_entidad(_MIEMBRO))
-                ),
-                _CLIENTE.c.IdCliente.in_(
-                    select(_DIGNIDAD.c.IdCliente).where(_de_la_entidad(_DIGNIDAD))
-                ),
+        consultas = [
+            consulta.where(
+                or_(
+                    _CLIENTE.c.IdCliente.in_(
+                        select(_MIEMBRO.c.IdCliente).where(_de_la_entidad(_MIEMBRO))
+                    ),
+                    _CLIENTE.c.IdCliente.in_(
+                        select(_DIGNIDAD.c.IdCliente).where(_de_la_entidad(_DIGNIDAD))
+                    ),
+                )
             )
-        )
+        ]
     else:
-        consulta = consulta.where(_CLIENTE.c.IdCliente.in_(sorted(clientes)))
+        consultas = [
+            consulta.where(_CLIENTE.c.IdCliente.in_(lote))
+            for lote in _en_lotes(clientes)
+        ]
     return {
         f["IdCliente"]: f["RazonSocial"]
         or " ".join(p.strip() for p in (f["Nombres"], f["Apellidos"]) if p)
-        for f in conn.execute(consulta).mappings().all()
+        for c in consultas
+        for f in conn.execute(c).mappings().all()
     }
 
 
@@ -870,6 +911,10 @@ def _exigir_sin_secretaria(conn: Connection, nuevo: reglas.Miembro) -> None:
 def _exigir_coherencia(datos: MiembroAlta, organo: reglas.Organo) -> None:
     if organo.tipo not in reglas.ORGANOS_DE[datos.cargo]:
         raise _datos("Ese cargo no corresponde al órgano.")
+    if datos.declaracion is not None and (
+        datos.es_historico or datos.cargo == "Secretario"
+    ):
+        raise _datos("Ni un período anterior ni el secretario llevan declaración.")
     if datos.dignidad is not None and not (
         datos.es_historico and datos.cargo == "Vocal" and datos.calidad == "Principal"
     ):
@@ -1334,13 +1379,24 @@ def consultar_gobierno(
     de_miembro = {d.id_miembro: d for d in dignidades if d.id_miembro is not None}
     todos = _solo(miembros)
     activos = [organos[f["IdOrgano"]] for f in filas if f["Estado"] == "A"]
+    visibles = [
+        (m, version) for m, version in miembros.values() if reglas.visible(m, corte)
+    ]
+    completos: dict[int, bool] = {}
+    del_expediente: list[AvisoGobierno] = []
+    # De un día pasado no se afirma nada del expediente: se mira con lo de hoy
+    if corte >= hoy():
+        completos, del_expediente = _expediente().resumen_gobierno(
+            conn, [m.id for m, _ in visibles], miembros, filas, todas
+        )
     return Gobierno(
         fecha=corte,
         organos=[_organo_salida(f) for f in filas if f["Estado"] == "A"],
         miembros=[
-            _salida(m, version, nombres, de_miembro.get(m.id), corte)
-            for m, version in miembros.values()
-            if reglas.visible(m, corte)
+            _salida(m, version, nombres, de_miembro.get(m.id), corte).model_copy(
+                update={"expediente_completo": completos.get(m.id)}
+            )
+            for m, version in visibles
         ]
         + [_salida_secretario(d, nombres) for d in dignidades if d.id_miembro is None],
         avisos=_avisos(
@@ -1351,7 +1407,8 @@ def consultar_gobierno(
                 *_excedidos(todos, organos, corte),
                 *_puestos_excedidos(miembros, organos, todas, corte),
             ]
-        ),
+        )
+        + del_expediente,
     )
 
 
@@ -1371,6 +1428,7 @@ def crear_organo(
                 ModalidadAsamblea=datos.modalidad_asamblea,
                 PrincipalesEstatuto=datos.principales_estatuto,
                 AniosPeriodo=datos.anios_periodo,
+                AntiguedadMinimaAnios=datos.antiguedad_minima_anios,
                 RegistradoPor=exigir_id_interno(usuario.interno()),
             )
             .returning(_ORGANO.c.IdOrgano)
@@ -1386,6 +1444,7 @@ def crear_organo(
                 "modalidadAsamblea": datos.modalidad_asamblea,
                 "principalesEstatuto": datos.principales_estatuto,
                 "aniosPeriodo": datos.anios_periodo,
+                "antiguedadMinimaAnios": datos.antiguedad_minima_anios,
             },
         )
         return _organo_salida(creado)
@@ -1396,6 +1455,8 @@ def registrar_miembro(
     datos: MiembroAlta, request: Request, usuario: Administra, conn: Db
 ) -> MiembroConAvisos:
     """Alta de un titular, un suplente, un período anterior o un secretario."""
+    exige = not datos.es_historico and datos.cargo != "Secretario"
+    previo = _expediente().previo(conn, datos.id_cliente) if exige else None
     with _operacion(
         "ORG_MIEMBRO_CREADO", _T_MIEMBRO, usuario, request, conn
     ) as registro:
@@ -1428,15 +1489,25 @@ def registrar_miembro(
         _exigir_principal(miembros, nuevo)
         vencidos: list[reglas.Miembro] = []
         avisos: list[reglas.Aviso] = []
+        pendientes: list[str] = []
         if nuevo.historico:
             # Es un hecho ya ocurrido: se guarda aunque revele una reelección de más
             _exigir_plaza_libre(_solo(miembros), nuevo)
         else:
             _exigir_sin_secretaria(conn, nuevo)
             nuevo, vencidos, avisos = _habilitar(miembros, organos, nuevo)
+            pendientes = _expediente().exigir_alta_miembro(
+                conn, previo, nuevo, datos.declaracion, vencidos
+            )
         id_ = _insertar(conn, nuevo, usuario, ReferenciaActa=datos.referencia_acta)
         for m in vencidos:
             _cesar(conn, m, nuevo.desde or hoy(), "FinPeriodo", cierre=id_)
+        id_declaracion = None
+        if datos.declaracion is not None:
+            id_declaracion = _expediente().guardar_declaracion(
+                conn, "miembros", id_, datos.declaracion, "Alta", usuario
+            )
+        avisos += [reglas.Aviso(c, organo.id, id_, {}) for c in pendientes]
         designacion = None
         if datos.dignidad is not None and datos.referencia_resolucion is not None:
             designacion = _designar_anterior(
@@ -1456,6 +1527,7 @@ def registrar_miembro(
             | {
                 "periodosCerrados": [m.id for m in vencidos],
                 "designacion": designacion,
+                "idDeclaracion": id_declaracion,
             },
         )
         return MiembroConAvisos(
@@ -1474,6 +1546,7 @@ def anotar_registro(
 ) -> MiembroConAvisos:
     """La vigencia corre desde esta fecha y se vuelven a comprobar las reglas; quien
     asumió ya ejerce y solo completa el dato."""
+    previo = _expediente().previo(conn, id_miembro=id_miembro)
     with _operacion(
         "ORG_MIEMBRO_HABILITADO", _T_MIEMBRO, usuario, request, conn, str(id_miembro)
     ) as registro:
@@ -1491,6 +1564,9 @@ def anotar_registro(
             # Quien asumió ya ejerce: su vigencia y su fin no cambian
             if datos.fecha_registro < antes.desde:
                 raise _fechas("El registro es anterior al día en que asumió.")
+            pendientes = _expediente().exigir_registro(
+                conn, previo, antes, [], ya_ejerce=True
+            )
             _actualizar(conn, id_miembro, FechaRegistro=datos.fecha_registro)
         else:
             _exigir_principal(miembros, antes)
@@ -1501,6 +1577,9 @@ def anotar_registro(
                 replace(
                     antes, registro=datos.fecha_registro, desde=datos.fecha_registro
                 ),
+            )
+            pendientes = _expediente().exigir_registro(
+                conn, previo, nuevo, vencidos, ya_ejerce=False
             )
             for m in vencidos:
                 _cesar(conn, m, datos.fecha_registro, "FinPeriodo", cierre=id_miembro)
@@ -1520,6 +1599,7 @@ def anotar_registro(
             _auditable(guardado) | {"periodosCerrados": [m.id for m in vencidos]},
             _auditable(antes),
         )
+        avisos += [reglas.Aviso(c, antes.id_organo, id_miembro, {}) for c in pendientes]
         return MiembroConAvisos(miembro=salida, avisos=_avisos(avisos))
 
 
@@ -1568,11 +1648,15 @@ def cesar_miembro(
             _auditable(guardado) | {"asume": _auditable(nuevo) if nuevo else None},
             _auditable(antes),
         )
-        return ResultadoCese(
+        resultado = ResultadoCese(
             cesado=salida,
             asume=salida_asume,
             avisos=_avisos(avisos),
         )
+    # Asume aunque tenga un impedimento: se avisa, con la identidad leída ya sin bloqueo
+    if asume:
+        resultado.avisos += _expediente().avisos_de_impedimento(conn, [asume])
+    return resultado
 
 
 def _queda_periodo(
@@ -1796,12 +1880,17 @@ def anular_miembro(
             },
             _auditable(m),
         )
-        return ResultadoAnulacion(
+        resultado = ResultadoAnulacion(
             id_miembro=m.id,
             avisos=_avisos(
                 [reglas.aviso_vacante(v) for v in vacantes if v.id not in antes]
             ),
         )
+    if cerrados:
+        resultado.avisos += _expediente().avisos_de_impedimento(
+            conn, [o.id for o in cerrados]
+        )
+    return resultado
 
 
 @router.post("/miembros/{id_miembro}/dignidades", response_model=MiembroConAvisos)
@@ -1828,6 +1917,7 @@ def designar_dignidad(
         ):
             raise _ya_vigente("Ya tiene esa dignidad.")
         _exigir_requisitos(conn, organos[m.id_organo], m, datos, dignidades)
+        _expediente().exigir_titulo_presidente(conn, m, datos.dignidad)
         nueva = _Dignidad(
             0,
             m.id_organo,

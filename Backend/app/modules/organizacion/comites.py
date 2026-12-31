@@ -170,6 +170,7 @@ class IntegranteAlta(gobierno._Entrada):
     desde: date
     hasta: date | None = None
     referencia_resolucion: gobierno.Referencia
+    declaracion: gobierno.DeclaracionAlta | None = None
 
 
 class IntegranteCese(gobierno._Entrada):
@@ -198,6 +199,8 @@ class IntegranteComite(CamelModel):
     fecha_cese: date | None
     estado: Literal["Vigente", "PeriodoVencido", "SinCargo"]
     version: int
+    # Solo en la consulta; None: no se le exige
+    expediente_completo: bool | None = None
 
 
 class AvisoComite(CamelModel):
@@ -305,10 +308,10 @@ def _identidades(
     cédula, cada quien es solo quien es: nunca se compara un vacío con otro."""
     de_cliente = {
         f["IdCliente"]: _base(f["Identificacion"])
+        for lote in gobierno._en_lotes(clientes)
         for f in conn.execute(
             select(_CLIENTE.c.IdCliente, _CLIENTE.c.Identificacion).where(
-                gobierno._de_la_entidad(_CLIENTE),
-                _CLIENTE.c.IdCliente.in_(sorted(clientes)),
+                gobierno._de_la_entidad(_CLIENTE), _CLIENTE.c.IdCliente.in_(lote)
             )
         ).mappings()
     }
@@ -325,20 +328,15 @@ def _identidades(
                 _USUARIO.c.BajaPersonalUTC,
                 _USUARIO.c.RolesWorkOS,
             ).where(gobierno._de_la_entidad(_USUARIO), persona)
-            propios = directorio.execute(
-                consulta.where(_USUARIO.c.UsuarioID.in_(sorted(usuarios)))
-            ).mappings()
-            filas = list(propios.all())
+            for lote in gobierno._en_lotes(usuarios):
+                propios = consulta.where(_USUARIO.c.UsuarioID.in_(lote))
+                filas += directorio.execute(propios).mappings().all()
             cedulas = {b for b in de_cliente.values() if b} | {
                 b for f in filas if (b := _base(f["Cedula"]))
             }
-            filas += (
-                directorio.execute(
-                    consulta.where(_USUARIO.c.Cedula.in_(sorted(cedulas)))
-                )
-                .mappings()
-                .all()
-            )
+            for lote in gobierno._en_lotes(cedulas):
+                suyas = consulta.where(_USUARIO.c.Cedula.in_(lote))
+                filas += directorio.execute(suyas).mappings().all()
     except SQLAlchemyError as error:
         _sin_directorio(error)
         disponible = False
@@ -346,15 +344,16 @@ def _identidades(
     bases = {b for b in de_cliente.values() if b} | {
         b for f in por_usuario.values() if (b := _base(f["Cedula"]))
     }
-    documentos = sorted(bases | {f"{b}001" for b in bases})
+    documentos = bases | {f"{b}001" for b in bases}
     clientes_de: dict[str, set[int]] = {}
-    for f in conn.execute(
-        select(_CLIENTE.c.IdCliente, _CLIENTE.c.Identificacion).where(
-            gobierno._de_la_entidad(_CLIENTE), _CLIENTE.c.Identificacion.in_(documentos)
-        )
-    ).mappings():
-        if base := _base(f["Identificacion"]):
-            clientes_de.setdefault(base, set()).add(f["IdCliente"])
+    for lote in gobierno._en_lotes(documentos):
+        for f in conn.execute(
+            select(_CLIENTE.c.IdCliente, _CLIENTE.c.Identificacion).where(
+                gobierno._de_la_entidad(_CLIENTE), _CLIENTE.c.Identificacion.in_(lote)
+            )
+        ).mappings():
+            if base := _base(f["Identificacion"]):
+                clientes_de.setdefault(base, set()).add(f["IdCliente"])
 
     def identidad(
         base: str | None, cliente: int | None, usuario: int | None
@@ -401,8 +400,12 @@ class _Conocidos:
 
 
 def _identificar(
-    conn: Connection, id_cliente: int | None, id_usuario: int | None
+    conn: Connection,
+    id_cliente: int | None,
+    id_usuario: int | None,
+    mas: Callable[[Connection, set[int]], set[int]] | None = None,
 ) -> _Conocidos:
+    # `mas`: otros clientes que hay que conocer, para no leer la identidad dos veces
     """Antes de escribir: si SeguridadDB no responde, no se registra."""
     if (id_cliente is None) == (id_usuario is None):
         raise problema(
@@ -414,6 +417,8 @@ def _identificar(
         integrantes = [i for i, _ in _integrantes(conn).values()]
         clientes = _ids(integrantes, "cliente") | {id_cliente} - {None}
         usuarios = _ids(integrantes, "usuario") | {id_usuario} - {None}
+        if mas is not None:
+            clientes = mas(conn, clientes)  # type: ignore[arg-type]
         identidades, disponible = _identidades(conn, clientes, usuarios)  # type: ignore[arg-type]
     if not disponible:
         raise _no_disponible()
@@ -815,6 +820,15 @@ def consultar_comites(
     corte = fecha or hoy()
     foto = _foto(conn, corte)
     vista = _vista(conn, foto, corte)
+    visibles = [i for i in foto.activos() if i.ocupa(corte)]
+    completos: dict[int, bool] = {}
+    del_expediente: list[tuple[str, int]] = []
+    # De un día pasado no se afirma nada del expediente: se mira con lo de hoy
+    if corte >= hoy():
+        completos, del_expediente = gobierno._expediente().resumen_comites(
+            conn, [i.id for i in visibles if i.cese is None]
+        )
+    comite_de = {i.id: i.id_comite for i in visibles}
     return Comites(
         fecha=corte,
         comites=[_comite_salida(c, f) for c, f in foto.comites.values()],
@@ -825,11 +839,16 @@ def consultar_comites(
                 foto.comites[i.id_comite][0].tipo,
                 vista,
                 corte,
-            )
-            for i in foto.activos()
-            if i.ocupa(corte)
+            ).model_copy(update={"expediente_completo": completos.get(i.id)})
+            for i in visibles
         ],
-        avisos=_avisos_salida(_avisos_de(foto, vista, corte)),
+        avisos=_avisos_salida(
+            _avisos_de(foto, vista, corte)
+            + [
+                reglas.Aviso(codigo, comite_de[id_], id_, {})
+                for codigo, id_ in del_expediente
+            ]
+        ),
     )
 
 
@@ -888,8 +907,14 @@ def registrar_integrante(
     conn: gobierno.Db,
 ) -> IntegranteConAvisos:
     conocidos, fallo = _previo(
-        lambda: _identificar(conn, datos.id_cliente, datos.id_usuario)
+        lambda: _identificar(
+            conn,
+            datos.id_cliente,
+            datos.id_usuario,
+            gobierno._expediente().clientes_a_conocer,
+        )
     )
+    previo = gobierno._expediente().ya_identificados(conocidos, fallo)
     with (
         gobierno._operacion(
             "ORG_COMITE_INTEGRANTE_CREADO", _T_INTEGRANTE, usuario, request, conn
@@ -953,6 +978,14 @@ def registrar_integrante(
         )
         reglas.exigir_puesto(comite, nuevo, integrantes, pendientes)
         reglas.exigir_reeleccion(comite, nuevo, persona, integrantes, corte)
+        pendientes_de_expediente = gobierno._expediente().exigir_alta_integrante(
+            conn,
+            previo,
+            nuevo,
+            comite.tipo,
+            datos.declaracion,
+            [i.id for i in renovados],
+        )
         id_ = conn.execute(
             insert(_INTEGRANTE)
             .values(
@@ -970,6 +1003,11 @@ def registrar_integrante(
             )
             .returning(_INTEGRANTE.c.IdIntegrante)
         ).scalar_one()
+        id_declaracion = None
+        if datos.declaracion is not None:
+            id_declaracion = gobierno._expediente().guardar_declaracion(
+                conn, "integrantes", id_, datos.declaracion, "Alta", usuario
+            )
         for i in renovados:
             _actualizar(
                 conn,
@@ -1000,10 +1038,17 @@ def registrar_integrante(
             conn,
             id_,
             _auditable(replace(nuevo, id=id_))
-            | {"periodosCerrados": [i.id for i in renovados]},
+            | {
+                "periodosCerrados": [i.id for i in renovados],
+                "idDeclaracion": id_declaracion,
+            },
         )
     # Fuera de la transacción: la respuesta consulta otra vez SeguridadDB
-    return _con_avisos(conn, foto, id_)
+    salida = _con_avisos(conn, foto, id_)
+    salida.avisos += _avisos_salida(
+        [reglas.Aviso(c, id_comite, id_, {}) for c in pendientes_de_expediente]
+    )
+    return salida
 
 
 @router.post("/integrantes/{id_integrante}/cese", response_model=IntegranteConAvisos)

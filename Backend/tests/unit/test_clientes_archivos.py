@@ -305,7 +305,7 @@ def test_limpieza_conserva_objetos_con_metadatos_historicos(monkeypatch):
 
     assert (conteo.procesados, conteo.modificados) == (2, 1)
     filtro = mongo.delete_many.call_args.args[0]
-    assert filtro["origen"] == {"$in": [archivos.ORIGEN, "notificaciones"]}
+    assert filtro["origen"] == {"$in": [archivos.ORIGEN, "notificaciones", "gobierno"]}
     # Un archivo recién subido aún puede estar por registrarse: no se toca en 24 horas
     for usado in (filtro, mongo.find.call_args.args[0]):
         plazo = datetime.now(UTC) - usado["creadoEn"]["$lt"]
@@ -502,6 +502,36 @@ def test_limpieza_conserva_los_pdf_de_plantillas_en_uso(monkeypatch, legible):
         with pytest.raises(RuntimeError):
             archivos_huerfanos.ejecutar()
         mongo.delete_many.assert_not_called()
+
+
+def test_limpieza_conserva_los_papeles_de_gobierno(monkeypatch):
+    mongo = Mock()
+    cursor = Mock()
+    cursor.__enter__ = Mock(return_value=cursor)
+    cursor.__exit__ = Mock(return_value=False)
+    cursor.to_list.side_effect = [[{"_id": "acta"}, {"_id": "suelto"}], []]
+    mongo.find.return_value.batch_size.return_value = cursor
+    mongo.delete_many.return_value.deleted_count = 1
+
+    def consultar(sql, _params):
+        de_gobierno = "Organizacion.DocumentoGobierno" in str(sql)
+        return Mock(scalars=lambda: ["acta"] if de_gobierno else [])
+
+    @contextmanager
+    def conexion():
+        yield Mock(execute=consultar)
+
+    monkeypatch.setattr(
+        archivos_huerfanos,
+        "get_settings",
+        lambda: Mock(creditos_omitir_mongo_plan_pdf=False),
+    )
+    monkeypatch.setattr(archivos_huerfanos, "coleccion", lambda _: mongo)
+    monkeypatch.setattr(
+        archivos_huerfanos, "get_engine", lambda _: Mock(connect=conexion)
+    )
+    archivos_huerfanos.ejecutar()
+    assert mongo.delete_many.call_args.args[0]["_id"] == {"$in": ["suelto"]}
 
 
 def test_huerfanos_conserva_lo_referido_por_otra_entidad(monkeypatch):

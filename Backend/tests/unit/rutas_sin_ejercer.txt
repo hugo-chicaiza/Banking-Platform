@@ -25,6 +25,9 @@ POST /api/v1/organizacion/encargos
 POST /api/v1/organizacion/gobierno/comites
 POST /api/v1/organizacion/gobierno/comites/{id_comite}/integrantes
 POST /api/v1/organizacion/gobierno/organos
+GET /api/v1/organizacion/gobierno/impedimentos
+POST /api/v1/organizacion/gobierno/{tipo}/{id_persona}/documentos
+POST /api/v1/organizacion/gobierno/{tipo}/{id_persona}/parentescos
 POST /api/v1/organizacion/unidades
 PUT /api/v1/organizacion/cargos/{id_cargo}
 DELETE /api/v1/catalogos/administracion/{clave}/{id_registro}

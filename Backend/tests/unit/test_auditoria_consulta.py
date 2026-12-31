@@ -466,10 +466,13 @@ def test_los_organos_de_gobierno_tienen_su_propia_etiqueta():
 
     tablas = [
         "Organizacion.ComiteGobierno",
+        "Organizacion.DeclaracionGobierno",
         "Organizacion.DignidadGobierno",
+        "Organizacion.DocumentoGobierno",
         "Organizacion.IntegranteComite",
         "Organizacion.MiembroGobierno",
         "Organizacion.OrganoGobierno",
+        "Organizacion.ParentescoGobierno",
     ]
     assert tipos_objetivo.opciones(tablas) == [
         {"codigo": "gobierno", "nombre": "Consejos y representantes"}

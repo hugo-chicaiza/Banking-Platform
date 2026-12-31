@@ -11,6 +11,7 @@ from datetime import date
 from threading import Barrier
 from uuid import uuid4
 
+import pyodbc
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError
@@ -19,13 +20,14 @@ from app.core.database import entidad
 from app.core.database.db import cooperativa
 from app.core.security.auth import usuario_actual
 from app.main import app
-from app.modules.organizacion import gobierno
+from app.modules.organizacion import comites, expediente, gobierno
+from app.modules.organizacion import expediente_reglas as reglas
 from scripts import generar_aislamiento as rls
 from scripts import multientidad_fase3, verificar_multientidad
 from tests.integration.test_notificaciones_sql import (
     _EN_CI,
+    _MIGRACIONES,
     _admin,
-    _migrar,
     _motor,
     pytestmark,
 )
@@ -36,6 +38,13 @@ __all__ = ["_EN_CI", "pytestmark"]
 _ORGANOS = "cooperativa/202612310900_gob_i01_organos"
 _EVENTOS = "seguridad/202612310910_gob_i01_eventos"
 _TABLAS = ("DignidadGobierno", "MiembroGobierno", "OrganoGobierno")
+# Comités y expediente: la consulta de gobierno ya los lee
+_POSTERIORES = (
+    "cooperativa/202612311400_gob_i01_comites",
+    "seguridad/202612311410_gob_i01_comites_eventos",
+    "cooperativa/202612311500_gob_i01_expediente",
+    "seguridad/202612311510_gob_i01_expediente_eventos",
+)
 HOY = date(2026, 12, 30)
 API = "/api/v1/organizacion/gobierno"
 # Usuario sin más permisos que los del rol de la aplicación
@@ -51,12 +60,61 @@ _PERMISOS_AJENOS = """
     GRANT SELECT ON SCHEMA::Clientes TO multientidad_aplicacion;
     GRANT SELECT ON SCHEMA::Cuentas TO multientidad_aplicacion;
     GRANT SELECT ON SCHEMA::ProductosFinancieros TO multientidad_aplicacion;
+    GRANT SELECT ON SCHEMA::Credito TO multientidad_aplicacion;
     GRANT INSERT ON Auditoria.EventoPendiente TO multientidad_aplicacion;
 """
 _ENT = (
     "IdEntidad smallint NOT NULL "
     "DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))"
 )
+# Lo que la comprobación del expediente lee de otros módulos
+_DEL_EXPEDIENTE = f"""
+    CREATE TABLE Clientes.ClienteRelacion({_ENT}, IdCliente int,
+        IdClienteRelacionado int, TipoRelacion varchar(20),
+        GradoParentesco tinyint NULL, FechaInicio date,
+        FechaFin date NULL, FinalizadoEn datetime2 NULL);
+    CREATE TABLE Credito.Credito({_ENT}, IdCredito int, IdCliente int,
+        IdSubProducto int, Estado varchar(15));
+    CREATE TABLE Credito.CreditoCuota({_ENT}, IdCredito int, Vencimiento date,
+        Estado varchar(10), ReemplazadaDesde date NULL);
+"""
+_PERSONAL = f"""
+    CREATE TABLE Organizacion.Usuarios({_ENT}, UsuarioID int NOT NULL,
+        Nombres nvarchar(100), Apellidos nvarchar(100), Cedula varchar(20),
+        Estado varchar(10), RolesWorkOS varchar(200), KeyUsuario varchar(100),
+        BajaPersonalUTC datetime2 NULL);
+    CREATE TABLE Organizacion.Cargo({_ENT}, IdCargo int, Nombre nvarchar(120));
+"""
+_PROPIAS = {
+    "Clientes": ("Cliente", "ClienteRelacion"),
+    "Cuentas": ("Cuenta", "RedencionAportes"),
+    "Credito": ("Credito", "CreditoCuota"),
+    "Organizacion": ("Agencia", "Usuarios", "Cargo"),
+}
+# Antes de vaciar miembros e integrantes
+_VACIAR_EXPEDIENTE = (
+    "DELETE Organizacion.ImpedimentoGobierno; DELETE Organizacion.DeclaracionGobierno; "
+    "DELETE Organizacion.DocumentoGobierno; DELETE Organizacion.ParentescoGobierno"
+)
+_PAPEL = """
+    INSERT Organizacion.DocumentoGobierno (IdMiembro, Clase, ClaveAlmacenamiento,
+        NombreOriginal, TipoContenido, TamanoBytes, HashSha256, Fecha, Horas, Nivel,
+        Afin, RegistradoPor)
+    VALUES ({miembro}, 'Capacitacion', 'sin-archivo', 'curso.pdf', 'application/pdf',
+        1, 0x00, '{fecha}', 100, NULL, NULL, 1);
+    INSERT Organizacion.DeclaracionGobierno (IdMiembro, Fecha, Motivo, RegistradoPor)
+    VALUES ({miembro}, '2026-12-01', 'Alta', 1);
+"""
+
+
+def sin_impedimentos(cargo: str | None = None, tipo: str | None = None) -> dict:
+    return {
+        "impedimentos": [
+            {"codigo": c, "declarado": False} for c in reglas.codigos(cargo, tipo)
+        ]
+    }
+
+
 # Del 1 al 40 en cada cooperativa; el 40 es cliente sin cuenta de aportaciones
 _CLIENTES = 40
 _ESQUEMA = f"""
@@ -84,7 +142,10 @@ _ESQUEMA = f"""
 """
 _SIEMBRA = """
     INSERT Clientes.Cliente (IdCliente, Nombres, Apellidos, Identificacion)
-    SELECT value, CONCAT('Persona', value), CONCAT('Entidad', {e}), '0100000009'
+    SELECT value, CONCAT('Persona', value), CONCAT('Entidad', {e}),
+        -- Cada cliente con su cédula: la comparten solo sus propias fichas
+        CASE value WHEN 1 THEN '0100000009' WHEN 9 THEN '0100000001'
+        ELSE CONCAT('01', RIGHT(CONCAT('00000000', value), 8)) END
     FROM GENERATE_SERIES(1, {n});
     INSERT Cuentas.Cuenta (IdCliente, IdSubProducto, Estado, FechaActivacion)
     SELECT value, 1, 'Activa', '2010-01-01' FROM GENERATE_SERIES(1, {n} - 1);
@@ -93,7 +154,38 @@ _SIEMBRA = """
 
 def _sql(motor, sentencia: str, numero: int = 1) -> None:
     with entidad.en_entidad(entidad.Entidad(numero)), motor.begin() as conn:
-        conn.exec_driver_sql(sentencia)
+        _ejecutar(conn, sentencia)
+
+
+def _ejecutar(conn, sentencia: str) -> None:
+    """Recorre todos los resultados: si no, el fallo de la segunda sentencia de un lote
+    en adelante se pierde."""
+    cursor = conn.connection.cursor()
+    try:
+        cursor.execute(sentencia)
+        while cursor.nextset():
+            pass
+    except pyodbc.Error as error:
+        raise DBAPIError(sentencia, None, error) from error
+    finally:
+        cursor.close()
+
+
+def _migrar(motor, ruta: str, paso: str) -> None:
+    """La de test_notificaciones_sql.py, recorriendo todos los resultados."""
+    sql = (_MIGRACIONES / f"{ruta}.{paso}.sql").read_text(encoding="utf-8")
+    with motor.connect() as conn:
+        conn.exec_driver_sql(
+            "DECLARE @db sysname = DB_NAME(); "
+            "EXEC sys.sp_set_session_context N'migration_database', @db;"
+        )
+        try:
+            _ejecutar(conn, sql)
+            conn.commit()
+        finally:
+            # ODBC reutiliza la conexión: se devuelven las opciones de la sesión
+            conn.rollback()
+            conn.exec_driver_sql("SET NOCOUNT OFF; SET XACT_ABORT OFF;")
 
 
 def _filas(motor, consulta: str, numero: int = 1) -> list[tuple]:
@@ -122,10 +214,13 @@ def motor():
                     "ProductosFinancieros",
                     "Organizacion",
                     "Auditoria",
+                    "Credito",
                 ):
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(_ROL)
                 conn.exec_driver_sql(_ESQUEMA)
+                conn.exec_driver_sql(_DEL_EXPEDIENTE)
+                conn.exec_driver_sql(_PERSONAL)
                 conn.exec_driver_sql(_PERMISOS_AJENOS)
                 conn.exec_driver_sql(
                     "CREATE VIEW Auditoria.vw_Bitacora AS "
@@ -136,17 +231,12 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-                propias = {
-                    "Clientes": ("Cliente",),
-                    "Cuentas": ("Cuenta", "RedencionAportes"),
-                    "Organizacion": ("Agencia",),
-                }
                 archivos = rls.politicas(
                     {"esquema": e, "tabla": t, "grupo": "Propia", "tipo": "smallint"}
-                    for e, tablas in propias.items()
+                    for e, tablas in _PROPIAS.items()
                     for t in tablas
                 )
-                for esquema in propias:
+                for esquema in _PROPIAS:
                     conn.exec_driver_sql(archivos[f"10_politica_{esquema}.up.sql"])
                     conn.exec_driver_sql(archivos[f"activar_{esquema}.sql"])
             for numero in (1, 2):
@@ -156,6 +246,8 @@ def motor():
                 for ruta in (_ORGANOS, _EVENTOS):
                     _migrar(motor, ruta, paso)
                 assert _existentes(motor) == (set(_TABLAS) if paso == "up" else set())
+            for ruta in _POSTERIORES:
+                _migrar(motor, ruta, "up")
             yield motor
         finally:
             admin.exec_driver_sql(
@@ -166,8 +258,14 @@ def motor():
 
 @pytest.fixture(autouse=True)
 def _limpio(motor, monkeypatch):
-    monkeypatch.setattr(gobierno, "hoy", lambda: HOY)
+    for modulo in (gobierno, comites, expediente):
+        monkeypatch.setattr(modulo, "hoy", lambda: HOY)
+    monkeypatch.setattr(expediente, "_cerrada", lambda conn: False)
+    # Segmento 5: ni títulos ni papeles de calificación; eso va en test_expediente_sql
+    monkeypatch.setattr(comites, "_segmento", lambda conn, fecha: 5)
+    monkeypatch.setattr(comites, "get_engine", lambda _base: motor)
     for numero in (1, 2):
+        _sql(motor, _VACIAR_EXPEDIENTE, numero)
         _sql(motor, "DELETE Organizacion.DignidadGobierno", numero)
         _sql(
             motor,
@@ -244,7 +342,39 @@ class Cooperativa:
             "fechaEleccion": registro,
             "fechaRegistro": registro,
         } | otros
-        return self.post("/miembros", estado, **cuerpo)
+        if (
+            estado != 201
+            or not cuerpo["fechaRegistro"]
+            or cuerpo.get("esHistorico")
+            or cuerpo["cargo"] == "Secretario"
+        ):
+            return self.post("/miembros", estado, **cuerpo)
+        cuerpo.setdefault("declaracion", sin_impedimentos(cuerpo["cargo"]))
+        # Todavía no tiene id al que adjuntar: su papel se da por presente en el alta
+        # y se guarda enseguida
+        dia = date.fromisoformat(cuerpo["fechaRegistro"])
+        with pytest.MonkeyPatch.context() as parche:
+            parche.setattr(
+                expediente,
+                "_papeles",
+                lambda datos, s: [reglas.Papel("Capacitacion", dia, 100)],
+            )
+            alta = self.post("/miembros", estado, **cuerpo)
+        _sql(
+            self.motor,
+            "DELETE Organizacion.ImpedimentoGobierno WHERE IdDeclaracion IN "
+            "(SELECT IdDeclaracion FROM Organizacion.DeclaracionGobierno "
+            "WHERE IdMiembro = {0}); DELETE Organizacion.DeclaracionGobierno "
+            "WHERE IdMiembro = {0}".format(alta["miembro"]["idMiembro"]),
+            self.numero,
+        )
+        self.completar(alta["miembro"]["idMiembro"], cuerpo["fechaRegistro"])
+        return alta
+
+    def completar(self, miembro: int, curso: str = "2026-01-01") -> None:
+        """Expediente completo de un miembro ya guardado: curso y declaración."""
+        papel = _PAPEL.format(miembro=int(miembro), fecha=curso)
+        _sql(self.motor, papel, self.numero)
 
     def anterior(self, organo: int, cliente: int, inicio: int, **otros):
         return self.miembro(
@@ -385,6 +515,7 @@ def test_ninguna_respuesta_trae_la_cedula(una):
     adm = una.organo()
     alta = una.miembro(adm, 1, "2024-03-10", fechaRegistro=None)
     id_ = alta["miembro"]["idMiembro"]
+    una.completar(id_, "2024-01-01")
     registro = {"fechaRegistro": "2024-03-10", "version": 1}
     respuestas = [
         alta,
@@ -406,7 +537,7 @@ def test_ninguna_respuesta_trae_la_cedula(una):
         "idMiembro", "idDignidad", "idOrgano", "idCliente", "nombre", "cargo",
         "calidad", "idPrincipal", "fechaEleccion", "fechaRegistro", "vigenteDesde", "asumio",
         "fechaFin", "fechaCese", "causaCese", "estado", "dignidad", "completaPeriodo",
-        "version",
+        "version", "expedienteCompleto",
     }  # fmt: skip
 
 
@@ -415,6 +546,7 @@ def test_con_el_rol_de_la_aplicacion_funcionan_las_rutas_y_no_se_borra(motor):
     adm = api.organo()
     m = api.miembro(adm, 1, "2024-03-10", fechaRegistro=None)["miembro"]
     ruta = f"/miembros/{m['idMiembro']}"
+    api.completar(m["idMiembro"], "2024-01-01")
     api.post(f"{ruta}/registro", 200, fechaRegistro="2024-03-10", version=1)
     api.miembro(adm, 2, "2024-03-10", calidad="Suplente", idPrincipal=m["idMiembro"])
     _designar(api, m | {"version": 2})
@@ -511,6 +643,7 @@ def test_sin_registro_queda_pendiente_y_la_vigencia_corre_desde_el_registro(una)
     ruta = f"/miembros/{alta['idMiembro']}/registro"
     una.post(ruta, 422, fechaRegistro="2026-03-09", version=1)
     una.post(ruta, 422, fechaRegistro="2026-12-31", version=1)
+    una.completar(alta["idMiembro"])
     anotado = una.post(ruta, 200, fechaRegistro="2026-04-20", version=1)["miembro"]
     assert (anotado["estado"], anotado["fechaFin"]) == ("Vigente", "2030-04-20")
     assert alta["vigenteDesde"] is None
@@ -582,6 +715,7 @@ def test_quien_esta_en_funciones_sigue_hasta_registrar_su_reemplazo(una):
         (1, "EnFuncionesHastaReemplazo"),
         (2, "PendienteRegistro"),
     }
+    una.completar(nuevo["idMiembro"])
     una.post(
         f"/miembros/{nuevo['idMiembro']}/registro",
         200,
@@ -604,7 +738,6 @@ def test_dos_altas_simultaneas_de_la_misma_persona_dejan_una(motor):
             "cargo": "Vocal",
             "calidad": "Principal",
             "fechaEleccion": "2026-03-10",
-            "fechaRegistro": "2026-03-10",
         }
         salida.wait(10)
         return api.cliente.post(f"{API}/miembros", json=cuerpo)
@@ -688,6 +821,7 @@ def test_quien_asume_anota_despues_su_registro_sin_cambiar_su_vigencia(motor, un
     asume = _asume(una, una.organo())
     ruta = f"/miembros/{asume['idMiembro']}/registro"
     una.post(ruta, 422, fechaRegistro="2026-04-30", version=1)
+    una.completar(asume["idMiembro"])
     r = una.post(ruta, 200, fechaRegistro="2026-05-20", version=1)
     esperado = asume | {"fechaRegistro": "2026-05-20", "version": 2}
     assert (r["miembro"], r["avisos"]) == (esperado, [])
@@ -830,6 +964,7 @@ def test_un_temporal_dentro_de_sus_30_dias_ocupa_la_plaza(una, elegido):
     ]
     ruta = f"/miembros/{id_}/registro"
     una.post(ruta, 409, fechaRegistro="2026-06-08", version=1)
+    una.completar(id_)
     r = una.post(ruta, 200, fechaRegistro="2026-06-20", version=1)["miembro"]
     assert r["fechaFin"] == "2028-03-10"
     assert _vigentes(una.ver()) == {(3, "Vigente")}
@@ -1287,6 +1422,7 @@ def test_anular_un_reemplazo_reabre_a_quien_estaba_en_funciones(una):
     datos = {"fechaRegistro": None, "idMiembroOrigen": viejo["idMiembro"]}
     nuevo = una.miembro(adm, 2, "2026-04-10", **datos)["miembro"]
     ruta = f"/miembros/{nuevo['idMiembro']}/registro"
+    una.completar(nuevo["idMiembro"])
     nuevo = una.post(ruta, 200, fechaRegistro="2026-05-01", version=1)["miembro"]
     cese = {"fechaCese": "2026-06-01", "causa": "Renuncia", "version": 2}
     # También si ya había cesado
@@ -1721,7 +1857,7 @@ def test_la_reversion_se_niega_con_datos_de_cualquier_entidad(motor):
     Cooperativa(motor, 2).organo()
     with pytest.raises(DBAPIError, match="58283"):
         _migrar(motor, _ORGANOS, "down")
-    assert _existentes(motor) == set(_TABLAS)
+    assert set(_TABLAS) <= _existentes(motor)
     [(activa,)] = _filas(
         motor,
         "SELECT is_enabled FROM sys.security_policies WHERE name = 'Entidad_Organizacion'",

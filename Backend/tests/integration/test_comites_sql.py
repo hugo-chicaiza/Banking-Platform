@@ -15,13 +15,12 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.core.database import entidad
 from app.main import app
-from app.modules.organizacion import comites, gobierno
+from app.modules.organizacion import comites, expediente, gobierno
 from scripts import generar_aislamiento as rls
 from tests.integration import test_gobierno_sql as base_gobierno
 from tests.integration.test_notificaciones_sql import (
     _EN_CI,
     _admin,
-    _migrar,
     _motor,
     pytestmark,
 )
@@ -33,14 +32,6 @@ _EVENTOS = "seguridad/202612311410_gob_i01_comites_eventos"
 _TABLAS = ("ComiteGobierno", "ComiteIncompatible", "IntegranteComite")
 HOY = base_gobierno.HOY
 APLICACION = base_gobierno.APLICACION
-_PERSONAL = f"""
-    CREATE TABLE Organizacion.Usuarios({base_gobierno._ENT}, UsuarioID int NOT NULL,
-        Nombres nvarchar(100), Apellidos nvarchar(100), Cedula varchar(20),
-        Estado varchar(10), RolesWorkOS varchar(200), KeyUsuario varchar(100),
-        BajaPersonalUTC datetime2 NULL);
-    CREATE TABLE Organizacion.Cargo({base_gobierno._ENT}, IdCargo int,
-        Nombre nvarchar(120));
-"""
 # El 1 es empleado y cliente 1; el 2 es cajero; 3 sin cédula; 4 de baja; 5 del sistema;
 # el 6 está invitado y es el cliente 8; el 7 está inactivo pero sin baja
 _SIEMBRA_PERSONAL = """
@@ -86,11 +77,13 @@ def motor():
                     "ProductosFinancieros",
                     "Organizacion",
                     "Auditoria",
+                    "Credito",
                 ):
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(base_gobierno._ROL)
                 conn.exec_driver_sql(base_gobierno._ESQUEMA)
-                conn.exec_driver_sql(_PERSONAL)
+                conn.exec_driver_sql(base_gobierno._DEL_EXPEDIENTE)
+                conn.exec_driver_sql(base_gobierno._PERSONAL)
                 conn.exec_driver_sql(base_gobierno._PERMISOS_AJENOS)
                 conn.exec_driver_sql(
                     "CREATE VIEW Auditoria.vw_Bitacora AS "
@@ -101,11 +94,7 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-                propias = {
-                    "Clientes": ("Cliente",),
-                    "Cuentas": ("Cuenta", "RedencionAportes"),
-                    "Organizacion": ("Agencia", "Usuarios", "Cargo"),
-                }
+                propias = base_gobierno._PROPIAS
                 archivos = rls.politicas(
                     {"esquema": e, "tabla": t, "grupo": "Propia", "tipo": "smallint"}
                     for e, tablas in propias.items()
@@ -122,12 +111,14 @@ def motor():
                 )
                 base_gobierno._sql(motor, _SIEMBRA_PERSONAL.format(e=numero), numero)
             for ruta in (base_gobierno._ORGANOS, base_gobierno._EVENTOS):
-                _migrar(motor, ruta, "up")
+                base_gobierno._migrar(motor, ruta, "up")
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
                 for ruta in (_COMITES, _EVENTOS):
-                    _migrar(motor, ruta, paso)
+                    base_gobierno._migrar(motor, ruta, paso)
                 assert _existentes(motor) == (set(_TABLAS) if paso == "up" else set())
+            for ruta in base_gobierno._POSTERIORES[2:]:
+                base_gobierno._migrar(motor, ruta, "up")
             yield motor
         finally:
             admin.exec_driver_sql(
@@ -158,17 +149,19 @@ def directorio(motor, monkeypatch) -> _Motor:
 
 @pytest.fixture(autouse=True)
 def _limpio(motor, directorio, monkeypatch):
-    monkeypatch.setattr(gobierno, "hoy", lambda: HOY)
-    monkeypatch.setattr(comites, "hoy", lambda: HOY)
+    for modulo in (gobierno, comites, expediente):
+        monkeypatch.setattr(modulo, "hoy", lambda: HOY)
+    monkeypatch.setattr(expediente, "_cerrada", lambda conn: False)
     monkeypatch.setattr(comites, "_segmento", lambda conn, fecha: 4)
     for numero in (1, 2):
+        base_gobierno._sql(motor, base_gobierno._VACIAR_EXPEDIENTE, numero)
         base_gobierno._sql(
             motor,
             "UPDATE Organizacion.IntegranteComite SET Calidad = 'Titular', "
             "IdTitular = NULL; DELETE Organizacion.IntegranteComite; "
             "DELETE Organizacion.ComiteIncompatible; "
             "DELETE Organizacion.ComiteGobierno; "
-            "DELETE Organizacion.MiembroGobierno; "
+            "DELETE Organizacion.DignidadGobierno; DELETE Organizacion.MiembroGobierno; "
             "DELETE Organizacion.OrganoGobierno; DELETE Auditoria.EventoPendiente",
             numero,
         )
@@ -195,6 +188,14 @@ class Api(base_gobierno.Cooperativa):
             "desde": "2026-03-10",
             "referenciaResolucion": "RES-1",
         } | otros
+        if estado == 201:
+            [(tipo,)] = base_gobierno._filas(
+                self.motor,
+                "SELECT Tipo FROM Organizacion.ComiteGobierno "
+                f"WHERE IdComite = {int(comite)}",
+                self.numero,
+            )
+            cuerpo.setdefault("declaracion", base_gobierno.sin_impedimentos(tipo=tipo))
         return self.post(f"/comites/{comite}/integrantes", estado, **cuerpo)
 
     def comites(self, fecha: str | None = None):
@@ -236,6 +237,7 @@ def test_alta_consulta_cese_y_anulacion(una):
         "fechaCese": None,
         "estado": "Vigente",
         "version": 1,
+        "expedienteCompleto": None,
     }
     assert "COMPOSICION_INCOMPLETA" in _codigos(alta)
     datos = una.comites()
@@ -541,7 +543,7 @@ def test_con_el_rol_de_la_aplicacion_funciona_y_no_se_borra(motor):
             conn.exec_driver_sql("REVERT")
             conn.commit()
     with pytest.raises(DBAPIError, match="58293"):
-        _migrar(motor, _COMITES, "down")
+        base_gobierno._migrar(motor, _COMITES, "down")
 
 
 # --- Cada rechazo, por la API ----------------------------------------------------------

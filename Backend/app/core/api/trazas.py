@@ -69,10 +69,12 @@ def trazar(
     auditar: bool | frozenset[str] = False,
     consultas: frozenset[str] = frozenset(),
     referenciar_fallos: bool = True,
+    id_de: Callable[[Request], str | None] = _id_registro,
 ) -> DependsParam:
     """Dependencia de router. `auditar`: todas las consultas (True) o solo esas rutas.
     `consultas`: rutas POST que solo leen (búsquedas). Cada ruta se compara con el final
-    de la plantilla (sin /api/v1), p. ej. "/clientes/busqueda"."""
+    de la plantilla (sin /api/v1), p. ej. "/clientes/busqueda". `id_de`: qué id queda en
+    la bitácora cuando no basta el primer parámetro."""
 
     def dependencia(
         request: Request, usuario: Annotated[Usuario, Depends(require_auth)]
@@ -91,7 +93,7 @@ def trazar(
             metodo=request.method,
             ruta=ruta,
             ip=ip_cliente(request.scope),
-            id_registro=_id_registro(request),
+            id_registro=id_de(request),
             referenciar_fallos=referenciar_fallos,
             estado=estado,
         )
