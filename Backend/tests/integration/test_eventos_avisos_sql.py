@@ -7,12 +7,13 @@ Corre igual que test_notificaciones_sql.py: workflow "SQL aislado E6" o NOT_SQL_
 
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import text
@@ -290,6 +291,15 @@ def _deposito(conn, cliente: int = 11, monto: int = 50) -> int:
     return trx.aplicar_movimiento_cuenta(conn, tx, cuenta, "C", None, Decimal(monto), 1)
 
 
+def _dice_la_hora_de_ecuador(texto: str) -> bool:
+    """Empieza con la fecha y hora de hace un momento en Ecuador, no en UTC."""
+    hallado = re.match(r"El (\d\d/\d\d/\d{4} a las \d\d:\d\d) se ", texto)
+    assert hallado, texto
+    dicha = datetime.strptime(hallado[1], "%d/%m/%Y a las %H:%M")
+    ahora = datetime.now(ZoneInfo("America/Guayaquil")).replace(tzinfo=None)
+    return abs(ahora - dicha) < timedelta(minutes=5)
+
+
 def _saldo(motor, cliente: int = 11):
     return _uno(
         motor, "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:c", c=_CUENTA[cliente]
@@ -311,7 +321,8 @@ def test_el_deposito_confirmado_avisa_solo_en_menos_de_un_minuto(motor):
         "OPERACION",
         11,
     )
-    assert "$50.00" in aviso.Texto and "terminada en 1111" in aviso.Texto
+    assert aviso.Texto.startswith("Transacción exitosa. Depósito: se acreditó $50.00 ")
+    assert "terminada en 1111" in aviso.Texto
     assert "4010000000001111" not in aviso.Texto
     assert [i.Resultado for i in _intentos(motor, aviso.IdEnvio)] == ["Entregado"] * 2
 
@@ -445,6 +456,7 @@ def test_transferencia_avisa_a_cada_titular_y_la_comision_aparte(motor):
         (13, "MOVIMIENTO_CREDITO"),
         (11, "MOVIMIENTO_DEBITO"),
     ]
+    assert all(f.Texto.startswith("Transacción exitosa. ") for f in filas)
     assert "Cobro de comisión" in filas[2].Texto
 
 
@@ -465,6 +477,7 @@ def test_el_rechazo_registrado_avisa(motor):
         eventos.rechazo(conn, tx)
     (aviso,) = _terminado(motor, f"RECHAZO:{tx}")
     assert aviso.Categoria == "OPERACION" and "rechazó" in aviso.Texto
+    assert "exitosa" not in aviso.Texto
 
 
 def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
@@ -492,6 +505,7 @@ def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
         f"DATOS:{ultimo}",
         f"DATOS:{ultimo}:ANTERIOR",
     ]
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in filas)
     destinos = [
         {i.Canal: i.DestinoEnmascarado for i in _intentos(motor, f.IdEnvio)}
         for f in filas
@@ -530,6 +544,7 @@ def test_pin_y_autorizados_avisan_al_titular(motor):
     filas = _terminado(motor, "AUT:7:%")
     assert [f.ClaveIdempotencia for f in filas] == ["AUT:7:ALTA", "AUT:7:FIN"]
     assert all("terminada en 1111" in f.Texto for f in filas)
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in (pin, *filas))
 
 
 def test_documento_y_tarjeta_vencidos_no_se_duplican(motor, monkeypatch):

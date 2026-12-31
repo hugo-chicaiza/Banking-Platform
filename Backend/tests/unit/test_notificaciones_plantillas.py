@@ -59,10 +59,11 @@ from tests.unit.test_notificaciones import (  # noqa: F401
 MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 CONN = cast(Connection, None)
 CUOTA = "{{nombre}}, su cuota de {{monto}} vence el {{fecha_vencimiento}}. {{baja}}"
-RETIRO = (
+SIN_FRASE = (
     "Se debitó {{monto}} de su cuenta {{cuenta}} el {{fecha}}, comprobante "
     "{{referencia}}. Si no lo reconoce, {{canal_reporte}}."
 )
+RETIRO = "Transacción exitosa. " + SIN_FRASE
 SEGURO = "{{canal_reporte}} {{proteccion}}"
 
 
@@ -433,7 +434,10 @@ def test_sin_ningun_canal_no_se_envia():
         ("MOVIMIENTO_DEBITO", RETIRO.replace("{{monto}}", ""), "{{monto}}"),
         ("MOVIMIENTO_CREDITO", RETIRO.replace("{{fecha}}", ""), "{{fecha}}"),
         ("MOVIMIENTO_REVERSO", RETIRO.replace("{{referencia}}", ""), "{{referencia}}"),
-        ("OPERACION_RECHAZADA", RETIRO.replace("{{cuenta}}", ""), "{{cuenta}}"),
+        ("OPERACION_RECHAZADA", SIN_FRASE.replace("{{cuenta}}", ""), "{{cuenta}}"),
+        ("MOVIMIENTO_DEBITO", SIN_FRASE, "transacción exitosa"),
+        ("MOVIMIENTO_CREDITO", SIN_FRASE, "transacción exitosa"),
+        ("MOVIMIENTO_REVERSO", SIN_FRASE, "transacción exitosa"),
         ("CUOTA_VENCIDA", "Avisaremos a su empleador. {{canal_reporte}}", "amenazar"),
         ("PIN_CAMBIADO", "a" * 451 + SEGURO, "SMS"),
     ],
@@ -447,7 +451,9 @@ def test_no_se_guarda_un_texto_que_incumple(evento, cuerpo, parte):
     ("evento", "cuerpo"),
     [
         ("MOVIMIENTO_DEBITO", RETIRO),
-        ("OPERACION_RECHAZADA", RETIRO.replace("{{referencia}}", "")),
+        ("MOVIMIENTO_CREDITO", "Transaccion  Exitosa. " + SIN_FRASE),
+        ("MOVIMIENTO_REVERSO", "{{detalle}} " + SIN_FRASE),
+        ("OPERACION_RECHAZADA", SIN_FRASE.replace("{{referencia}}", "")),
         (
             "PIN_CAMBIADO",
             "No comparta su clave con nadie. {{canal_reporte}} {{proteccion}}",
@@ -467,6 +473,13 @@ def test_no_se_guarda_un_texto_que_incumple(evento, cuerpo, parte):
 )
 def test_un_texto_correcto_se_acepta(evento, cuerpo):
     assert revisar(EVENTOS[evento], "SMS", "Aviso", cuerpo) == []
+
+
+def test_la_frase_va_en_el_cuerpo_y_no_solo_en_el_asunto():
+    faltas = revisar(
+        EVENTOS["MOVIMIENTO_DEBITO"], "CORREO", "Transacción exitosa", SIN_FRASE
+    )
+    assert faltas == ["Incluya la frase «transacción exitosa» o {{detalle}}."]
 
 
 def _faltas(texto: str) -> list[str]:
