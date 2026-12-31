@@ -296,3 +296,38 @@ def test_publicar_espera_etapas_y_confirma_solo_totales_cuadrados(motor_cierre):
         )
     with pytest.raises(HTTPException, match="ENTIDAD_NO_RESUELTA"):
         procesar_lote(motor_cierre, 5, "ASIENTOS_QA", listo)
+
+
+def test_el_lote_revierte_ante_un_bloqueo_y_restaura_la_sesion(motor_cierre):
+    etapa = "ESPERA_QA"
+    motor = motor_cierre
+    with en_entidad(Entidad(41)):
+        with motor.connect() as conn:
+            estado_previo = conn.exec_driver_sql(
+                "SELECT @@LOCK_TIMEOUT, @@OPTIONS & 512"
+            ).one()
+        with motor.begin() as bloqueante:
+            bloqueante.exec_driver_sql("""
+                UPDATE Contabilidad.CierreDiario SET Estado='EN_CIERRE'
+                WHERE IdEntidad=41 AND IdFechaContable=5
+            """)
+            inicio = monotonic()
+            with pytest.raises(HTTPException, match="CIERRE_LOTE_LENTO"):
+                procesar_lote(motor, 5, etapa, _asentar)
+            assert monotonic() - inicio < 10
+        with motor.connect() as conn:
+            assert (
+                conn.exec_driver_sql("SELECT @@LOCK_TIMEOUT, @@OPTIONS & 512").one()
+                == estado_previo
+            )
+            assert (
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM Contabilidad.CierreDiarioEtapa WHERE Etapa=:etapa"
+                    ),
+                    {"etapa": etapa},
+                ).scalar_one()
+                == 0
+            )
+        resultado = procesar_lote(motor, 5, etapa, _asentar)
+        assert (resultado.estado, resultado.procesados) == ("PENDIENTE", 250)

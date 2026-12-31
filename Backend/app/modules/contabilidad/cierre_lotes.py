@@ -6,10 +6,12 @@ from time import monotonic
 from typing import Any, Literal
 
 from sqlalchemy import Connection, Engine, text
+from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
 from app.core.config.logs import trace_id_actual
 from app.core.database.entidad import actual
+from app.core.database.session_scope import sesion_sql_acotada
 from app.modules.contabilidad import cierre_diario_repository, repository
 
 _BLOQUEO = text("""
@@ -87,6 +89,13 @@ def _tomar_lote(conn: Connection, datos: dict[str, Any]) -> bool:
     return True
 
 
+def _verificar_duracion(inicio: float) -> None:
+    if monotonic() - inicio >= 10:
+        raise problema(
+            503, "CIERRE_LOTE_LENTO", "El lote excedió el presupuesto y se revirtió."
+        )
+
+
 def procesar_lote(
     motor: Engine,
     id_dia: int,
@@ -103,50 +112,62 @@ def procesar_lote(
     if not 1 <= limite <= 1000:
         raise ValueError("El tamaño del lote debe estar entre 1 y 1000.")
     datos = {**_datos_dia(id_dia), "etapa": etapa}
-    with motor.begin() as conn:
-        if not _tomar_lote(conn, datos):
-            return ResultadoLote("OCUPADO", 0)
-
-        inicio = monotonic()
-        if conn.execute(_ESTADO_CIERRE, datos).scalar_one_or_none() != "EN_CIERRE":
-            raise problema(
-                409, "CIERRE_NO_INICIADO", "La fecha debe estar reservada para cierre."
-            )
-        anterior = conn.execute(_AVANCE, datos).one_or_none()
-        if anterior is not None and anterior.Completa:
-            return ResultadoLote("COMPLETA", anterior.Procesados)
-        cursor = anterior.UltimaClave if anterior else 0
-        avance = aplicar(conn, cursor, limite)
-        if (
-            not (0 <= avance.cantidad <= limite)
-            or (
-                avance.cantidad == 0
-                and (not avance.completa or avance.ultima_clave != cursor)
-            )
-            or (avance.cantidad > 0 and avance.ultima_clave <= cursor)
+    try:
+        with (
+            motor.connect() as conn,
+            sesion_sql_acotada(conn, sentencia_segundos=7, bloqueo_milisegundos=2000),
+            conn.begin(),
         ):
-            raise RuntimeError(
-                "El avance del lote no coincide con su cursor y cantidad."
+            if not _tomar_lote(conn, datos):
+                return ResultadoLote("OCUPADO", 0)
+
+            inicio = monotonic()
+            if conn.execute(_ESTADO_CIERRE, datos).scalar_one_or_none() != "EN_CIERRE":
+                raise problema(
+                    409,
+                    "CIERRE_NO_INICIADO",
+                    "La fecha debe estar reservada para cierre.",
+                )
+            anterior = conn.execute(_AVANCE, datos).one_or_none()
+            if anterior is not None and anterior.Completa:
+                return ResultadoLote("COMPLETA", anterior.Procesados)
+            cursor = anterior.UltimaClave if anterior else 0
+            avance = aplicar(conn, cursor, limite)
+            if (
+                not (0 <= avance.cantidad <= limite)
+                or (
+                    avance.cantidad == 0
+                    and (not avance.completa or avance.ultima_clave != cursor)
+                )
+                or (avance.cantidad > 0 and avance.ultima_clave <= cursor)
+            ):
+                raise RuntimeError(
+                    "El avance del lote no coincide con su cursor y cantidad."
+                )
+            _verificar_duracion(inicio)
+
+            conn.execute(
+                _CONFIRMAR,
+                {
+                    **datos,
+                    "cursor": avance.ultima_clave,
+                    "cantidad": avance.cantidad,
+                    "completa": avance.completa,
+                    "traza": (trace_id_actual.get() or "")[:64],
+                },
             )
-        if monotonic() - inicio >= 10:
+            _verificar_duracion(inicio)
+            total = (anterior.Procesados if anterior else 0) + avance.cantidad
+            return ResultadoLote("COMPLETA" if avance.completa else "PENDIENTE", total)
+    except DBAPIError as exc:
+        args = getattr(exc.orig, "args", ())
+        if args and (args[0] in {"HYT00", "HYT01"} or "(1222)" in str(exc.orig)):
             raise problema(
                 503,
                 "CIERRE_LOTE_LENTO",
-                "El lote excedió el presupuesto y se revirtió.",
-            )
-
-        conn.execute(
-            _CONFIRMAR,
-            {
-                **datos,
-                "cursor": avance.ultima_clave,
-                "cantidad": avance.cantidad,
-                "completa": avance.completa,
-                "traza": (trace_id_actual.get() or "")[:64],
-            },
-        )
-        total = (anterior.Procesados if anterior else 0) + avance.cantidad
-        return ResultadoLote("COMPLETA" if avance.completa else "PENDIENTE", total)
+                "El lote excedió la espera de SQL y se revirtió.",
+            ) from None
+        raise
 
 
 def publicar_cierre(

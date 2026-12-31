@@ -18,13 +18,17 @@ def _descartar(conn: Connection) -> None:
 
 
 @contextmanager
-def sesion_sql_acotada(conn: Connection) -> Iterator[None]:
-    """Captura NOCOUNT/LOCK_TIMEOUT y limita las sentencias ODBC a 15 segundos.
+def sesion_sql_acotada(
+    conn: Connection, *, sentencia_segundos: int = 15, bloqueo_milisegundos: int = 5000
+) -> Iterator[None]:
+    """Captura NOCOUNT/LOCK_TIMEOUT y acota la espera de las sentencias ODBC.
 
     Mantiene límites previos más estrictos. El llamador conserva la gestión de su
     transacción. SQLTransact/commit no tiene garantizado ese timeout de sentencias.
     Los cursores se cierran sin usar su context manager, que puede hacer commit.
     """
+    if sentencia_segundos <= 0 or bloqueo_milisegundos < 0:
+        raise ValueError("Los límites de sesión deben ser finitos y válidos.")
     driver = None
     timeout_previo = None
     estado = None
@@ -34,7 +38,11 @@ def sesion_sql_acotada(conn: Connection) -> Iterator[None]:
             if driver is None:
                 raise SQLAlchemyError("Conexión no disponible")
             timeout_previo = driver.timeout
-            driver.timeout = min(timeout_previo, 15) if timeout_previo > 0 else 15
+            driver.timeout = (
+                min(timeout_previo, sentencia_segundos)
+                if timeout_previo > 0
+                else sentencia_segundos
+            )
             with closing(driver.cursor()) as cursor:
                 estado = cursor.execute(
                     "SELECT @@LOCK_TIMEOUT, @@OPTIONS & 512"
@@ -47,7 +55,11 @@ def sesion_sql_acotada(conn: Connection) -> Iterator[None]:
                     or estado[1] not in (0, 512)
                 ):
                     raise SQLAlchemyError("Estado de sesión no disponible")
-                bloqueo = min(estado[0], 5000) if estado[0] >= 0 else 5000
+                bloqueo = (
+                    min(estado[0], bloqueo_milisegundos)
+                    if estado[0] >= 0
+                    else bloqueo_milisegundos
+                )
                 cursor.execute(f"SET LOCK_TIMEOUT {bloqueo}")
         except ERRORES_SQL:
             _descartar(conn)
