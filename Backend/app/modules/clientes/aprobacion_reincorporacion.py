@@ -263,7 +263,7 @@ class ManejadorReincorporacion:
 
         # 5. La verificación de antecedentes se aprobó en la misma solicitud
         if datos.riesgo is not None:
-            service.aplicar_evaluacion_reincorporado(
+            service.aplicar_evaluacion(
                 conn,
                 id_cliente,
                 datos.riesgo,

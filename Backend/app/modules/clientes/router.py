@@ -120,14 +120,22 @@ router = APIRouter(
     dependencies=[
         Depends(require_auth),
         Depends(_sin_cache),
-        # Búsqueda, parecidos y ficha se auditan (CLI_CONSULTADO); el resto de lecturas, solo log
+        # Los archivos y la revelación de datos registran su propio evento.
         trazar(
             "CLI",
             "Clientes.Cliente",
             auditar=frozenset(
-                {"/clientes/busqueda", _PARECIDOS, "/clientes/{idCliente}"}
+                {
+                    "/clientes/busqueda",
+                    _PARECIDOS,
+                    "/clientes/{idCliente}",
+                    "/clientes/{idCliente}/documentos",
+                    "/clientes/{idCliente}/direcciones",
+                    "/clientes/{idCliente}/emails",
+                }
             ),
             consultas=frozenset({"/clientes/busqueda", _PARECIDOS}),
+            referenciar_fallos=False,
         ),
     ],
 )

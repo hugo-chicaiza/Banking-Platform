@@ -215,3 +215,4 @@ GET /api/v1/seguridad/certificaciones/campanas
 GET /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos
 PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion
 PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/retiro
+POST /api/v1/sistema/absorciones/{idAbsorcion}/corte

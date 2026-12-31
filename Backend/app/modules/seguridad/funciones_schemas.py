@@ -62,7 +62,8 @@ class ConfiguracionFunciones(CamelModel):
 
 
 class FuncionesGuardadas(ConfiguracionFunciones):
-    estado: Literal["GUARDADO"] = "GUARDADO"
+    revision_id: int | None = None
+    estado: Literal["GUARDADO", "PENDIENTE"] = "GUARDADO"
     cambios_aplicados: int
 
 

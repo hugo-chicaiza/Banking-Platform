@@ -6,15 +6,19 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.api.errors import problema
 from app.core.config.logs import trace_id_actual
 from app.core.database.db import cooperativa, seguridad
 from app.core.trazabilidad import SIN_TRAZA, en_traza_vigente
 from app.main import app
 from app.modules.catalogos import repository as catalogos_repo
+from app.modules.clientes import correos, gestion_documentos
 from app.modules.clientes import service as clientes_service
 from app.modules.clientes.schemas import PageCliente
 from app.modules.productos import service as productos_service
 from app.modules.seguridad import service as seguridad_service
+from app.modules.tarjetas import service as tarjetas_service
+from app.modules.transacciones import service as transacciones_service
 from tests.sesion import simular_sesion, usuario_con_roles
 
 TRAZA = {"X-Request-Id": "traza-grupo-1"}
@@ -93,6 +97,60 @@ def test_roles_y_accesos_se_auditan(cliente, monkeypatch, eventos_auditados, cap
     evento = next(e for e in eventos_auditados if e.accion == "SEG_CONSULTADO")
     assert evento.descripcion and "/api/v1/seguridad/roles" in evento.descripcion
     assert _lineas(caplog, "SEG_CONSULTA")
+
+
+@pytest.mark.parametrize(
+    ("subrecurso", "modulo", "funcion"),
+    [
+        ("documentos", gestion_documentos, "listar"),
+        ("direcciones", clientes_service, "listar_direcciones"),
+        ("emails", correos, "listar_emails"),
+    ],
+)
+def test_consulta_sensible_identifica_al_actor_y_el_cliente(
+    cliente, monkeypatch, eventos_auditados, subrecurso, modulo, funcion
+):
+    monkeypatch.setattr(modulo, funcion, lambda *args: [])
+
+    respuesta = cliente.get(f"/api/v1/clientes/10/{subrecurso}", headers=TRAZA)
+
+    assert respuesta.status_code == 200, respuesta.text
+    (evento,) = [e for e in eventos_auditados if e.accion == "CLI_CONSULTADO"]
+    assert evento.resultado == "Exitoso"
+    assert evento.id_registro == "10"
+    assert evento.sujeto == usuario_con_roles("ADMIN").id_usuario
+    assert "/clientes/{idCliente}/" + subrecurso in evento.descripcion
+    assert evento.cambios is None
+
+
+@pytest.mark.parametrize(
+    ("ruta", "modulo", "funcion", "accion"),
+    [
+        ("/tarjetas/77", tarjetas_service, "obtener_tarjeta", "TAR_CONSULTADO"),
+        (
+            "/transacciones/77",
+            transacciones_service,
+            "obtener_transaccion",
+            "TRX_CONSULTADO",
+        ),
+    ],
+)
+def test_consulta_sensible_denegada_queda_registrada_sin_datos_de_la_peticion(
+    cliente, monkeypatch, eventos_auditados, ruta, modulo, funcion, accion
+):
+    def denegar(*args, **kwargs):
+        raise problema(403, "SIN_PERMISO", "Consulta no permitida.")
+
+    monkeypatch.setattr(modulo, funcion, denegar)
+    respuesta = cliente.get("/api/v1" + ruta, headers=TRAZA)
+
+    assert respuesta.status_code == 403, respuesta.text
+    (evento,) = [e for e in eventos_auditados if e.accion == accion]
+    assert evento.resultado == "Fallido"
+    assert evento.sujeto == usuario_con_roles("ADMIN").id_usuario
+    assert evento.id_registro is None
+    assert "77" not in evento.descripcion
+    assert "motivo=SIN_PERMISO" in evento.descripcion
 
 
 def test_operacion_deja_log_de_operacion(cliente, caplog):

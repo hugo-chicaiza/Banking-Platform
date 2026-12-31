@@ -212,6 +212,22 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
     ),
     (
         "cooperativa",
+        "202612302400_par_i09_confirmacion",
+        (
+            "SELECT COUNT(*) FROM Transacciones.TipoTransaccion "
+            "WHERE CodigoTipo = 'Saldo_Apertura'"
+        ),
+    ),
+    (
+        "seguridad",
+        "202612302410_par_i09_aprobacion",
+        (
+            "SELECT COUNT(*) FROM Seguridad.TransaccionesInterfaz "
+            "WHERE CodigoTransaccion = 'PAR-ABSORCION'"
+        ),
+    ),
+    (
+        "cooperativa",
         "202612310900_gob_i01_organos",
         (
             "SELECT CASE WHEN OBJECT_ID(N'Organizacion.OrganoGobierno') IS NULL "
@@ -443,6 +459,7 @@ SIEMBRA = {
         "Seguridad.TransaccionesInterfaz": 1,
     },
     "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
+    "202612302410_par_i09_aprobacion": {"Seguridad.TransaccionesInterfaz": 1},
     "202612310910_gob_i01_eventos": {"Auditoria.TipoEvento": 8},
     "202612311010_gob_i01_comites_eventos": {"Auditoria.TipoEvento": 5},
 }

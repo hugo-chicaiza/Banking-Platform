@@ -256,3 +256,30 @@ def test_escritores_usan_el_procedimiento_encadenado():
             "INSERT Auditoria.Auditoria" not in fuente
             and "INSERT INTO Auditoria.Auditoria" not in fuente
         )
+
+
+def test_la_hora_de_la_bitacora_la_pone_la_base_en_utc():
+    from app.core.security import audit, operador
+    from app.modules.aprobaciones import auditoria, relevo
+
+    # Directo: sin hora, la pone el procedimiento
+    assert "@utc datetime2 = COALESCE(@FechaHoraUTC, SYSUTCDATETIME())" in MIGRACION
+    assert "@FechaHoraUTC" not in inspect.getsource(audit)
+    # Por la bandeja: la pone la tabla al confirmar la operación y el relevo la conserva
+    bandejas = list(
+        (Path(__file__).resolve().parents[2] / "migrations").glob(
+            "*/202611180802*.up.sql"
+        )
+    )
+    assert len(bandejas) == 2
+    for ruta in bandejas:
+        assert (
+            "FechaCreacionUTC datetime2(7) NOT NULL CONSTRAINT DF_EP_E008_Fecha "
+            "DEFAULT SYSUTCDATETIME()"
+        ) in ruta.read_text(encoding="utf-8")
+    for modulo in (auditoria, operador):
+        assert (
+            "INSERT Auditoria.EventoPendiente(IdEvento,CodigoEvento,Contenido)"
+            in inspect.getsource(modulo)
+        )
+    assert '"fecha": fila["FechaCreacionUTC"]' in inspect.getsource(relevo)
