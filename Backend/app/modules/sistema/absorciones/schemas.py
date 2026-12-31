@@ -81,4 +81,16 @@ class Simulacion(CamelModel):
     puede_confirmar: bool
 
 
+class Preparacion(CamelModel):
+    """Lo creado en esta llamada y lo que aún falta."""
+
+    clientes: int
+    cuentas: int
+    pendientes: int
+
+
+class CorteSolicitado(CamelModel):
+    id_solicitud: int
+
+
 Filas = list[dict[str, Any]]

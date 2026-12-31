@@ -11,6 +11,7 @@ from starlette.requests import Request
 
 from app.core.database.entidad import Entidad, en_entidad
 from app.modules.catalogos import motivos_reverso, propios
+from app.modules.cuentas import cierre
 from app.modules.reportes.caja import fuente_listado_transacciones
 from app.modules.transacciones.repository import registrar_motivo_reverso
 from tests.integration.test_par_i02_oficiales_sql import motor_oficial  # noqa: F401
@@ -87,6 +88,50 @@ def test_motivos_configurados_vigentes_y_protegidos(motor_oficial: Engine, monke
             ).scalar_one()
             == 4
         )
+
+
+def test_motivos_de_cierre_vigentes_por_entidad(motor_oficial: Engine, monkeypatch):  # noqa: F811
+    migracion = (
+        Path(__file__).resolve().parents[2]
+        / "migrations/cooperativa/202612281710_par_i02_catalogos_propios.up.sql"
+    )
+    with motor_oficial.connect().execution_options(
+        isolation_level="AUTOCOMMIT"
+    ) as conn:
+        conn.exec_driver_sql(
+            "DECLARE @b sysname=DB_NAME(); EXEC sys.sp_set_session_context N'migration_database',@b"
+        )
+        conn.exec_driver_sql(migracion.read_text(encoding="utf-8"))
+
+    fecha = date(2026, 12, 31)
+    monkeypatch.setattr(propios, "hoy", lambda: fecha)
+    administrador = usuario_con_roles("ADMIN")
+    peticion = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    with en_entidad(Entidad(41)):
+        with motor_oficial.connect() as conn:
+            catalogo = propios.crear(
+                propios.NuevoCatalogoPropio(codigo="motivos-cierre", nombre="Cierre"),
+                administrador,
+                conn,
+                peticion,
+            )
+        for codigo, inicio in (("VIGENTE", fecha), ("FUTURO", date(2027, 1, 1))):
+            with motor_oficial.connect() as conn:
+                propios.versionar(
+                    catalogo.id_catalogo,
+                    propios.NuevoValorPropio(
+                        codigo=codigo, nombre=codigo, vigencia_desde=inicio
+                    ),
+                    administrador,
+                    conn,
+                    peticion,
+                )
+        with motor_oficial.connect() as conn:
+            assert [m.codigo for m in cierre.motivos_disponibles(conn, fecha)] == [
+                "VIGENTE"
+            ]
+    with en_entidad(Entidad(42)), motor_oficial.connect() as conn:
+        assert cierre.motivos_disponibles(conn, fecha) == []
 
 
 def test_trx01_lee_el_motivo_persistido_en_sql_server(motor_oficial: Engine):  # noqa: F811

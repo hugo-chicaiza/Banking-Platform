@@ -42,7 +42,7 @@ def test_emision_inserta_solicitada_con_fecha_de_solicitud():
 def test_guardar_pan_seguro_usa_tabla_versionada_sin_pruebas():
     conn = MagicMock()
 
-    repository.guardar_pan_seguro(conn, 301, b"\x01\x02", "SIM-PAN-01", "tok_prueba")
+    repository.guardar_pan_seguro(conn, 301, b"\x01\x02", "SIM-PAN-01", "tok_prueba", 2)
 
     sql, params = conn.execute.call_args.args
     texto = str(sql)
@@ -55,7 +55,7 @@ def test_guardar_pan_seguro_usa_tabla_versionada_sin_pruebas():
         "token": "tok_prueba",
         "cifrado": b"\x01\x02",
         "referencia": "SIM-PAN-01",
-        "version": 1,
+        "version": 2,
     }
 
 

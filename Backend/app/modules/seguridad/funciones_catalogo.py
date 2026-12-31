@@ -674,6 +674,7 @@ FUNCIONES = (
                 "/subproductos/{id_sub}/condiciones",
             )
         )
+        + (("GET", G + "/canales/{id_canal}/productos"),)
         + _lecturas_personales(_CAMPOS_PRODUCTO),
         "/productos",
     ),

@@ -33,6 +33,7 @@ VALORES = {
     "TRX_INUSUAL_MINIMO_HISTORIAL": "5",
     "TRX_INUSUAL_MONTO_MINIMO": "500",
     "TRX_INUSUAL_MONTO_SIN_HISTORIAL": "300",
+    "TRX_INUSUAL_CANTIDAD_MINIMA": "10",
     "TRX_INUSUAL_PLAZO_HORAS": "24",
 }
 MIGRACIONES = Path(__file__).parents[2] / "migrations"
@@ -70,6 +71,11 @@ def _datos() -> TransferenciaVentanilla:
     )
 
 
+def _dia(monkeypatch, monto: int = 0, cantidad: int = 0) -> None:
+    dia = inusuales.Dia(Decimal(monto), cantidad)
+    monkeypatch.setattr(inusuales, "_del_dia", MagicMock(return_value=dia))
+
+
 @pytest.fixture
 def regla(monkeypatch):
     """La regla con su perfil fijado; devuelve el doble que crea la reserva."""
@@ -80,9 +86,11 @@ def regla(monkeypatch):
         inusuales.cuentas_repo, "obtener_titular_cuenta", MagicMock(return_value=12)
     )
     monkeypatch.setattr(
-        inusuales, "perfil", MagicMock(return_value=inusuales.Perfil(8, Decimal(200)))
+        inusuales,
+        "perfil",
+        MagicMock(return_value=inusuales.Perfil(8, Decimal(200), 8)),
     )
-    monkeypatch.setattr(inusuales, "_acumulado", MagicMock(return_value=Decimal(0)))
+    _dia(monkeypatch)
     monkeypatch.setattr(inusuales.retenciones, "cuenta", MagicMock(return_value={}))
     monkeypatch.setattr(inusuales.entidad, "id_actual", lambda: 1)
     monkeypatch.setattr(inusuales.eventos, "operacion_por_confirmar", MagicMock())
@@ -108,8 +116,24 @@ def _conn() -> MagicMock:
 )
 def test_limite_segun_el_historial(regla, cantidad, promedio, limite):
     config = inusuales.configuracion(MagicMock(), AHORA.date())
-    perfil = inusuales.Perfil(cantidad, Decimal(promedio))
+    perfil = inusuales.Perfil(cantidad, Decimal(promedio), 1)
     assert inusuales._limite(perfil, config) == Decimal(limite)
+
+
+@pytest.mark.parametrize(
+    ("cantidad", "dias", "limite"),
+    [
+        (0, 0, 10),  # sin historial no hay división
+        (4, 1, 10),  # historial insuficiente: rige solo el mínimo
+        (20, 20, 10),  # promedio bajo: el mínimo protege
+        (60, 5, 60),  # 5 veces 12 por día
+        (22, 7, 15),  # 15,71 se trunca
+    ],
+)
+def test_limite_de_cantidad_segun_el_historial(regla, cantidad, dias, limite):
+    config = inusuales.configuracion(MagicMock(), AHORA.date())
+    perfil = inusuales.Perfil(cantidad, Decimal(1), dias)
+    assert inusuales._limite_cantidad(perfil, config) == limite
 
 
 def test_solo_se_retiene_por_encima_del_limite(regla):
@@ -128,9 +152,46 @@ def test_solo_se_retiene_por_encima_del_limite(regla):
 
 
 def test_lo_enviado_en_el_dia_suma(regla, monkeypatch):
-    monkeypatch.setattr(inusuales, "_acumulado", MagicMock(return_value=Decimal(900)))
+    _dia(monkeypatch, monto=900)
     assert inusuales.retener(_conn(), _orden("100")) is None
     assert inusuales.retener(_conn(), _orden("101")) is not None
+
+
+def test_en_el_limite_de_cantidad_pasa_y_uno_mas_se_retiene(regla, monkeypatch):
+    _, reserva = regla
+    _dia(monkeypatch, cantidad=9)  # con la actual, 10
+    assert inusuales.retener(_conn(), _orden("1")) is None
+    reserva.assert_not_called()
+
+    _dia(monkeypatch, cantidad=10)
+    conn = _conn()
+    assert inusuales.retener(conn, _orden("1")) is not None
+    fila = conn.execute.call_args.args[1]
+    # Retenida solo por cantidad: el monto queda bajo su límite
+    assert (fila["cantidad_dia"], fila["limite_cantidad"]) == (11, 10)
+    assert (fila["acumulado"], fila["limite"]) == (1, 1000)
+
+
+def test_retenida_por_monto_tambien_guarda_la_cantidad(regla):
+    conn = _conn()
+    assert inusuales.retener(conn, _orden("5000")) is not None
+    fila = conn.execute.call_args.args[1]
+    assert (fila["cantidad_dia"], fila["limite_cantidad"]) == (1, 10)
+
+
+def test_sin_el_parametro_de_cantidad_no_pasa_nada(regla, monkeypatch):
+    valores, reserva = regla
+
+    def valor(_conn, clave, _fecha):
+        if clave == "TRX_INUSUAL_CANTIDAD_MINIMA":
+            raise problema(404, "PARAMETRO_NO_ENCONTRADO", "No.")
+        return valores[clave]
+
+    monkeypatch.setattr(inusuales, "valor", valor)
+    with pytest.raises(HTTPException, match="CONFIGURACION_INCOMPLETA") as error:
+        inusuales.retener(_conn(), _orden("1"))
+    assert error.value.status_code == 503
+    reserva.assert_not_called()
 
 
 def test_entre_cuentas_propias_no_calcula_nada(regla, monkeypatch):
@@ -169,7 +230,11 @@ def test_configuracion_invalida_detiene_la_operacion(regla, clave, malo):
 
 @pytest.mark.parametrize(
     ("clave", "malo"),
-    [("TRX_INUSUAL_VENTANA_DIAS", "1"), ("TRX_INUSUAL_PLAZO_HORAS", "1.5")],
+    [
+        ("TRX_INUSUAL_VENTANA_DIAS", "1"),
+        ("TRX_INUSUAL_PLAZO_HORAS", "1.5"),
+        ("TRX_INUSUAL_CANTIDAD_MINIMA", "10.5"),
+    ],
 )
 def test_plazos_que_no_sirven_se_rechazan(regla, clave, malo):
     regla[0][clave] = malo
@@ -351,6 +416,10 @@ def test_la_funcion_y_la_tarea_nacen_apagadas():
     assert "TRX_VENCER_INUSUALES" in TAREAS
     valores = (
         MIGRACIONES / "cooperativa/202612291601_trx_operacion_inusual_valores.up.sql"
+    ).read_text("utf-8")
+    valores += (
+        MIGRACIONES
+        / "cooperativa/202612311201_trx_operacion_inusual_frecuencia_valores.up.sql"
     ).read_text("utf-8")
     seguridad = (
         MIGRACIONES / "seguridad/202612291602_trx_operacion_inusual.up.sql"

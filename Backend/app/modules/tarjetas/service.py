@@ -469,7 +469,12 @@ def _emitir(
         finally:
             del pan
         repository.guardar_pan_seguro(
-            conn_seguridad, id_tarjeta, cifrado, referencia, token_tarjeta
+            conn_seguridad,
+            id_tarjeta,
+            cifrado,
+            referencia,
+            token_tarjeta,
+            hsm.version_pan,
         )
         # Si algo falla desde aquí, crear_tarjeta borra el PAN (no-op si no llegó al commit)
         custodiado.append(id_tarjeta)
@@ -1030,7 +1035,8 @@ def _validar_estado(
         raise problema(422, "MOTIVO_REQUERIDO", "Seleccione un motivo de bloqueo.")
     if (
         datos.codigo_motivo is not None
-        and repository.motivo_estado(conn, datos.codigo_motivo) is None
+        and datos.codigo_motivo
+        not in repository.motivos_estado_vigentes(conn, ciclo.hoy())
     ):
         raise problema(422, "MOTIVO_INVALIDO", "El motivo de estado no es válido.")
 

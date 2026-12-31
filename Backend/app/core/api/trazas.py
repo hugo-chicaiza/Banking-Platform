@@ -68,6 +68,7 @@ def trazar(
     *,
     auditar: bool | frozenset[str] = False,
     consultas: frozenset[str] = frozenset(),
+    referenciar_fallos: bool = True,
 ) -> DependsParam:
     """Dependencia de router. `auditar`: todas las consultas (True) o solo esas rutas.
     `consultas`: rutas POST que solo leen (búsquedas). Cada ruta se compara con el final
@@ -91,6 +92,7 @@ def trazar(
             ruta=ruta,
             ip=ip_cliente(request.scope),
             id_registro=_id_registro(request),
+            referenciar_fallos=referenciar_fallos,
             estado=estado,
         )
 
@@ -107,6 +109,7 @@ def _cierre(
     ruta: str,
     ip: str,
     id_registro: str | None,
+    referenciar_fallos: bool,
     estado: dict[str, Any],
 ) -> Callable[[int], None]:
     def cerrar(status: int) -> None:
@@ -125,18 +128,22 @@ def _cierre(
         )
         if accion is None:
             return
-        descripcion = f"usuario={usuario.id_usuario} {metodo} {ruta}"
+        # El cierre de la traza no abre otra conexión para resolver al actor.
+        interno = usuario.interno(solo_si_leido=True)
+        descripcion = f"{metodo} {ruta}"
+        if not exitoso:
+            descripcion += f" motivo={motivo}"
+        if interno is None:
+            descripcion += f" usuario={usuario.id_usuario}"
         audit.registrar(
             audit.EventoAuditoria(
                 accion=accion,
                 tabla=tabla,
-                id_registro=id_registro,
+                id_registro=id_registro if exitoso or referenciar_fallos else None,
                 resultado="Exitoso" if exitoso else "Fallido",
-                usuario=None,
+                usuario=interno,
                 ip=ip,
-                descripcion=descripcion
-                if exitoso
-                else f"{descripcion} motivo={motivo}",
+                descripcion=descripcion,
                 roles=usuario.roles_texto(),
                 agencia=_agencia(usuario),
                 sesion=getattr(usuario, "id_sesion", None),

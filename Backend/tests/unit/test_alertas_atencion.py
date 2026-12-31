@@ -134,6 +134,10 @@ def test_queda_auditada_sin_el_comentario(api, motor):
     _ok(_pedir(api, SUYA, "atender", comentario="Texto libre"))
     (evento,) = _auditados(motor)
     assert (evento["idObjetivo"], evento["correlacion"]) == ("1", "traza-849")
+    # El relevo busca el usuario interno con el sujeto
+    assert (evento["sujeto"], evento["resultado"]) == ("user_prueba", "Exitoso")
+    assert evento["codigo"] == "NOT_ALERTA_NEGOCIO_ACTUALIZADA"
+    assert evento["tablaAfectada"] == "Notificaciones.AlertaNegocio"
     assert evento["cambios"]["antes"]["Estado"] == "Pendiente"
     assert evento["cambios"]["despues"]["Estado"] == "Atendida"
     assert "Texto libre" not in json.dumps(evento, ensure_ascii=False)

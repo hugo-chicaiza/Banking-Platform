@@ -292,6 +292,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
             "tipos-credito",
             "tipos-movimiento-caja",
             "tipos-retencion",
+            "motivos-estado-tarjeta/vigentes",
         )
     },
     ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR",),
@@ -1261,6 +1262,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
     ),
     ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"): ("ADMIN",),
+    ("GET", "/api/v1/catalogos/canales/{id_canal}/productos"): PERMISOS[
+        "prd-consultar"
+    ],
     ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"): (
         "ADMIN",
         "ASESOR",
@@ -1445,6 +1449,11 @@ ROLES_POR_RUTA.update(
             "ADMIN",
             "CONTADOR",
         ),
+        ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/preparacion"): ("ADMIN",),
+        ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/corte"): (
+            "ADMIN",
+            "CONTADOR",
+        ),
         ("GET", "/api/v1/sistema/absorciones/{idAbsorcion}/simulacion"): (
             "ADMIN",
             "CONTADOR",
@@ -1565,6 +1574,13 @@ ROLES_POR_RUTA.update(
         ("PUT", "/api/v1/seguridad/pestanas/configuracion"): ("ADMIN",),
         ("GET", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
+        ("GET", "/api/v1/seguridad/politicas"): ("ADMIN",),
+        ("POST", "/api/v1/seguridad/politicas"): ("ADMIN",),
+        ("GET", "/api/v1/seguridad/revisiones"): ("ADMIN", "SUPERVISOR"),
+        ("POST", "/api/v1/seguridad/revisiones/{identificador}/{decision}"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
         ("POST", "/api/v1/seguridad/certificaciones/campanas"): ("ADMIN",),
         ("GET", "/api/v1/seguridad/certificaciones/campanas"): AUTH,
         (
@@ -1839,7 +1855,11 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
 
         usuario = replace(usuario, permisos=("trx-reversar",))
         monkeypatch.setattr(motivos_reverso, "actual", lambda: Entidad(41))
-    if ruta[1].startswith("/api/v1/catalogos/canales/{id_canal}/horario"):
+    if ruta[1] in {
+        "/api/v1/catalogos/canales/{id_canal}/horario",
+        "/api/v1/catalogos/canales/{id_canal}/horario/{dia}",
+        "/api/v1/catalogos/canales/{id_canal}/productos",
+    }:
         from app.core.database.entidad import Entidad
         from app.modules.catalogos import horario_canal
 
@@ -1923,6 +1943,22 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             ),
         )
         monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
+    if ruta == ("POST", "/api/v1/sistema/absorciones/{idAbsorcion}/corte"):
+        from app.modules.aprobaciones import identidad
+
+        usuario = replace(
+            usuario,
+            id_organizacion="org_prueba",
+            id_agencia="001",
+            id_agencias=("001",),
+        )
+        monkeypatch.setattr(
+            identidad,
+            "vigente",
+            lambda sujeto, org: identidad.Actor(
+                sujeto, org, "001", 1, ("ADMIN", "CONTADOR"), frozenset(), ("001",)
+            ),
+        )
     if ruta in _ESCRIBEN_COMUNES:
         monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:
@@ -2143,11 +2179,16 @@ def test_403_auditado_con_el_usuario_vinculado(client, eventos_auditados, monkey
     r = client.get("/api/v1/tarjetas/1/historial?fechaDesde=2026-01-01")
 
     assert r.status_code == 403
-    evento = eventos_auditados[-1]
-    assert evento.usuario == 12
-    # Sin query string: puede traer datos personales
-    assert "fechaDesde" not in evento.descripcion
-    assert "usuario=" not in evento.descripcion
+    assert sorted(e.accion for e in eventos_auditados) == [
+        "ACCESO_DENEGADO",
+        "TAR_CONSULTADO",
+    ]
+    for evento in eventos_auditados:
+        assert evento.usuario == 12
+        assert evento.resultado == "Fallido"
+        # Sin query string ni identificador externo redundante.
+        assert "fechaDesde" not in evento.descripcion
+        assert "usuario=" not in evento.descripcion
 
 
 def test_403_de_usuario_sin_vinculo_registra_su_id_de_workos(client, eventos_auditados):

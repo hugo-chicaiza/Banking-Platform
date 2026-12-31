@@ -176,6 +176,11 @@ def autorizar_operacion(request: Request, usuario: Usuario) -> bool:
     autorizacion = efectivos(usuario)
     if id_ not in autorizacion.funciones:
         raise problema(403, "FUNCION_NO_AUTORIZADA", "No tiene acceso a esta función.")
+    if segregacion.activa() and "ADMIN" not in usuario.roles:
+        from app.modules.seguridad.politicas import aplicar
+
+        with get_engine("seguridad").connect() as conn:
+            aplicar(conn, request, usuario, id_)
     request.state.funcion_autorizada = (id_, usuario.id_usuario)
     return True
 
@@ -254,6 +259,8 @@ def guardar(
     actor: Usuario,
     id_actor: int,
     ip: str | None,
+    *,
+    revision_id: int | None = None,
 ) -> FuncionesGuardadas:
     if "ADMIN" not in actor.roles or actor.interno() != id_actor:
         raise problema(
@@ -309,6 +316,23 @@ def guardar(
             roles_editados = {c.rol for c in datos.cambios}
             _validar_dependencias(nuevas, roles_editados)
             segregacion.validar_edicion(conn, anteriores, nuevas, roles_editados)
+            if segregacion.activa():
+                from app.modules.seguridad.revision import revisar
+
+                pendiente = revisar(
+                    conn, datos, id_actor, anteriores, nuevas, revision_id
+                )
+                if pendiente is not None:
+                    return FuncionesGuardadas(
+                        **_configuracion(anteriores).model_dump(),
+                        cambios_aplicados=0,
+                        estado="PENDIENTE",
+                        revision_id=pendiente,
+                    )
+            elif revision_id is not None:
+                raise problema(
+                    409, "POLITICA_INACTIVA", "No se puede firmar sin política."
+                )
             for cambio in datos.cambios:
                 clave = (cambio.funcion, cambio.rol)
                 antes, despues = anteriores.get(clave), nuevas.get(clave)
