@@ -27,6 +27,7 @@ from app.modules.notificaciones.plantillas import EVENTOS, Contexto, valores
 from app.modules.organizacion import repository as organizacion
 
 CUENTA = "4010000012345678"
+AHORA = datetime(2026, 12, 30, 9, 5)
 _MOVIMIENTO = {
     "IdCliente": 11,
     "NumeroCuenta": CUENTA,
@@ -81,6 +82,7 @@ def test_el_movimiento_dice_lo_necesario_y_oculta_la_cuenta(guardados):
     assert aviso.vias == 2
     for dato in ("$50.00", "terminada en 5678", "28/12/2026 a las 10:15", "DEP-000123"):
         assert dato in aviso.texto
+    assert aviso.texto.startswith("Transacción exitosa. Depósito en efectivo: se ")
     assert CUENTA not in aviso.texto + aviso.asunto
     assert aviso.texto.endswith(
         "Si no reconoce esta operación, comuníquese de inmediato con "
@@ -98,7 +100,54 @@ def test_el_movimiento_dice_lo_necesario_y_oculta_la_cuenta(guardados):
 )
 def test_debito_y_reverso(guardados, cambios, evento):
     eventos.movimiento(_conn_movimiento(**cambios), 9)
-    assert guardados.avisos[0].evento == evento
+    (aviso,) = guardados.avisos
+    assert aviso.evento == evento
+    assert aviso.texto.startswith("Transacción exitosa. ")
+
+
+def test_un_rechazo_no_dice_transaccion_exitosa(guardados):
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = (
+        _MOVIMIENTO
+    )
+    eventos.rechazo(conn, 9)
+    (aviso,) = guardados.avisos
+    assert aviso.texto.startswith("Se rechazó la operación")
+    assert "exitosa" not in aviso.texto
+
+
+@pytest.mark.parametrize(
+    "avisar,texto",
+    [
+        (
+            lambda c: eventos.pin_cambiado(c, 9, "PIN:1"),
+            "se cambió la clave de su tarjeta terminada en 4444.",
+        ),
+        (
+            lambda c: eventos.autorizado(c, 11, 7, alta=True),
+            "se agregó una persona autorizada en su cuenta terminada en 4444.",
+        ),
+        (
+            lambda c: eventos.autorizado(c, 11, 7, alta=False),
+            "se retiró una persona autorizada en su cuenta terminada en 4444.",
+        ),
+    ],
+)
+def test_un_cambio_de_seguridad_dice_fecha_y_hora(guardados, avisar, texto):
+    def ejecutar(sql, _parametros=None):
+        leido = MagicMock()
+        es_hora = "SA Pacific Standard Time" in str(sql)
+        leido.scalar_one.return_value = AHORA if es_hora else CUENTA[:-4] + "4444"
+        leido.one.return_value = SimpleNamespace(
+            IdCliente=11, NumeroEnmascarado="411111******4444"
+        )
+        return leido
+
+    conn = MagicMock()
+    conn.execute.side_effect = ejecutar
+    avisar(conn)
+    (aviso,) = guardados.avisos
+    assert aviso.texto.startswith(f"El 30/12/2026 a las 09:05 {texto} ")
 
 
 def test_un_movimiento_trae_los_datos_que_exige_su_plantilla(guardados):
@@ -133,10 +182,11 @@ def test_un_vencimiento_ya_avisado_se_omite(guardados):
 
 def _conn_datos(anterior):
     conn = MagicMock()
-    ultimo, fila = MagicMock(), MagicMock()
+    ultimo, hora, fila = MagicMock(), MagicMock(), MagicMock()
     ultimo.scalar_one.return_value = 40
+    hora.scalar_one.return_value = AHORA
     fila.one.return_value = SimpleNamespace(IdHistorial=40, ValorAnterior=anterior)
-    conn.execute.side_effect = [ultimo, fila]
+    conn.execute.side_effect = [ultimo, hora, fila]
     return conn
 
 
@@ -151,6 +201,7 @@ def test_cambio_de_correo_avisa_al_vigente_y_al_anterior(guardados, monkeypatch)
     for aviso in guardados.avisos:
         assert aviso.categoria == "SEGURIDAD"
         assert "correo electrónico" in aviso.texto and "@" not in aviso.texto
+        assert aviso.texto.startswith("El 30/12/2026 a las 09:05 se actualizaron ")
 
 
 @pytest.mark.parametrize("anterior", [None, "", "x@anonimizado.invalid"])
