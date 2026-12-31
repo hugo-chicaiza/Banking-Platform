@@ -27,9 +27,9 @@ pytestmark = lab.pytestmark
 
 _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 _ORDEN = (
-    "cooperativa/202612311200_gob_i03_aportes_automaticos",
-    "cooperativa/202612311201_gob_i03_requisitos_aportes",
-    "seguridad/202612311202_gob_i03_tarea_eventos",
+    "cooperativa/202612311600_gob_i03_aportes_automaticos",
+    "cooperativa/202612311601_gob_i03_requisitos_aportes",
+    "seguridad/202612311602_gob_i03_tarea_eventos",
 )
 HOY = date(2027, 1, 15)
 _ESQUEMAS = (

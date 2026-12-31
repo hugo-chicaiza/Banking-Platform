@@ -1,6 +1,6 @@
 -- multientidad: una-vez
 /* GOB-I03 (#1027) · Autorización del aporte automático, sus cobros por período y el tipo de
-   transacción. No mueve dinero: la tarea que cobra nace inactiva (seguridad/202612311202) y
+   transacción. No mueve dinero: la tarea que cobra nace inactiva (seguridad/202612311602) y
    exige la plantilla contable APORTE_DESDE_AHORRO, que se aprueba aparte. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;

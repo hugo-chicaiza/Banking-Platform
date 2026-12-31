@@ -37,8 +37,8 @@ Pendiente: los cargos. `requisitos_aportes.faltantes` ya los evalúa, pero nadie
 
 Va después de GOB-I02. Aplique las migraciones antes que el código:
 
-1. `cooperativa/202612311200_gob_i03_aportes_automaticos`
-2. `cooperativa/202612311201_gob_i03_requisitos_aportes`
-3. `seguridad/202612311202_gob_i03_tarea_eventos`
+1. `cooperativa/202612311600_gob_i03_aportes_automaticos`
+2. `cooperativa/202612311601_gob_i03_requisitos_aportes`
+3. `seguridad/202612311602_gob_i03_tarea_eventos`
 
 La tarea nace inactiva. Para encenderla, apruebe antes la plantilla `APORTE_DESDE_AHORRO` en cada entidad y ponga `Sistema.Tarea.Estado = 'A'`.
