@@ -354,6 +354,14 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Organizacion.SegmentoEntidad",
         ),
     ),
+    "gobierno": (
+        "Consejos y representantes",
+        (
+            "Organizacion.DignidadGobierno",
+            "Organizacion.MiembroGobierno",
+            "Organizacion.OrganoGobierno",
+        ),
+    ),
     "tarea": (
         "Tarea programada",
         (

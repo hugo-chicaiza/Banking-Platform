@@ -473,6 +473,14 @@ entidad POST /api/v1/organizacion/entidad
 entidad POST /api/v1/organizacion/entidad/operacion-terceros
 entidad GET /api/v1/organizacion/entidad/segmentos
 entidad POST /api/v1/organizacion/entidad/segmentos
+entidad GET /api/v1/organizacion/gobierno
+entidad POST /api/v1/organizacion/gobierno/organos
+entidad POST /api/v1/organizacion/gobierno/miembros
+entidad POST /api/v1/organizacion/gobierno/miembros/{id_miembro}/registro
+entidad POST /api/v1/organizacion/gobierno/miembros/{id_miembro}/cese
+entidad POST /api/v1/organizacion/gobierno/miembros/{id_miembro}/anulacion
+entidad POST /api/v1/organizacion/gobierno/miembros/{id_miembro}/dignidades
+entidad POST /api/v1/organizacion/gobierno/dignidades/{id_dignidad}/cese
 entidad POST /api/v1/organizacion/ocupaciones
 entidad PATCH /api/v1/organizacion/ocupaciones/{id_ocupacion}
 entidad GET /api/v1/organizacion/organigrama
