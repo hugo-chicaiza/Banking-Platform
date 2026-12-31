@@ -1,8 +1,9 @@
 """#845 · Transferencias inusuales retenidas hasta que el cliente responda, en SQL Server real.
 
 Base desechable con el núcleo, el autorizador, la numeración, las retenciones y los avisos
-reales, y las migraciones 202612291600 a 202612291602 con su aislamiento por entidad. Se
-reemplazan el motor contable, el calendario y las reglas de otros módulos (socios, matriz).
+reales, y las migraciones 202612291600 a 202612291602, 202612311200 y 202612311201 con su
+aislamiento por entidad. Se reemplazan el motor contable, el calendario y las reglas de otros
+módulos (socios, matriz).
 Corre igual que test_notificaciones_sql.py: workflow "SQL aislado E6" o NOT_SQL_LOCAL=1.
 """
 
@@ -57,6 +58,10 @@ __all__ = ["_EN_CI", "pytestmark"]
 _TABLA_MIGRACION = "cooperativa/202612291600_trx_operacion_inusual"
 _VALORES = "cooperativa/202612291601_trx_operacion_inusual_valores"
 _CATALOGOS = "seguridad/202612291602_trx_operacion_inusual"
+_FRECUENCIA = "cooperativa/202612311200_trx_operacion_inusual_frecuencia"
+_FRECUENCIA_VALORES = (
+    "cooperativa/202612311201_trx_operacion_inusual_frecuencia_valores"
+)
 _ID = "IdEntidad smallint NOT NULL DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))"
 _CAJERO, _JORNADA, _CANAL = 1, 55, 4
 _TERCERO, _DESTINO, _NUMERO_DESTINO = 12, 3, "4010000000003333"
@@ -306,13 +311,20 @@ def motor():
                 _crear(conn)
             for ruta in (_ENVIOS, _ANTERIOR, _PLANTILLAS):
                 _migrar(motor, ruta, "up")
-            orden = (_TABLA_MIGRACION, _VALORES, _CATALOGOS)
+            orden = (
+                _TABLA_MIGRACION,
+                _VALORES,
+                _CATALOGOS,
+                _FRECUENCIA,
+                _FRECUENCIA_VALORES,
+            )
             # Repetibles, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
                 for ruta in reversed(orden) if paso == "down" else orden:
                     _migrar(motor, ruta, paso)
             with entidad.en_entidad(entidad.Entidad(2)):
                 _migrar(motor, _VALORES, "up")
+                _migrar(motor, _FRECUENCIA_VALORES, "up")
             yield motor
             motor.dispose()
         finally:
@@ -714,6 +726,249 @@ def test_un_parametro_invalido_detiene_la_operacion(motor, valor):
         _parametro(motor, "TRX_INUSUAL_MULTIPLO", "5")
     assert codigo == "CONFIGURACION_INCOMPLETA"
     assert _saldos(motor, socio.id_cuenta) == (20000, 0)
+
+
+# --- Frecuencia --------------------------------------------------------------------
+
+_POR_CANTIDAD = (
+    "SELECT COUNT(*) FROM Transacciones.OperacionInusual WHERE Acumulado <= Limite"
+)
+
+
+@pytest.fixture
+def sin_rastro(motor):
+    """Las retenidas solo por cantidad impiden la reversa: no quedan para otras pruebas."""
+    yield
+    _ejecutar(
+        motor, "DELETE FROM Transacciones.OperacionInusual WHERE Acumulado <= Limite"
+    )
+
+
+def _envios_de_hoy(motor, socio: Socio, cantidad: int, **extra) -> None:
+    for _ in range(cantidad):
+        _pasada(motor, socio.id_cuenta, 1, timedelta(hours=1), **extra)
+
+
+def test_la_undecima_del_dia_espera_al_cliente(motor, sin_rastro):
+    socio = _socio(motor)
+    for _ in range(10):
+        assert isinstance(_transferir(motor, socio, 1)[0], Comprobante)
+    id_operacion = _retenida(motor, socio, 1)
+    fila = _operacion(motor, id_operacion)
+    assert (fila.CantidadDia, fila.LimiteCantidad) == (11, 10)
+    assert (fila.Acumulado, fila.Limite) == (11, 300)
+    assert _saldos(motor, socio.id_cuenta) == (19990, 1)
+    cambios = _evento_de(motor, id_operacion, "TRX_INUSUAL_RETENIDA")["cambios"]
+    assert (cambios["cantidadDia"], cambios["limiteCantidad"]) == (11, 10)
+
+
+def test_los_dias_con_actividad_son_tramos_de_24_horas(motor):
+    socio = _socio(motor)
+    real = _ahora(motor)
+    ahora = real.replace(hour=12, minute=0, second=0, microsecond=0)
+    base = ahora - timedelta(days=10)  # mediodía: ahí empieza un tramo
+
+    def pasada(horas: int) -> None:
+        _pasada(motor, socio.id_cuenta, 1, real - (base + timedelta(hours=horas)))
+
+    def dias() -> int:
+        with motor.connect() as conn:
+            return inusuales.perfil(conn, socio.id_cliente, ahora, 90).dias_activos
+
+    assert dias() == 0
+    pasada(11)  # 23:00
+    pasada(13)  # 01:00 del día siguiente, mismo tramo
+    assert dias() == 1
+    pasada(25)  # 13:00 de ese mismo día: otro tramo
+    assert dias() == 2
+
+
+def test_quien_envia_seguido_tiene_un_limite_mayor(motor, sin_rastro):
+    socio = _socio(motor)
+    for dias in (10, 20):
+        for _ in range(3):
+            _pasada(motor, socio.id_cuenta, 1, timedelta(days=dias, hours=12))
+    _envios_de_hoy(motor, socio, 14)
+    # 5 veces 3 envíos por día con actividad
+    assert isinstance(_transferir(motor, socio, 1)[0], Comprobante)
+    fila = _operacion(motor, _retenida(motor, socio, 1))
+    assert (fila.PerfilCantidad, fila.CantidadDia, fila.LimiteCantidad) == (6, 16, 15)
+
+
+def test_cuenta_lo_pendiente_pero_no_lo_que_el_cliente_ya_confirmo(motor, sin_rastro):
+    socio = _socio(motor)
+    _envios_de_hoy(motor, socio, 8)
+    primera = _retenida(motor, socio, 5000)
+    # El monto pendiente ya no debe decidir: desde aquí solo manda la cantidad
+    _parametro(motor, "TRX_INUSUAL_MONTO_SIN_HISTORIAL", "10000")
+    try:
+        # 8 enviadas, 1 pendiente y esta: 10
+        assert isinstance(_transferir(motor, socio, 1)[0], Comprobante)
+        segunda = _retenida(motor, socio, 1)
+        assert _operacion(motor, segunda).CantidadDia == 11
+        _rechazar(motor, segunda, socio.id_cliente)
+        _confirmar(motor, primera, socio.id_cliente)
+        # La confirmada no cuenta: vuelven a ser 10
+        assert isinstance(_transferir(motor, socio, 1)[0], Comprobante)
+    finally:
+        _parametro(motor, "TRX_INUSUAL_MONTO_SIN_HISTORIAL", "300")
+
+
+def test_una_pendiente_vencida_no_cuenta(motor):
+    socio = _socio(motor)
+    _envios_de_hoy(motor, socio, 9)
+    id_operacion = _retenida(motor, socio, 5000)
+    _vencida(motor, id_operacion)
+    try:
+        assert isinstance(_transferir(motor, socio, 1)[0], Comprobante)
+    finally:
+        cliente.vencer_pendientes()
+
+
+def test_los_envios_entre_cuentas_propias_no_cuentan(motor, sin_rastro):
+    socio = _socio(motor)
+    propia = _cuenta(motor, socio.id_cliente, 0)
+    _envios_de_hoy(motor, socio, 9)
+    _envios_de_hoy(motor, socio, 5, destino=propia)
+    assert isinstance(_transferir(motor, socio, 1)[0], Comprobante)
+    assert _operacion(motor, _retenida(motor, socio, 1)).CantidadDia == 11
+
+
+def test_dos_ordenes_a_la_vez_en_el_limite_solo_una_pasa(motor, sin_rastro):
+    socio = _socio(motor)
+    _envios_de_hoy(motor, socio, 9)
+    resultados = _a_la_vez(*[lambda: _transferir(motor, socio, 1)] * 2)
+    assert not any(isinstance(r, Exception) for r in resultados), resultados
+    tipos = sorted(type(r[0]).__name__ for r in resultados)  # type: ignore[index]
+    assert tipos == ["Comprobante", "OperacionPendiente"]
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        "CantidadDia = NULL",
+        "LimiteCantidad = NULL",
+        "CantidadDia = NULL, LimiteCantidad = NULL",
+        "CantidadDia = LimiteCantidad",
+    ],
+)
+def test_la_base_rechaza_una_retencion_sin_motivo(motor, sin_rastro, cambio):
+    socio = _socio(motor)
+    _envios_de_hoy(motor, socio, 10)
+    id_operacion = _retenida(motor, socio, 1)
+    with pytest.raises(DBAPIError, match="CK_OperacionInusual_Perfil"):
+        _ejecutar(
+            motor,
+            f"UPDATE Transacciones.OperacionInusual SET {cambio} "
+            "WHERE IdOperacion = :id",
+            id=id_operacion,
+        )
+
+
+@pytest.mark.parametrize("columna", ["CantidadDia", "LimiteCantidad"])
+def test_la_cantidad_y_su_limite_van_juntos(motor, columna):
+    id_operacion = _retenida(motor, _socio(motor), 5000)
+    with pytest.raises(DBAPIError, match="CK_OperacionInusual_Perfil"):
+        _ejecutar(
+            motor,
+            f"UPDATE Transacciones.OperacionInusual SET {columna} = NULL "
+            "WHERE IdOperacion = :id",
+            id=id_operacion,
+        )
+
+
+def test_la_migracion_convive_con_retenidas_por_monto(motor):
+    """Se revierte y se aplica con filas guardadas; quedan como las del backend anterior."""
+    assert not _uno(motor, _POR_CANTIDAD)
+    socio = _socio(motor)
+    id_operacion = _retenida(motor, socio, 5000)
+    try:
+        for id_entidad in (1, 2):
+            with entidad.en_entidad(entidad.Entidad(id_entidad)):
+                _migrar(motor, _FRECUENCIA_VALORES, "down")
+        _migrar(motor, _FRECUENCIA, "down")
+        assert not hasattr(_operacion(motor, id_operacion), "CantidadDia")
+    finally:
+        _migrar(motor, _FRECUENCIA, "up")
+        for id_entidad in (1, 2):
+            with entidad.en_entidad(entidad.Entidad(id_entidad)):
+                _migrar(motor, _FRECUENCIA_VALORES, "up")
+    _intacta(motor)
+    fila = _operacion(motor, id_operacion)
+    assert (fila.CantidadDia, fila.LimiteCantidad) == (None, None)
+    _rechazar(motor, id_operacion, socio.id_cliente)
+    assert _saldos(motor, socio.id_cuenta) == (20000, 0)
+
+
+def _intacta(motor) -> None:
+    assert (
+        _uno(
+            motor,
+            "SELECT COUNT(*) FROM sys.security_predicates WHERE target_object_id = "
+            "OBJECT_ID(N'Transacciones.OperacionInusual')",
+        )
+        == 2
+    )
+    assert _uno(
+        motor,
+        "SELECT COL_LENGTH(N'Transacciones.OperacionInusual', N'CantidadDia') "
+        "+ COL_LENGTH(N'Transacciones.OperacionInusual', N'LimiteCantidad')",
+    )
+    assert "CantidadDia" in _uno(
+        motor,
+        "SELECT definition FROM sys.check_constraints "
+        "WHERE name = 'CK_OperacionInusual_Perfil' AND is_not_trusted = 0",
+    )
+
+
+def test_la_reversa_se_niega_con_una_retenida_solo_por_cantidad(motor, sin_rastro):
+    assert not _uno(motor, _POR_CANTIDAD)
+    socio = _socio(motor)
+    _envios_de_hoy(motor, socio, 10)
+    _retenida(motor, socio, 1)
+    with pytest.raises(DBAPIError, match="solo por cantidad"):
+        _migrar(motor, _FRECUENCIA, "down")
+    _intacta(motor)
+
+
+def test_la_reversa_tambien_ve_las_operaciones_de_otra_entidad(motor):
+    assert not _uno(motor, _POR_CANTIDAD)
+    with entidad.en_entidad(entidad.Entidad(2)):
+        origen = _cuenta(motor, 22, 100)
+        retencion = _uno_escrito(
+            motor,
+            "INSERT Cuentas.Retencion(IdCuenta, TipoRetencion, Monto, MontoSolicitado, "
+            "ClaveEvento, Motivo, DocumentoReferencia, Origen, FechaInicio, Estado, "
+            "CreadoPor) OUTPUT inserted.IdRetencion VALUES (:cuenta, 'Administrativa', 1, "
+            "1, 'PRUEBA-ENTIDAD-2', 'Prueba', 'X', 'INTERNO', '20260101', 'Activa', 1)",
+            cuenta=origen,
+        )
+        _ejecutar(
+            motor,
+            "INSERT Transacciones.OperacionInusual(IdCliente, IdCuenta, IdCuentaDestino, "
+            "IdCanal, TipoTransaccion, Monto, ComisionReservada, ClaveIdempotencia, Huella, "
+            "Contenido, HashContenido, IdCajero, IdAgencia, PerfilCantidad, PerfilPromedio, "
+            "Limite, Acumulado, CantidadDia, LimiteCantidad, Creada, Vence, IdRetencion) "
+            "VALUES (22, :cuenta, 5, 4, 'Transferencia_Enviada', 1, 0, 'E2', 0x0, '{}', 0x0, "
+            "1, '001', 0, 0, 300, 11, 11, 10, '20260101', '20260102', :retencion)",
+            cuenta=origen,
+            retencion=retencion,
+        )
+    try:
+        assert not _uno(motor, _POR_CANTIDAD)  # la entidad 1 no la ve
+        with pytest.raises(DBAPIError, match="solo por cantidad"):
+            _migrar(motor, _FRECUENCIA, "down")
+        _intacta(motor)
+    finally:
+        with entidad.en_entidad(entidad.Entidad(2)):
+            _ejecutar(
+                motor,
+                "DELETE FROM Transacciones.OperacionInusual WHERE IdCliente = 22; "
+                "DELETE FROM Cuentas.Retencion WHERE IdRetencion = :retencion; "
+                "DELETE FROM Cuentas.Cuenta WHERE IdCuenta = :cuenta",
+                retencion=retencion,
+                cuenta=origen,
+            )
 
 
 # --- Confirmar, rechazar y vencer --------------------------------------------------
@@ -1186,7 +1441,7 @@ def test_otra_entidad_no_ve_ni_cambia_la_operacion(motor):
             motor,
             "SELECT COUNT(*) FROM Parametros.ParametroValor WHERE IdEntidad = 1",
         )
-        == 8
+        == 9
     )
 
 
