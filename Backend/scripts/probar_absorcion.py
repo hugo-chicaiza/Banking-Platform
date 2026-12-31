@@ -254,6 +254,7 @@ def _correr() -> int:
         sitio = traceback.extract_tb(exc.__traceback__)[-1]
         codigo = getattr(exc, "detail", None)
         codigo = codigo.get("code") if isinstance(codigo, dict) else ""
+        exc = exc.__context__ if isinstance(exc.__context__, DBAPIError) else exc
         if isinstance(exc, DBAPIError):
             # Número de SQL Server y la sentencia del repositorio; sin valores
             numeros = re.findall(r"\((\d+)\) \(SQL", str(exc.orig))
