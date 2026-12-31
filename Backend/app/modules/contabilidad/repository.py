@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
 
-from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
+from app.core.database.entidad import declarar_recurso
 from app.core.database.procedimientos import ejecutar_con_salidas
 
 
@@ -933,9 +933,11 @@ def dia_cerrado(conn: Connection, id_fecha_contable: int) -> bool:
     """
     fila = _one(
         conn,
-        f"""
-        {declarar_recurso("N'Contabilidad.ContabilizarAsiento'")}
-        DECLARE @entidad smallint = {ENTIDAD_SQL};
+        """
+        DECLARE @entidad smallint = ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1);
+        -- Debe coincidir con el recurso que toma bloquear_contabilizacion.
+        DECLARE @recurso nvarchar(255) = CONCAT(N'Contabilidad.ContabilizarAsiento',
+            CASE WHEN @entidad <> 1 THEN CONCAT(N':', @entidad) END);
         IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NULL
             SELECT CAST(0 AS bit) AS cerrado;
         ELSE IF COL_LENGTH(N'Contabilidad.CierreDiario', N'IdEntidad') IS NOT NULL
