@@ -19,7 +19,7 @@ BASE = "mssql+pyodbc://@localhost/{}?driver=ODBC+Driver+18+for+SQL+Server&TrustS
 
 @pytest.fixture()
 def lab(monkeypatch, request):
-    nombre = "SegI04Lab_" + uuid4().hex
+    nombre = "SeguridadDB_SegI04Lab_" + uuid4().hex
     master = create_engine(
         BASE.format("master"), isolation_level="AUTOCOMMIT", poolclass=NullPool
     )
@@ -530,7 +530,7 @@ def test_politicas_aprobadas_y_aisladas(lab):
 def _auditoria(lab):
     with lab.begin() as c:
         nombre = c.scalar(text("SELECT DB_NAME()"))
-        assert nombre.startswith("SegI04Lab_")
+        assert nombre.startswith("SeguridadDB_SegI04Lab_")
         c.exec_driver_sql("""
         DECLARE @db sysname = DB_NAME();
         EXEC sys.sp_set_session_context N'migration_database', @db;
