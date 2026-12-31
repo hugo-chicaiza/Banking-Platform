@@ -33,6 +33,7 @@ class Expediente(CamelModel):
     capacidad_evaluada: Decimal | None
     nivel_requerido: int
     aprobaciones_requeridas: int = 1
+    ponderacion_requerida: int = 1
     organos_requeridos: list[Organo] = Field(default_factory=list)
     motivos: list[niveles.Motivo] = Field(default_factory=list)
     ingreso_mensual: Decimal | None
@@ -167,6 +168,7 @@ def consultar(
             **fila,
             "nivel_requerido": exigencia.nivel,
             "aprobaciones_requeridas": exigencia.votos,
+            "ponderacion_requerida": exigencia.ponderacion,
             "organos_requeridos": exigencia.organos,
             "motivos": exigencia.motivos,
             "garantes": conn.execute(

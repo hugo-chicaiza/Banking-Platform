@@ -330,13 +330,15 @@ def aplicar(
         )
     votos = conn.execute(
         text("""
-        SELECT NivelJerarquia,Organo FROM Credito.CreditoRevisionVoto WITH (HOLDLOCK)
+        SELECT Decision,NivelJerarquia,Organo,COALESCE(Ponderacion,1) AS Ponderacion,
+               CONVERT(int,JSON_VALUE(Motivos,'$.ponderacion')) AS PonderacionRequerida
+        FROM Credito.CreditoRevisionVoto WITH (HOLDLOCK)
         WHERE IdRevision=:revision AND Decision='APROBAR'
         """),
         {"revision": revision},
     ).all()
-    validos = sum(exigencia.cumple(v.NivelJerarquia, v.Organo) for v in votos)
-    if validos < exigencia.votos:
+    exigencia, firmas = refinanciacion_decision.con_votos(exigencia, votos)
+    if not exigencia.completa(firmas):
         raise problema(
             409,
             "QUORUM_REVISION_DESACTUALIZADO",

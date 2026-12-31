@@ -318,6 +318,7 @@ def test_resolucion_de_credito_por_encargo(credito, dia, solicitud):
             "IdDelegante": JEFE,
             "NivelJerarquia": 3,
             "Organo": None,
+            "Ponderacion": 1,
         }
     ]
 
@@ -404,7 +405,7 @@ def _con_voto(conn):
         respuesta = ejecutar(sentencia, parametros)
         if "SELECT IdAprobacion" in str(sentencia):
             respuesta.one.return_value = MagicMock(
-                IdAprobacion=1, NivelJerarquia=3, Organo=None
+                IdAprobacion=1, NivelJerarquia=3, Organo=None, Ponderacion=1
             )
         return respuesta
 
@@ -441,6 +442,7 @@ def test_puede_decidir_coincide_con_la_decision(
                 "IdDelegante": None,
                 "NivelJerarquia": 3,
                 "Organo": None,
+                "Ponderacion": 1,
             }
         )
     if caso in ("sin_encargo", "con_su_rol"):

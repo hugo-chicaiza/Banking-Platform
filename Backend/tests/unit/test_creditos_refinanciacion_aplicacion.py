@@ -37,6 +37,16 @@ PLAN = Simulacion.model_validate(
 )
 
 
+def _voto(nivel: int) -> SimpleNamespace:
+    return SimpleNamespace(
+        Decision="APROBAR",
+        NivelJerarquia=nivel,
+        Organo=None,
+        Ponderacion=1,
+        PonderacionRequerida=None,
+    )
+
+
 def _fila(**cambios):
     datos = {
         "CapitalizaInteres": False,
@@ -112,9 +122,7 @@ def entorno(monkeypatch):
     monkeypatch.setattr(aplicacion, "trasladar_interes", Mock())
     conn.execute.return_value.one_or_none.return_value = _fila()
     conn.execute.return_value.scalar_one.side_effect = [3]
-    conn.execute.return_value.all.return_value = [
-        SimpleNamespace(NivelJerarquia=3, Organo=None)
-    ] * 2
+    conn.execute.return_value.all.return_value = [_voto(3)] * 2
     conn.execute.return_value.rowcount = 5
     return conn, documento, asiento
 
@@ -178,8 +186,8 @@ def test_rechaza_sin_efectos_contables_ni_documentales(entorno, cambios, codigo)
 def test_revalida_quorum_antes_de_generar_el_asiento(entorno):
     conn, documento, asiento = entorno
     conn.execute.return_value.all.return_value = [
-        SimpleNamespace(NivelJerarquia=3, Organo=None),
-        SimpleNamespace(NivelJerarquia=2, Organo=None),
+        _voto(3),
+        _voto(2),
     ]
     with pytest.raises(HTTPException, match="QUORUM_REVISION_DESACTUALIZADO"):
         _aplicar(conn)

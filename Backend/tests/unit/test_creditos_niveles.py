@@ -62,6 +62,23 @@ def _codigo(error: pytest.ExceptionInfo[HTTPException]) -> str:
             [{"idUsuario": 1, "nivelJerarquia": 1, "montoMaximo": "10"}],
             "FILA_INVALIDA",
         ),
+        (
+            "aprobadores",
+            [{"idUsuario": 1, "nivelJerarquia": 1, "ponderacion": 0}],
+            "FILA_INVALIDA",
+        ),
+        (
+            "escalamientos",
+            [
+                {
+                    "criterio": "PEP",
+                    "nivelJerarquiaMinimo": 1,
+                    "aprobacionesRequeridas": 3,
+                    "ponderacionRequerida": 2,
+                }
+            ],
+            "FILA_INVALIDA",
+        ),
     ],
 )
 def test_configuracion_invalida(clase: Clase, filas, codigo):
@@ -172,6 +189,7 @@ def test_simulador(cliente):
     assert simular(monto="8000", idTipoCredito=1) == {
         "nivelRequerido": 2,
         "aprobacionesRequeridas": 1,
+        "ponderacionRequerida": 1,
         "organosRequeridos": [],
         "motivos": ["MONTO"],
     }
@@ -204,6 +222,31 @@ def test_la_constancia_es_json():
     assert json.loads(exigencia.constancia()) == {
         "nivel": 2,
         "votos": 2,
+        "ponderacion": 2,
         "organos": ["Gerencia"],
         "motivos": ["MONTO", "PEP"],
     }
+
+
+@pytest.mark.parametrize(
+    ("firmas", "completa"),
+    [
+        ([], False),
+        ([3], False),  # suma suficiente, pero una sola persona
+        ([1, 1], False),  # dos personas, suma insuficiente
+        ([2, 1], True),
+        ([1, 1, 1], True),
+    ],
+)
+def test_la_ponderacion_se_suma_a_las_firmas_sin_reemplazarlas(firmas, completa):
+    exigencia = niveles.Exigencia(1, 2, ponderacion_minima=3)
+    assert exigencia.completa(firmas) is completa
+
+
+def test_sin_ponderacion_configurada_bastan_las_firmas():
+    assert niveles.Exigencia(1, 2).completa([1, 1])
+    filas = configuracion.validar_filas(
+        "niveles", [{"montoDesde": "0", "montoHasta": None, **NIVEL}]
+    )
+    # Las versiones ya guardadas se leen igual que antes
+    assert "ponderacionRequerida" not in filas[0].model_dump(by_alias=True)

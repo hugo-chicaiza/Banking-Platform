@@ -6,13 +6,14 @@ siempre lo más alto. `aprobador` da el nivel propio de quien decide.
 
 Configuración versionada (Credito.Configuracion):
 - `niveles`: bandas por monto, del tipo de crédito o, si no tiene, las generales.
-- `escalamientos`: nivel y firmas mínimos por criterio.
-- `aprobadores`: nivel, órgano y tope de cada persona. Sin ella rige el nivel del rol.
+- `escalamientos`: nivel, firmas y ponderación mínimos por criterio.
+- `aprobadores`: nivel, ponderación, órgano y tope de cada persona. Sin ella rige el
+  nivel del rol y cada firma pondera 1.
 """
 
 import json
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import Literal
@@ -63,6 +64,19 @@ class Exigencia:
     # Cualquiera de estos; vacío: basta el nivel
     organos: tuple[Organo, ...] = ()
     motivos: tuple[Motivo, ...] = ("MONTO",)
+    ponderacion_minima: int = 1
+
+    @property
+    def ponderacion(self) -> int:
+        """Cada firma pondera al menos 1: nunca se pide menos que las firmas."""
+        return max(self.votos, self.ponderacion_minima)
+
+    def completa(self, ponderaciones: Collection[int]) -> bool:
+        """Personas distintas y suma suficiente: una ponderación alta no reemplaza a
+        otra firma. Recibe la ponderación de cada voto válido."""
+        return (
+            len(ponderaciones) >= self.votos and sum(ponderaciones) >= self.ponderacion
+        )
 
     def constancia(self) -> str:
         """La instantánea que se guarda con el voto."""
@@ -70,6 +84,7 @@ class Exigencia:
             {
                 "nivel": self.nivel,
                 "votos": self.votos,
+                "ponderacion": self.ponderacion,
                 "organos": self.organos,
                 "motivos": self.motivos,
             }
@@ -84,6 +99,7 @@ class Quien:
     nivel: int
     organo: Organo | None = None
     monto_maximo: Decimal | None = None
+    ponderacion: int = 1
 
 
 @dataclass(frozen=True)
@@ -95,11 +111,12 @@ class Original:
 
 
 _NIVELES = text("""
-    SELECT r.Desde,r.Hasta,r.Nivel,r.Votos
+    SELECT r.Desde,r.Hasta,r.Nivel,r.Votos,r.Ponderacion
     FROM Credito.fn_ConfiguracionVigente('niveles', :tipo, :fecha) cfg
     CROSS APPLY OPENJSON(cfg.Filas) WITH (
       Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
-      Nivel int '$.nivelJerarquiaMinimo', Votos int '$.aprobacionesRequeridas'
+      Nivel int '$.nivelJerarquiaMinimo', Votos int '$.aprobacionesRequeridas',
+      Ponderacion int '$.ponderacionRequerida'
     ) r
 """)
 # Una relación terminada después de pedir el crédito sigue contando. Vale en ambos
@@ -168,7 +185,11 @@ def _banda(
         if fila["Desde"] <= monto and (fila["Hasta"] is None or monto <= fila["Hasta"])
     ]
     if len(aplican) == 1 and aplican[0]["Nivel"] and aplican[0]["Votos"]:
-        return Exigencia(int(aplican[0]["Nivel"]), int(aplican[0]["Votos"]))
+        return Exigencia(
+            int(aplican[0]["Nivel"]),
+            int(aplican[0]["Votos"]),
+            ponderacion_minima=int(aplican[0]["Ponderacion"] or 1),
+        )
     if (
         not aplican
         and filas
@@ -186,6 +207,7 @@ def _banda(
                     votos,
                     (CONSEJO,),
                     ("MONTO", "SOBRE_LIMITE_ADMINISTRACION"),
+                    max(int(fila["Ponderacion"] or 1) for fila in filas),
                 )
     raise problema(
         503,
@@ -218,6 +240,7 @@ def resolver(
     Un contingente sigue las mismas reglas que un otorgamiento por su monto."""
     base = _banda(conn, monto, fecha, agencia, tipo)
     nivel, votos, organos = base.nivel, base.votos, base.organos
+    ponderacion = base.ponderacion_minima
     motivos: list[Motivo] = list(base.motivos)
     presentes = set(criterios)
     filas = [
@@ -234,6 +257,7 @@ def resolver(
             continue
         nivel = max(nivel, fila.nivel_jerarquia_minimo)
         votos = max(votos, fila.aprobaciones_requeridas)
+        ponderacion = max(ponderacion, fila.ponderacion_requerida or 1)
         motivos.append("RIESGO_SIN_EVALUAR" if sin_evaluar else fila.criterio)
     for criterio in sorted(presentes & _SIEMPRE_CONSEJO):
         organos = (CONSEJO,)
@@ -248,7 +272,7 @@ def resolver(
     if operacion not in ("OTORGAMIENTO", "CONTINGENTE") and original.consejo:
         organos = (CONSEJO,)
         motivos.append("ORIGINAL_CONSEJO")
-    return Exigencia(nivel, votos, organos, tuple(dict.fromkeys(motivos)))
+    return Exigencia(nivel, votos, organos, tuple(dict.fromkeys(motivos)), ponderacion)
 
 
 def _es_administrador(
@@ -334,19 +358,21 @@ def aprobador(conn: Connection, usuario: int, nivel_rol: int, fecha: date) -> Qu
         return Quien(nivel_rol)
     for fila in configurados:
         if fila.id_usuario == usuario:
-            return Quien(fila.nivel_jerarquia, fila.organo, fila.monto_maximo)
+            return Quien(
+                fila.nivel_jerarquia, fila.organo, fila.monto_maximo, fila.ponderacion
+            )
     return Quien(0)
 
 
 def por_quien_decide(
     conn: Connection, actor: int, delegante: int | None, nivel_rol: int, fecha: date
 ) -> Quien:
-    """En un encargo cuenta el nivel y el tope del delegante, pero no su órgano: el
+    """En un encargo cuentan el nivel, el tope y la ponderación del delegante, no su órgano: el
     puesto en el Consejo o en la Gerencia no se delega."""
     if delegante is None:
         return aprobador(conn, actor, nivel_rol, fecha)
     propio = aprobador(conn, delegante, nivel_rol, fecha)
-    return Quien(propio.nivel, None, propio.monto_maximo)
+    return replace(propio, organo=None)
 
 
 def nivel_visible(

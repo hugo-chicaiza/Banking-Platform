@@ -58,6 +58,9 @@ class Resultado(CamelModel):
     estado: str
     votos: int
     requeridos: int
+    # Suma de las ponderaciones válidas y la que se necesita
+    ponderacion: int = 0
+    ponderacion_requerida: int = 1
     confirmacion_pendiente: bool
     monto: Decimal | None = None
     plazo_meses: int | None = None
@@ -104,11 +107,15 @@ _GARANTES_LECTURA = text("""
 """)
 _CONDICIONES = text("""
     SELECT Monto, Plazo, NivelRequerido, VotosRequeridos, Simulacion,
-           RequiereConfirmacion, ConfirmadoUTC, ReferenciaAceptacion
-    FROM Credito.CreditoCondicionesAprobacion WHERE IdSolicitud=:id
+           RequiereConfirmacion, ConfirmadoUTC, ReferenciaAceptacion,
+           (SELECT MAX(CONVERT(int,JSON_VALUE(a.Motivos,'$.ponderacion')))
+            FROM Credito.CreditoAprobacion a
+            WHERE a.IdSolicitud=c.IdSolicitud) AS PonderacionRequerida
+    FROM Credito.CreditoCondicionesAprobacion c WHERE c.IdSolicitud=:id
 """)
 _VOTOS = text("""
-    SELECT UsuarioID, Decision, IdDelegante, NivelJerarquia, Organo
+    SELECT UsuarioID, Decision, IdDelegante, NivelJerarquia, Organo,
+           COALESCE(Ponderacion,1) AS Ponderacion
     FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
 """)
 
@@ -144,6 +151,9 @@ def exigencia_vigente(
         exigencia,
         nivel=max(exigencia.nivel, condiciones["NivelRequerido"]),
         votos=max(exigencia.votos, condiciones["VotosRequeridos"]),
+        ponderacion_minima=max(
+            exigencia.ponderacion_minima, condiciones["PonderacionRequerida"] or 1
+        ),
     )
 
 
@@ -159,12 +169,18 @@ def favorables(
     ]
 
 
+def ponderaciones(
+    votos: Iterable[RowMapping], exigencia: niveles.Exigencia
+) -> list[int]:
+    return [int(voto["Ponderacion"]) for voto in favorables(votos, exigencia)]
+
+
 def votacion_completa(conn: Connection, id_: int, agencia: str, fecha: date) -> bool:
     fila = solicitud_en_revision(conn, id_, agencia, False)
     condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
     exigencia = exigencia_vigente(conn, fila, condiciones, fecha, agencia)
     votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
-    return len(favorables(votos, exigencia)) >= exigencia.votos
+    return exigencia.completa(ponderaciones(votos, exigencia))
 
 
 def _excluir_participantes(
@@ -240,7 +256,7 @@ def puede_decidir(
         votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
         condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
         exigencia = exigencia_vigente(conn, fila, condiciones, fecha, agencia)
-        if len(favorables(votos, exigencia)) >= exigencia.votos:
+        if exigencia.completa(ponderaciones(votos, exigencia)):
             return False
         ocupados = {v["UsuarioID"] for v in votos} | {
             v["IdDelegante"] for v in votos if v["IdDelegante"] is not None
@@ -341,8 +357,8 @@ def _aprobar(
     actor: int,
     condiciones: RowMapping,
     fecha: date,
-    votos: int,
-    requeridos: int,
+    firmas: list[int],
+    exigencia: niveles.Exigencia,
     *,
     referencia_seguro: str | None = None,
     actor_seguro: int | None = None,
@@ -384,8 +400,10 @@ def _aprobar(
         id_solicitud=id_,
         estado="APROBADA",
         id_historial=id_historial,
-        votos=votos,
-        requeridos=requeridos,
+        votos=len(firmas),
+        requeridos=exigencia.votos,
+        ponderacion=sum(firmas),
+        ponderacion_requerida=exigencia.ponderacion,
         confirmacion_pendiente=False,
         monto=condiciones["Monto"],
         plazo_meses=condiciones["Plazo"],
@@ -421,13 +439,13 @@ def decidir(
         )
     quien = niveles.por_quien_decide(conn, actor, delegante, nivel, fecha)
     niveles.comprobar(exigencia, quien, fila["Monto"])
-    aprobaciones = len(favorables(existentes, exigencia))
+    firmas = ponderaciones(existentes, exigencia)
     modificada = datos.monto is not None or datos.plazo_meses is not None
     if datos.decision == "RECHAZAR" and modificada:
         raise problema(
             422, "CONDICIONES_NO_APLICAN", "Un rechazo no modifica las condiciones."
         )
-    if aprobaciones >= cantidad:
+    if exigencia.completa(firmas):
         raise problema(409, "VOTACION_COMPLETA", "La solicitud espera confirmacion.")
     if datos.decision == "APROBAR":
         if not fila["DeclaraLicitudFondos"]:
@@ -493,8 +511,10 @@ def decidir(
     conn.execute(
         text("""
         INSERT Credito.CreditoAprobacion
-            (IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante,Organo,Motivos)
-        VALUES(:id,:actor,:nivel,:decision,:observacion,:delegante,:organo,:motivos)
+            (IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante,Organo,
+             Ponderacion,Motivos)
+        VALUES(:id,:actor,:nivel,:decision,:observacion,:delegante,:organo,
+               :ponderacion,:motivos)
     """),
         {
             "id": id_,
@@ -504,6 +524,7 @@ def decidir(
             "observacion": datos.observacion,
             "delegante": delegante,
             "organo": quien.organo,
+            "ponderacion": quien.ponderacion,
             "motivos": exigencia.constancia(),
         },
     )
@@ -522,19 +543,19 @@ def decidir(
             id_solicitud=id_,
             estado="RECHAZADA",
             id_historial=id_historial,
-            votos=aprobaciones,
+            votos=len(firmas),
             requeridos=cantidad,
+            ponderacion=sum(firmas),
+            ponderacion_requerida=exigencia.ponderacion,
             confirmacion_pendiente=False,
             organos_requeridos=list(exigencia.organos),
             motivos=list(exigencia.motivos),
         )
     if condiciones is None:
         raise RuntimeError("Faltan las condiciones de una aprobacion registrada.")
-    aprobaciones += 1
-    if aprobaciones >= cantidad and not condiciones["RequiereConfirmacion"]:
-        aprobada = _aprobar(
-            conn, id_, actor, condiciones, fecha, aprobaciones, cantidad
-        )
+    firmas.append(quien.ponderacion)
+    if exigencia.completa(firmas) and not condiciones["RequiereConfirmacion"]:
+        aprobada = _aprobar(conn, id_, actor, condiciones, fecha, firmas, exigencia)
         return aprobada.model_copy(
             update={
                 "organos_requeridos": list(exigencia.organos),
@@ -545,8 +566,10 @@ def decidir(
     return Resultado(
         id_solicitud=id_,
         estado="REVISION_MANUAL",
-        votos=aprobaciones,
+        votos=len(firmas),
         requeridos=cantidad,
+        ponderacion=sum(firmas),
+        ponderacion_requerida=exigencia.ponderacion,
         confirmacion_pendiente=bool(condiciones["RequiereConfirmacion"]),
         monto=condiciones["Monto"],
         plazo_meses=condiciones["Plazo"],
@@ -578,7 +601,7 @@ def confirmar(
         condiciones is None
         or not condiciones["RequiereConfirmacion"]
         or condiciones["ConfirmadoUTC"] is not None
-        or len(validos) < exigencia.votos
+        or not exigencia.completa([int(v["Ponderacion"]) for v in validos])
     ):
         raise problema(
             409,
@@ -608,8 +631,8 @@ def confirmar(
         int(validos[-1]["UsuarioID"]),
         condiciones,
         fecha,
-        len(validos),
-        exigencia.votos,
+        [int(v["Ponderacion"]) for v in validos],
+        exigencia,
         referencia_seguro=str(datos.referencia_aceptacion) if seguro else None,
         actor_seguro=actor if seguro else None,
     )

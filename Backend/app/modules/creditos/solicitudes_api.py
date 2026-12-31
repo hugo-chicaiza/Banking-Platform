@@ -374,7 +374,8 @@ def decidir_solicitud(
         )
         voto = conn.execute(
             text("""
-                SELECT IdAprobacion,NivelJerarquia,Organo FROM Credito.CreditoAprobacion
+                SELECT IdAprobacion,NivelJerarquia,Organo,Ponderacion
+                FROM Credito.CreditoAprobacion
                 WHERE IdSolicitud=:solicitud AND UsuarioID=:actor
             """),
             {"solicitud": idSolicitud, "actor": actor},
@@ -390,6 +391,7 @@ def decidir_solicitud(
                 "decision": datos.decision,
                 "nivel": voto.NivelJerarquia,
                 "organo": voto.Organo,
+                "ponderacion": voto.Ponderacion,
                 "motivos": resultado.motivos,
                 "monto": str(resultado.monto) if resultado.monto is not None else None,
                 "plazo": resultado.plazo_meses,

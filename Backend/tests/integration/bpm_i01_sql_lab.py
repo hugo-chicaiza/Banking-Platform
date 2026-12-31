@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import Connection, Engine, create_engine, text
+from sqlalchemy import Connection, Engine, Row, create_engine, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
@@ -118,6 +118,7 @@ def motores() -> Iterator[tuple[Engine, Engine]]:
                 "Clientes.Cliente",
                 "Clientes.RiesgoCliente",
                 "Clientes.ClienteRelacion",
+                "Organizacion.Entidad",
             ):
                 c.exec_driver_sql(f"ALTER TABLE {tabla} NOCHECK CONSTRAINT ALL")
             for _ in range(2):  # repetibles
@@ -278,15 +279,17 @@ def test_sujeto_a_cupo_va_al_consejo_y_guarda_el_motivo(lab: Lab):
     assert resultado.motivos == ["MONTO", "SUJETO_CUPO"]
     voto = lab.conn.execute(
         text(
-            "SELECT Organo,Motivos,NivelJerarquia FROM Credito.CreditoAprobacion "
+            "SELECT Organo,Ponderacion,Motivos,NivelJerarquia FROM Credito.CreditoAprobacion "
             "WHERE IdSolicitud=:id"
         ),
         {"id": solicitud},
     ).one()
     assert (voto.Organo, voto.NivelJerarquia) == ("ConsejoAdministracion", 5)
+    assert voto.Ponderacion == 1
     assert json.loads(voto.Motivos) == {
         "nivel": 1,
         "votos": 1,
+        "ponderacion": 1,
         "organos": ["ConsejoAdministracion"],
         "motivos": ["MONTO", "SUJETO_CUPO"],
     }
@@ -305,6 +308,44 @@ def test_dos_firmas_son_de_personas_distintas(lab: Lab):
     )
     assert lab.rechazo(solicitud, DOS) == "DECISION_DUPLICADA"
     assert lab.decidir(solicitud, OTRO_DOS).estado == "APROBADA"
+
+
+def test_la_ponderacion_no_reemplaza_una_firma_y_no_baja(lab: Lab):
+    filas = [
+        {**fila, "aprobacionesRequeridas": 2, "ponderacionRequerida": 4}
+        for fila in NIVELES
+    ]
+    lab.configurar("niveles", filas)
+    lab.configurar(
+        "aprobadores",
+        [
+            {**fila, "ponderacion": 4 if fila["idUsuario"] == DOS else 1}
+            for fila in APROBADORES
+        ],
+    )
+    # Quien pondera 4 alcanza la suma, pero falta otra persona
+    solicitud = lab.solicitud(8000)
+    primera = lab.decidir(solicitud, DOS)
+    assert (primera.estado, primera.votos, primera.ponderacion) == (
+        "REVISION_MANUAL",
+        1,
+        4,
+    )
+    segunda = lab.decidir(solicitud, OTRO_DOS)
+    assert (segunda.estado, segunda.ponderacion, segunda.ponderacion_requerida) == (
+        "APROBADA",
+        5,
+        4,
+    )
+    # Dos personas que suman 2 no bastan, tampoco si luego se baja la exigencia
+    otra = lab.solicitud(8000)
+    lab.decidir(otra, OTRO_DOS)
+    lab.configurar(
+        "niveles", [{**fila, "aprobacionesRequeridas": 2} for fila in NIVELES]
+    )
+    assert lab.decidir(otra, CONSEJERA).estado == "REVISION_MANUAL"
+    assert not resolucion.votacion_completa(lab.conn, otra, "002", HOY)
+    assert lab.decidir(otra, DOS).estado == "APROBADA"
 
 
 def test_el_tipo_de_credito_usa_sus_niveles_y_si_no_los_generales(lab: Lab):
@@ -528,21 +569,79 @@ def test_revertir_y_volver_a_aplicar(motores):
         transaccion.rollback()
 
 
+def leer(conn: Connection, guion: str) -> list[list[Row]]:
+    """Los conjuntos de resultados de un guion que se copia en SSMS."""
+    ruta = BACKEND / "scripts/sql/bpm_i01" / guion
+    resultados = []
+    cursor = conn.exec_driver_sql(ruta.read_text("utf-8")).cursor
+    assert cursor is not None
+    while True:
+        if cursor.description:
+            resultados.append(cursor.fetchall())
+        if not cursor.nextset():
+            return resultados
+
+
 def test_la_consulta_de_catalogo_ve_lo_instalado(motores):
     motor, _ = motores
-    guion = (BACKEND / "scripts/sql/bpm_i01/verificar_catalogo.sql").read_text("utf-8")
-    resultados = []
     with motor.connect() as conn:
-        cursor = conn.exec_driver_sql(guion).cursor
-        assert cursor is not None
-        while True:
-            if cursor.description:
-                resultados.append(cursor.fetchall())
-            if not cursor.nextset():
-                break
-    clases, columnas, tipos, clasificacion, disparadores, _ = resultados
+        resultados = leer(conn, "verificar_catalogo.sql")
+    clases, columnas, tipos, clasificacion, disparadores, _, detalle = resultados[:7]
+    restricciones, modulos, *_ = resultados[7:]
     assert "escalamientos" in clases[0].Clases and not clases[0].SinVerificar
     assert [c.Columna for c in columnas].count("Motivos") == 2
+    assert [c.Columna for c in columnas].count("Ponderacion") == 2
     assert {"SujetoCupo", "Vinculado"} <= {t.Codigo for t in tipos}
     assert sum(c.PredicadosActivos > 0 for c in clasificacion) == 3
     assert any(not d.Deshabilitado for d in disparadores)
+    assert len(resultados) == 12
+    assert detalle and restricciones
+    assert "Credito.fn_ConfiguracionVigente" in {m.Objeto for m in modulos}
+
+
+@pytest.mark.parametrize("esquema_anterior", [False, True])
+def test_el_diagnostico_de_operaciones(lab: Lab, esquema_anterior: bool):
+    for entidad in (1, 2):
+        lab.conn.exec_driver_sql(
+            "DELETE Organizacion.Entidad WHERE IdEntidad=?; INSERT Organizacion.Entidad"
+            "(IdEntidad,RUC,RazonSocial,TipoOrganizacion,FechaConstitucion,"
+            "RepresentanteLegal,IdentificacionRepresentante,Estado,FechaRegistro,"
+            "ModificadoPor) VALUES(?,?,'QA','QA','2020-01-01','QA','QA','A',"
+            "SYSUTCDATETIME(),1)",
+            (entidad, entidad, f"179000000{entidad}001"),
+        )
+    if esquema_anterior:
+        lab.conn.exec_driver_sql(
+            "DELETE Credito.Configuracion WHERE Clase='aprobadores'"
+        )
+        for migracion in reversed(MIGRACIONES):
+            migrar(lab.conn, migracion, "down")
+    solicitud = lab.solicitud(8000)
+    if not esquema_anterior:
+        lab.decidir(lab.solicitud(8000), DOS)
+    resumen, revisiones, solicitudes, votantes, bandas = leer(
+        lab.conn, "diagnosticar_operaciones.sql"
+    )
+    assert [(f.IdEntidad, f.BandasGenerales) for f in resumen] == [(1, 2), (2, 0)]
+    assert resumen[0].Aprobadores == (0 if esquema_anterior else len(APROBADORES))
+    assert revisiones == []
+    assert [(f.IdSolicitud, f.Nivel, f.Situacion) for f in solicitudes] == [
+        (solicitud, 2, "En banda")
+    ]
+    assert {f.Resultado for f in bandas} == {
+        "Sin aprobadores: rige el rol" if esquema_anterior else "Alcanzable"
+    }
+    if not esquema_anterior:
+        assert [(f.IdUsuario, f.EnAprobadores) for f in votantes] == [
+            (DOS, "Configurado")
+        ]
+        lab.configurar("aprobadores", APROBADORES[:1])
+        *_, bandas = leer(lab.conn, "diagnosticar_operaciones.sql")
+        assert [f.Resultado for f in bandas] == ["Alcanzable", "Inalcanzable"]
+    # Deja la entidad de la conexión como estaba
+    assert (
+        lab.conn.exec_driver_sql(
+            "SELECT CONVERT(int,SESSION_CONTEXT(N'IdEntidad'))"
+        ).scalar_one()
+        == 1
+    )

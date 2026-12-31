@@ -41,6 +41,13 @@ Dias = Annotated[int, Field(ge=0, le=32767)]
 Id = Annotated[int, Field(gt=0, le=2147483647)]
 
 
+# Suma mínima de las ponderaciones, además de las firmas. Sin ella bastan las firmas
+PonderacionRequerida = Annotated[
+    Annotated[int, Field(ge=1, le=32767)] | None,
+    Field(exclude_if=lambda valor: valor is None),
+]
+
+
 class Fila(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -117,11 +124,25 @@ class Condiciones(Fila):
         )
 
 
+def _ponderacion_cubre_firmas(fila: "Nivel | Escalamiento") -> None:
+    if (
+        fila.ponderacion_requerida is not None
+        and fila.ponderacion_requerida < fila.aprobaciones_requeridas
+    ):
+        raise ValueError("La ponderación requerida no puede ser menor que las firmas.")
+
+
 class Nivel(Fila):
     monto_desde: Monto
     monto_hasta: Monto | None = None
     nivel_jerarquia_minimo: Annotated[int, Field(ge=1, le=32767)]
     aprobaciones_requeridas: Annotated[int, Field(ge=1, le=255)] = 1
+    ponderacion_requerida: PonderacionRequerida = None
+
+    @model_validator(mode="after")
+    def ponderacion_cubre_firmas(self):
+        _ponderacion_cubre_firmas(self)
+        return self
 
 
 class Escalamiento(Fila):
@@ -130,6 +151,7 @@ class Escalamiento(Fila):
     criterio: Criterio
     nivel_jerarquia_minimo: Annotated[int, Field(ge=1, le=32767)]
     aprobaciones_requeridas: Annotated[int, Field(ge=1, le=255)] = 1
+    ponderacion_requerida: PonderacionRequerida = None
     id_agencia: Annotated[str, Field(pattern=r"^\d{3}$")] | None = None
     monto_desde: Monto | None = None
 
@@ -137,12 +159,15 @@ class Escalamiento(Fila):
     def agencia_solo_por_oficina(self):
         if (self.criterio == "OFICINA") != (self.id_agencia is not None):
             raise ValueError("La agencia corresponde al criterio OFICINA.")
+        _ponderacion_cubre_firmas(self)
         return self
 
 
 class Aprobador(Fila):
     id_usuario: Id
     nivel_jerarquia: Annotated[int, Field(ge=1, le=32767)]
+    # Cuánto suma su firma; nunca reemplaza a la de otra persona
+    ponderacion: Annotated[int, Field(ge=1, le=255)] = 1
     organo: Organo | None = None
     monto_maximo: Annotated[Monto, Field(gt=0)] | None = None
     # Estatuto, reglamento o resolución que fija el tope

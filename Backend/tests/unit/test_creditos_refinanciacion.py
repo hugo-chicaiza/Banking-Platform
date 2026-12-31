@@ -387,6 +387,8 @@ def test_nivel_y_segunda_aprobacion_no_aplican_el_credito(monkeypatch):
                 NivelJerarquia=3,
                 IdDelegante=None,
                 Organo=None,
+                Ponderacion=1,
+                PonderacionRequerida=None,
             ),
         ],
     )

@@ -86,6 +86,13 @@
             "default": null,
             "title": "Organo"
           },
+          "ponderacion": {
+            "default": 1,
+            "maximum": 255,
+            "minimum": 1,
+            "title": "Ponderacion",
+            "type": "integer"
+          },
           "sustento": {
             "anyOf": [
               {
@@ -329,6 +336,20 @@
             "minimum": 1,
             "title": "Niveljerarquiaminimo",
             "type": "integer"
+          },
+          "ponderacionRequerida": {
+            "anyOf": [
+              {
+                "maximum": 32767,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ponderacionrequerida"
           }
         },
         "required": [
@@ -499,6 +520,11 @@
             "title": "Plazomeses",
             "type": "integer"
           },
+          "ponderacionRequerida": {
+            "default": 1,
+            "title": "Ponderacionrequerida",
+            "type": "integer"
+          },
           "puedeDecidir": {
             "default": false,
             "title": "Puededecidir",
@@ -664,6 +690,20 @@
             "minimum": 1,
             "title": "Niveljerarquiaminimo",
             "type": "integer"
+          },
+          "ponderacionRequerida": {
+            "anyOf": [
+              {
+                "maximum": 32767,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ponderacionrequerida"
           }
         },
         "required": [
@@ -716,11 +756,16 @@
             },
             "title": "Organosrequeridos",
             "type": "array"
+          },
+          "ponderacionRequerida": {
+            "title": "Ponderacionrequerida",
+            "type": "integer"
           }
         },
         "required": [
           "nivelRequerido",
           "aprobacionesRequeridas",
+          "ponderacionRequerida",
           "organosRequeridos",
           "motivos"
         ],
@@ -809,6 +854,16 @@
             ],
             "title": "Plazomeses"
           },
+          "ponderacion": {
+            "default": 0,
+            "title": "Ponderacion",
+            "type": "integer"
+          },
+          "ponderacionRequerida": {
+            "default": 1,
+            "title": "Ponderacionrequerida",
+            "type": "integer"
+          },
           "requeridos": {
             "title": "Requeridos",
             "type": "integer"
@@ -883,6 +938,16 @@
             },
             "title": "Organosrequeridos",
             "type": "array"
+          },
+          "ponderacion": {
+            "default": 0,
+            "title": "Ponderacion",
+            "type": "integer"
+          },
+          "ponderacionRequerida": {
+            "default": 1,
+            "title": "Ponderacionrequerida",
+            "type": "integer"
           }
         },
         "required": [

@@ -197,7 +197,7 @@ def decidir(
         )
         voto = conn.execute(
             text("""
-                SELECT NivelJerarquia,Organo FROM Credito.CreditoRevisionVoto
+                SELECT NivelJerarquia,Organo,Ponderacion FROM Credito.CreditoRevisionVoto
                 WHERE IdRevision=:revision AND UsuarioID=:actor
             """),
             {"revision": idRevision, "actor": vigente.id_interno},
@@ -223,6 +223,7 @@ def decidir(
                 "decision": payload.decision,
                 "nivel": voto.NivelJerarquia,
                 "organo": voto.Organo,
+                "ponderacion": voto.Ponderacion,
                 "motivos": resultado.motivos,
                 "idUsuarioInterno": vigente.id_interno,
                 **({"encargos": encargo} if encargo else {}),

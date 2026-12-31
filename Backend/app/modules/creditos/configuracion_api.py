@@ -143,6 +143,7 @@ def proponer(
 class NivelExigido(CamelModel):
     nivel_requerido: int
     aprobaciones_requeridas: int
+    ponderacion_requerida: int
     # Cualquiera de estos; vacío: basta el nivel
     organos_requeridos: list[Organo]
     motivos: list[niveles.Motivo]
@@ -184,6 +185,7 @@ def simular_nivel(
     return NivelExigido(
         nivel_requerido=exigencia.nivel,
         aprobaciones_requeridas=exigencia.votos,
+        ponderacion_requerida=exigencia.ponderacion,
         organos_requeridos=list(exigencia.organos),
         motivos=list(exigencia.motivos),
     )

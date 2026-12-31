@@ -21,21 +21,21 @@ IF COL_LENGTH(N'Credito.CreditoAprobacion', N'Motivos') IS NOT NULL
 BEGIN
     DECLARE @n0 int;
     EXEC sys.sp_executesql
-        N'SELECT @n = COUNT(*) FROM Credito.CreditoAprobacion WHERE Motivos IS NOT NULL OR Organo IS NOT NULL',
+        N'SELECT @n = COUNT(*) FROM Credito.CreditoAprobacion WHERE Motivos IS NOT NULL OR Organo IS NOT NULL OR Ponderacion IS NOT NULL',
         N'@n int OUTPUT', @n0 OUTPUT;
     IF @n0 > 0 THROW 57996, N'La reversion eliminaria motivos de aprobacion.', 1;
-    ALTER TABLE Credito.CreditoAprobacion DROP CONSTRAINT CK_CreditoAprobacion_Motivos, CK_CreditoAprobacion_Organo;
-    ALTER TABLE Credito.CreditoAprobacion DROP COLUMN Motivos, Organo;
+    ALTER TABLE Credito.CreditoAprobacion DROP CONSTRAINT CK_CreditoAprobacion_Motivos, CK_CreditoAprobacion_Organo, CK_CreditoAprobacion_Ponderacion;
+    ALTER TABLE Credito.CreditoAprobacion DROP COLUMN Motivos, Organo, Ponderacion;
 END;
 IF COL_LENGTH(N'Credito.CreditoRevisionVoto', N'Motivos') IS NOT NULL
 BEGIN
     DECLARE @n1 int;
     EXEC sys.sp_executesql
-        N'SELECT @n = COUNT(*) FROM Credito.CreditoRevisionVoto WHERE Motivos IS NOT NULL OR Organo IS NOT NULL',
+        N'SELECT @n = COUNT(*) FROM Credito.CreditoRevisionVoto WHERE Motivos IS NOT NULL OR Organo IS NOT NULL OR Ponderacion IS NOT NULL',
         N'@n int OUTPUT', @n1 OUTPUT;
     IF @n1 > 0 THROW 57996, N'La reversion eliminaria motivos de aprobacion.', 1;
-    ALTER TABLE Credito.CreditoRevisionVoto DROP CONSTRAINT CK_CreditoRevisionVoto_Motivos, CK_CreditoRevisionVoto_Organo;
-    ALTER TABLE Credito.CreditoRevisionVoto DROP COLUMN Motivos, Organo;
+    ALTER TABLE Credito.CreditoRevisionVoto DROP CONSTRAINT CK_CreditoRevisionVoto_Motivos, CK_CreditoRevisionVoto_Organo, CK_CreditoRevisionVoto_Ponderacion;
+    ALTER TABLE Credito.CreditoRevisionVoto DROP COLUMN Motivos, Organo, Ponderacion;
 END;
 IF @encender IS NOT NULL EXEC sys.sp_executesql @encender;
 COMMIT TRANSACTION;

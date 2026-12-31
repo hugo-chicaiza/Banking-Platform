@@ -11,13 +11,16 @@ siempre. `alcance` es el tipo de crédito; 0 es el general y rige para los tipos
 
 | Clase | Filas | Alcance |
 |---|---|---|
-| `niveles` | `montoDesde`, `montoHasta`, `nivelJerarquiaMinimo`, `aprobacionesRequeridas`. Desde 0 y sin huecos | Tipo o general |
-| `escalamientos` | `criterio`, `nivelJerarquiaMinimo`, `aprobacionesRequeridas`, `montoDesde` opcional; `idAgencia` solo en `OFICINA` | Tipo o general |
-| `aprobadores` | `idUsuario`, `nivelJerarquia`, `organo`, `montoMaximo` y `sustento` | Solo general |
+| `niveles` | `montoDesde`, `montoHasta`, `nivelJerarquiaMinimo`, `aprobacionesRequeridas`, `ponderacionRequerida` opcional. Desde 0 y sin huecos | Tipo o general |
+| `escalamientos` | `criterio`, `nivelJerarquiaMinimo`, `aprobacionesRequeridas`, `ponderacionRequerida` y `montoDesde` opcionales; `idAgencia` solo en `OFICINA` | Tipo o general |
+| `aprobadores` | `idUsuario`, `nivelJerarquia`, `ponderacion` (1 por defecto), `organo`, `montoMaximo` y `sustento` | Solo general |
 
 - Una versión del tipo **sustituye** a la general; no se suman.
 - Con `aprobadores` vigente, quien no figura no aprueba. Sin ella rige el nivel del rol `APROBADOR_CREDITO` y nadie
   integra un órgano.
+- **Ponderación:** una operación se aprueba con las dos condiciones a la vez: `aprobacionesRequeridas` personas
+  distintas y una suma de ponderaciones de al menos `ponderacionRequerida`. Una ponderación alta nunca reemplaza a otra
+  persona. Sin `ponderacionRequerida` bastan las firmas. No puede ser menor que `aprobacionesRequeridas`.
 - `organo` es `ConsejoAdministracion` o `Gerencia`. La Gerencia exige tope y sustento.
 
 ## Reglas
@@ -38,8 +41,8 @@ siempre. `alcance` es el tipo de crédito; 0 es el general y rige para los tipos
   requiere `ADMIN`.
 - Cada firma es de una persona distinta. Ni quien creó la solicitud, ni el deudor, ni un garante pueden firmar.
 - Si la exigencia sube después de una firma, esa firma queda registrada, pero solo cuenta si aún alcanza.
-- En un encargo cuentan el nivel y el tope del delegante. El puesto en un órgano no se delega.
-- El voto guarda `Organo` y `Motivos` (la exigencia aplicada); la auditoría lleva ambos y el Trace ID de siempre.
+- En un encargo cuentan el nivel, el tope y la ponderación del delegante. El puesto en un órgano no se delega.
+- El voto guarda `Organo`, `Ponderacion` y `Motivos` (la exigencia aplicada); la auditoría los lleva, con el Trace ID de siempre.
 
 `GET /creditos/niveles-aprobacion` simula la exigencia sin leer ninguna solicitud.
 
@@ -51,18 +54,12 @@ registre. Quien lo cree debe llamar a `niveles.exigir` con su `operacion`.
 | Orden | Migración | Clasificación |
 |---|---|---|
 | 1 | `202612310900_bpm_i01_niveles_configuracion` | una-vez: amplía las clases y añade dos tipos de vínculo comunes |
-| 2 | `202612310910_bpm_i01_voto_motivos` | una-vez: columnas `Organo` y `Motivos` en los votos, admiten NULL |
+| 2 | `202612310910_bpm_i01_voto_motivos` | una-vez: columnas `Organo`, `Ponderacion` y `Motivos` en los votos, admiten NULL |
 
 Repetibles; no crean tablas ni modifican filas de ninguna entidad. `IdEntidad`, RLS y permisos quedan como están. Cada
 `.down.sql` se niega si alguna entidad ya usa lo que quitaría. Antes de aplicarlas, ejecutar
 [verificar_catalogo.sql](../scripts/sql/bpm_i01/verificar_catalogo.sql) (solo lectura) y repetirlo después.
 
-## Puesta en marcha
-
-1. Aplicar las migraciones y desplegar.
-2. Proponer `aprobadores` (con al menos tantas personas del Consejo como firmas se exijan), `niveles` y
-   `escalamientos`; otra persona los aprueba. **Hasta entonces quedan bloqueados** los refinanciamientos, las
-   reestructuraciones y las operaciones de sujetos a cupo, porque nadie integra un órgano.
-3. Registrar los vínculos `SujetoCupo` y `Vinculado` en las fichas.
+Puesta en marcha, sin detener las operaciones en curso: [BPM-I01-despliegue.md](BPM-I01-despliegue.md).
 
 Pruebas con SQL Server: `tests/integration/bpm_i01_sql_lab.py`.
