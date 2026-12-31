@@ -15,14 +15,19 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
-from app.modules.sistema.absorciones import service
+from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.servicio import Servicio
+from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.sistema.absorciones import confirmacion, service
 from app.modules.sistema.absorciones.schemas import (
     Absorcion,
     AbsorcionEntrada,
     Anexo,
     AnexoCargado,
+    CorteSolicitado,
     Equivalencia,
     Equivalencias,
+    Preparacion,
     Simulacion,
 )
 from app.modules.sistema.lotes import formatos
@@ -125,3 +130,56 @@ async def cargar_anexo(
 )
 def simular(idAbsorcion: IdAbsorcion, conn: Db, _usuario: Operador) -> Simulacion:
     return service.calcular(conn, idAbsorcion)
+
+
+@router.post(
+    "/{idAbsorcion}/preparacion", operation_id="ABSPreparar", openapi_extra=_ROLES
+)
+def preparar(
+    idAbsorcion: IdAbsorcion,
+    request: Request,
+    conn: Db,
+    usuario: Operador,
+    actor: UsuarioAuditoria,
+    limite: Annotated[int, Query(ge=1, le=500)] = 200,
+) -> Preparacion:
+    """Fase 1: repetir hasta que `pendientes` sea 0."""
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
+    ip = request.client.host if request.client else ""
+    return confirmacion.preparar(conn, idAbsorcion, limite, agencia, actor, ip)
+
+
+@router.post(
+    "/{idAbsorcion}/corte",
+    operation_id="ABSSolicitarCorte",
+    status_code=202,
+    openapi_extra=_ROLES,
+)
+def solicitar_corte(
+    idAbsorcion: IdAbsorcion,
+    conn: Db,
+    usuario: Operador,
+    request: Request,
+) -> CorteSolicitado:
+    """Fase 2: otra persona lo aprueba en /aprobaciones."""
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
+    objetivo = confirmacion.Objetivo(
+        confirmacion.TIPO_OBJETIVO, str(idAbsorcion), agencia
+    )
+    actor = aprobaciones.actual(usuario)
+    Servicio.puede_solicitar(actor, confirmacion.OPERACION, objetivo)
+    conn.rollback()
+    return CorteSolicitado(
+        id_solicitud=aprobaciones.servicio().solicitar(
+            actor,
+            confirmacion.CODIGO,
+            objetivo,
+            {"idAbsorcion": idAbsorcion},
+            ahora_ecuador().date(),
+            aprobaciones.contexto(request, usuario),
+        )
+    )

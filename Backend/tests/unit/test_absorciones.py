@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from app.modules.sistema.absorciones.simulacion import simular
+from app.modules.sistema.absorciones.simulacion import estado_de, simular
 
 
 def _cliente(numero: str, identificacion: str) -> dict[str, str]:
@@ -88,3 +88,13 @@ def test_fila_incompleta_y_codigo_sin_equivalencia_se_informan() -> None:
         numeros_usados=set(),
     )
     assert not sin_mapa.puede_confirmar
+
+
+def test_cuenta_bloqueada_sin_motivo_no_pasa() -> None:
+    assert estado_de({}) == ("Activa", "")
+    assert estado_de({"estado": "bloqueada", "motivo": "Orden"}) == (
+        "Bloqueada",
+        "Orden",
+    )
+    assert estado_de({"estado": "BLOQUEADA"})[0] is None
+    assert estado_de({"estado": "CERRADA"})[0] is None

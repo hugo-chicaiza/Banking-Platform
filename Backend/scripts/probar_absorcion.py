@@ -9,12 +9,16 @@ Como `scripts.probar_lotes`: aplicación y políticas reales, solo contra bases
 import json
 import sys
 import traceback
+from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import column, select, table
+from fastapi import HTTPException
+from sqlalchemy import column, select, table, text
 
 from app.core.database.db import get_engine
-from app.modules.sistema.absorciones import service
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.cuentas.service import activar_si_corresponde
+from app.modules.sistema.absorciones import confirmacion, service
 from scripts.probar_fuga_api import A, B, _en, preparar
 
 _CLIENTE = table(
@@ -63,6 +67,77 @@ def _cliente(n: int, identificacion: str) -> dict[str, Any]:
         "calleDireccion": "Calle 1",
         "referenciaUbicacion": "Junto al parque",
     }
+
+
+def _cortar(id_absorcion: int, exigir: Any) -> None:
+    """Prepara en lotes de dos, intenta operar antes de tiempo y hace el corte."""
+    with _en(B), get_engine("cooperativa").connect() as conn:
+        agencia = conn.execute(
+            text(
+                "SELECT TOP (1) IdAgencia FROM Organizacion.Agencia WHERE Estado = 'A'"
+            )
+        ).scalar_one()
+        actor = conn.execute(
+            text("SELECT CreadoPor FROM Sistema.Absorcion WHERE IdAbsorcion = :id"),
+            {"id": id_absorcion},
+        ).scalar_one()
+        conn.rollback()
+        vueltas = 0
+        while True:
+            paso = confirmacion.preparar(conn, id_absorcion, 2, agencia, actor, "")
+            vueltas += 1
+            if not paso.pendientes or vueltas > 10:
+                break
+        exigir(
+            paso.pendientes == 0 and vueltas > 1,
+            f"preparación: quedan {paso.pendientes} tras {vueltas} lotes",
+        )
+        cuenta = conn.execute(
+            text(
+                "SELECT TOP (1) IdCuenta FROM Sistema.AbsorcionNumero "
+                "WHERE IdAbsorcion = :id AND Tipo = 'CUENTA'"
+            ),
+            {"id": id_absorcion},
+        ).scalar_one()
+        try:
+            activar_si_corresponde(conn, cuenta, Decimal(10), actor)
+            exigir(False, "antes del corte una cuenta preparada admitió un depósito")
+        except HTTPException as exc:
+            detalle: Any = exc.detail
+            exigir(
+                detalle.get("code") == "CUENTA_EN_ABSORCION",
+                f"depósito antes del corte: {detalle.get('code')}",
+            )
+        conn.rollback()
+        with conn.begin():
+            confirmacion.corte(
+                conn,
+                Objetivo(confirmacion.TIPO_OBJETIVO, str(id_absorcion), agencia),
+                actor,
+            )
+        hecho = conn.execute(
+            text(
+                "SELECT (SELECT COUNT(*) FROM Sistema.AbsorcionCuadre "
+                "WHERE IdAbsorcion = :id AND Diferencia = 0) AS cuadradas, "
+                "(SELECT SUM(c.Saldo) FROM Cuentas.Cuenta AS c "
+                "JOIN Sistema.AbsorcionNumero AS n ON n.IdCuenta = c.IdCuenta "
+                "WHERE n.IdAbsorcion = :id AND c.Estado = 'Activa') AS saldo, "
+                "(SELECT SUM(c.Saldo) FROM Cuentas.Cuenta AS c "
+                "JOIN Sistema.AbsorcionNumero AS n ON n.IdCuenta = c.IdCuenta "
+                "WHERE n.IdAbsorcion = :id AND c.Estado = 'Bloqueada') AS bloqueado, "
+                "(SELECT TotalDebito FROM Contabilidad.AsientoContable "
+                "WHERE ClaveEventoContable = :evento "
+                "AND Estado = 'CONTABILIZADO') AS asiento"
+            ),
+            {"id": id_absorcion, "evento": f"ABSORCION:{id_absorcion}"},
+        ).one()
+        conn.rollback()
+        exigir(
+            (hecho.cuadradas, hecho.saldo, hecho.bloqueado, hecho.asiento)
+            == (5, Decimal("400.40"), Decimal("100.10"), Decimal("500.50")),
+            f"tras el corte: {hecho.cuadradas} cuadradas, activo {hecho.saldo}, "
+            f"bloqueado {hecho.bloqueado}, asiento {hecho.asiento}",
+        )
 
 
 def _correr() -> int:
@@ -132,6 +207,8 @@ def _correr() -> int:
                 "clienteAnterior": f"A-{n}",
                 "codigoSubProducto": "AHO",
                 "saldo": "100.10",
+                "estado": "BLOQUEADA" if n == 5 else "",
+                "motivo": "Orden sintética" if n == 5 else "",
             }
             for n in range(1, 6)
         ],
@@ -160,6 +237,16 @@ def _correr() -> int:
         con_centavo.get("puedeConfirmar") is False,
         "con un centavo de diferencia dejaría confirmar",
     )
+    simular("500.50")
+    try:
+        _cortar(int(ruta.rsplit("/", 1)[1]), exigir)
+    except Exception as exc:  # noqa: BLE001 - se informa como fallo del ensayo
+        sitio = traceback.extract_tb(exc.__traceback__)[-1]
+        codigo = getattr(exc, "detail", None)
+        codigo = codigo.get("code") if isinstance(codigo, dict) else ""
+        exigir(
+            False, f"corte: {type(exc).__name__} {codigo} {sitio.name}:{sitio.lineno}"
+        )
     ajeno = pedir(A, "GET", f"{ruta}/simulacion")
     exigir(ajeno.status_code == 404, f"A pide la absorción de B: {ajeno.status_code}")
 
@@ -168,7 +255,8 @@ def _correr() -> int:
     if not fallos:
         print(
             "criterio #895: 5 socios con 1 existente dan 4 nuevos y cuadran; "
-            "con 0,01 de diferencia no se puede confirmar"
+            "con 0,01 de diferencia no se puede confirmar; el corte deja saldos, "
+            "cuadre y asiento"
         )
     return 1 if fallos else 0
 

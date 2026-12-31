@@ -61,6 +61,21 @@ def _texto(fila: dict[str, Any], campo: str) -> str:
     return str(fila.get(campo) or "").strip()
 
 
+ESTADOS_CUENTA = {"": "Activa", "ACTIVA": "Activa"} | {
+    "INACTIVA": "Inactiva",
+    "BLOQUEADA": "Bloqueada",
+}
+
+
+def estado_de(fila: dict[str, Any]) -> tuple[str | None, str]:
+    """Estado con el que entra la cuenta y por qué; None si no es admisible."""
+    estado = ESTADOS_CUENTA.get(_texto(fila, "estado").upper())
+    motivo = _texto(fila, "motivo")
+    if estado not in (None, "Activa") and not 0 < len(motivo) <= 200:
+        estado = None
+    return estado, motivo
+
+
 def simular(
     anexos: dict[str, Filas],
     equivalencias: dict[tuple[str, str], str],
@@ -131,6 +146,12 @@ def simular(
         elif saldo is None:
             anotar(
                 "CUENTAS", n, "El saldo debe ser un importe de dos decimales, desde 0."
+            )
+        elif estado_de(fila)[0] is None:
+            anotar(
+                "CUENTAS",
+                n,
+                "El estado es ACTIVA, INACTIVA o BLOQUEADA; las dos últimas piden motivo.",
             )
         elif destino is None:
             faltan.add(("SUBPRODUCTO", origen))

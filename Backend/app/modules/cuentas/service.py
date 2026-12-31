@@ -382,6 +382,13 @@ def listar_movimientos(
     )
 
 
+_EN_ABSORCION = text(
+    "SELECT TOP (1) 1 FROM Sistema.AbsorcionNumero AS n "
+    "JOIN Sistema.Absorcion AS a ON a.IdAbsorcion = n.IdAbsorcion "
+    "WHERE n.IdCuenta = :id AND a.Estado <> 'CONFIRMADA'"
+)
+
+
 def activar_si_corresponde(
     conn: Connection, id_cuenta: int, monto: Decimal, realizado_por: int
 ) -> bool:
@@ -424,6 +431,12 @@ def activar_si_corresponde(
             "CLIENTE_NO_HABILITADO",
             "El titular perdió la habilitación para activar la cuenta.",
             bloqueos=habilitacion.motivos,
+        )
+    if conn.execute(_EN_ABSORCION, {"id": id_cuenta}).scalar() is not None:
+        raise problema(
+            409,
+            "CUENTA_EN_ABSORCION",
+            "La cuenta se activa con el corte de la absorción.",
         )
     conn.execute(
         text("""
