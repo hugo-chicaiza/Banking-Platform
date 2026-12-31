@@ -3,11 +3,14 @@
 from datetime import date, datetime
 from decimal import Decimal
 
+from pydantic import Field
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.database.db import get_engine
+from app.modules.creditos import niveles
+from app.modules.creditos.configuracion_schemas import Organo
 from app.modules.parametros.service import hoy
 
 
@@ -29,6 +32,10 @@ class Expediente(CamelModel):
     cuota_referencial: Decimal
     capacidad_evaluada: Decimal | None
     nivel_requerido: int
+    aprobaciones_requeridas: int = 1
+    ponderacion_requerida: int = 1
+    organos_requeridos: list[Organo] = Field(default_factory=list)
+    motivos: list[niveles.Motivo] = Field(default_factory=list)
     ingreso_mensual: Decimal | None
     gasto_mensual: Decimal | None
     cuota_deuda_externa: Decimal | None
@@ -59,7 +66,7 @@ _EXPEDIENTE = text("""
          AND b.FechaConsentimiento=c.FechaConsentimiento
     CROSS APPLY (
         SELECT MAX(n.Nivel) AS Nivel
-        FROM Credito.fn_ConfiguracionVigente('niveles', 0, :dia) cfg
+        FROM Credito.fn_ConfiguracionVigente('niveles', s.IdTipoCredito, :dia) cfg
         CROSS APPLY OPENJSON(cfg.Filas) WITH (
             Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
             Nivel int '$.nivelJerarquiaMinimo'
@@ -154,10 +161,16 @@ def consultar(
         raise problema(
             404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no esta disponible."
         )
+    exigencia = niveles.exigir(conn, solicitud, fila["monto"], hoy(), agencia)
     parametros = {"id": solicitud}
     return Expediente.model_validate(
         {
             **fila,
+            "nivel_requerido": exigencia.nivel,
+            "aprobaciones_requeridas": exigencia.votos,
+            "ponderacion_requerida": exigencia.ponderacion,
+            "organos_requeridos": exigencia.organos,
+            "motivos": exigencia.motivos,
             "garantes": conn.execute(
                 _GARANTES, {**parametros, "ver": int(ver_financiero)}
             )

@@ -37,6 +37,7 @@ from app.main import app
 from app.modules.auth import service
 from app.modules.auth.acceso_personal import registrar_ingreso as registrar_ingreso_real
 from app.modules.auth.router import COOKIE_STATE
+from tests.niveles_credito import fijar
 
 BASE = "/api/v1/auth"
 FRONT = "http://localhost:5173"
@@ -1537,7 +1538,7 @@ def test_e906_resolucion_autoriza_con_workos_vigente(
     monkeypatch.setattr(
         resolucion.expediente, "documento_operador", lambda _: "ACTOR-QA"
     )
-    monkeypatch.setattr(resolucion, "regla", lambda *_: (2, 1))
+    fijar(monkeypatch, 2, 1)
     negocio = MagicMock()
     negocio.execute.return_value.all.return_value = (
         [("ACTOR-QA", None)] if codigo == "APROBADOR_ES_GARANTE" else []
