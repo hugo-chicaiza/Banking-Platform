@@ -193,10 +193,15 @@ def inventarios(conn: Connection, ids: list[int]) -> dict[int, list[Fila]]:
     return resultado
 
 
-def denominaciones(conn: Connection, ids: list[int]) -> dict[int, Fila]:
+def denominaciones(
+    conn: Connection, ids: list[int], *, validar_vigencia: bool = True
+) -> dict[int, Fila]:
+    piezas = catalogo_denominaciones.piezas(
+        conn, ids, validar_vigencia=validar_vigencia
+    )
     return {
         i: {"id_denominacion": i, "valor": fila["valor"], "estado": fila["estado"]}
-        for i, fila in catalogo_denominaciones.piezas(conn, ids).items()
+        for i, fila in piezas.items()
     }
 
 

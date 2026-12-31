@@ -117,8 +117,19 @@ def test_denominaciones_con_vigencia_preservan_aprobaciones_e_historico(
         denominacion_programada = atm_repository.denominacion(conn, 3)
         assert denominacion_programada is not None
         assert denominacion_programada["estado"] == "I"
+        denominacion_existente = atm_repository.denominacion(
+            conn, 2, validar_vigencia=False
+        )
+        assert denominacion_existente is not None
+        assert denominacion_existente["estado"] == "A"
         assert boveda_repository.denominaciones(conn, [2])[2]["valor"] == Decimal(
             "5.00"
+        )
+        assert (
+            boveda_repository.denominaciones(conn, [2], validar_vigencia=False)[2][
+                "estado"
+            ]
+            == "A"
         )
         assert billetes_activos(conn, frozenset(map(Decimal, [5, 10, 20]))) == {
             1: Decimal("10.00")

@@ -58,8 +58,10 @@ def listar(conn: Connection) -> list[dict[str, Any]]:
     return [dict(fila) for fila in filas.mappings()]
 
 
-def piezas(conn: Connection, ids: list[int]) -> dict[int, dict[str, Any]]:
-    if instalada(conn, _TABLA):
+def piezas(
+    conn: Connection, ids: list[int], *, validar_vigencia: bool = True
+) -> dict[int, dict[str, Any]]:
+    if validar_vigencia and instalada(conn, _TABLA):
         filas = conn.execute(_PIEZAS_VIGENTES, {"ids": ids, "fecha": hoy()})
     else:
         filas = conn.execute(_PIEZAS, {"ids": ids})

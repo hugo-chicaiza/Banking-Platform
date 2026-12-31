@@ -206,8 +206,13 @@ def gavetas(conn: Connection, id_atm: int, *, bloquear: bool = False) -> list[Fi
     return [dict(f) for f in filas]
 
 
-def denominacion(conn: Connection, id_denominacion: int) -> Fila | None:
-    return denominaciones.piezas(conn, [id_denominacion]).get(id_denominacion)
+def denominacion(
+    conn: Connection, id_denominacion: int, *, validar_vigencia: bool = True
+) -> Fila | None:
+    piezas = denominaciones.piezas(
+        conn, [id_denominacion], validar_vigencia=validar_vigencia
+    )
+    return piezas.get(id_denominacion)
 
 
 def gaveta(conn: Connection, id_atm: int, numero: int) -> Fila | None:
