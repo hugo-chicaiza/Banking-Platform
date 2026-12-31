@@ -1862,6 +1862,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(motivos_reverso, "actual", lambda: Entidad(41))
     if ruta[1] in {
         "/api/v1/catalogos/canales/{id_canal}/horario",
+        "/api/v1/catalogos/canales/{id_canal}/operaciones",
         "/api/v1/catalogos/canales/{id_canal}/horario/{dia}",
         "/api/v1/catalogos/canales/{id_canal}/productos",
     }:
