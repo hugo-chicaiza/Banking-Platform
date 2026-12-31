@@ -26,7 +26,7 @@ _logger = logging.getLogger(__name__)
 def _acceso(u: Usuario, inicio: int) -> tuple[bool, datetime | None]:
     """Si cumple todo salvo el bloqueo por intentos, y hasta cuándo dura este."""
     with get_engine("seguridad").connect() as conn:
-        fila = conn.execute(
+        resultado = conn.execute(
             text(
                 """
             SELECT RolesWorkOS,CASE WHEN BloqueoPersonalHasta>SYSUTCDATETIME()
@@ -49,12 +49,13 @@ def _acceso(u: Usuario, inicio: int) -> tuple[bool, datetime | None]:
                 "dias": politica.leer(politica.DESUSO)[0],
                 "inicio": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
             },
-        ).first()
-    if fila is None or not fila.RolesWorkOS:
+        )
+        fila = resultado.mappings().first()
+    if fila is None or not fila["RolesWorkOS"]:
         return False, None
-    hasta = fila.BloqueadoHasta
+    hasta = fila["BloqueadoHasta"]
     return (
-        set(fila.RolesWorkOS.split(",")) == set(u.roles),
+        set(fila["RolesWorkOS"].split(",")) == set(u.roles),
         hasta.replace(tzinfo=UTC) if hasta is not None else None,
     )
 

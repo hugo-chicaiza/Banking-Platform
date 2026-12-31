@@ -43,7 +43,6 @@ def motor(monkeypatch):
 # REQ asvs 7.4.2
 def test_inactividad_y_acceso(motor):
     from datetime import UTC, datetime
-    from types import SimpleNamespace
 
     from app.core.security.auth import Usuario
     from app.core.tareas import registro
@@ -58,12 +57,13 @@ def test_inactividad_y_acceso(motor):
         ("CAJERO", hasta, False, None),
         (None, hasta, False, None),
     ]:
-        motor.execute.return_value.first.return_value = SimpleNamespace(
-            RolesWorkOS=roles, BloqueadoHasta=bloqueo
-        )
+        motor.execute.return_value.mappings.return_value.first.return_value = {
+            "RolesWorkOS": roles,
+            "BloqueadoHasta": bloqueo,
+        }
         assert acceso.vigente(u, 100) is permitido
         assert acceso.bloqueo_temporal(u, 100) == avisado
-    motor.execute.return_value.first.return_value = None
+    motor.execute.return_value.mappings.return_value.first.return_value = None
     assert not acceso.vigente(u, 100)
     assert acceso.bloqueo_temporal(u, 100) is None
     motor.scalar.side_effect = [7, None]

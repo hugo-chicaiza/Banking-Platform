@@ -104,6 +104,10 @@ class _Dbapi:
         pass
 
 
+# Consulta de acceso_personal que comprueba cada sesión
+_VIGENCIA = "SELECT RolesWorkOS,CASE WHEN BloqueoPersonalHasta>SYSUTCDATETIME()"
+
+
 class _Resultado:
     def __init__(self, filas: list[dict[str, Any]]) -> None:
         self.filas = filas
@@ -314,9 +318,9 @@ def filas_de(
         and p.get("id") == 88001
     ):
         return []
-    if "SELECT RolesWorkOS FROM Organizacion.Usuarios" in sql:
+    if _VIGENCIA in sql:
         if p.get("e") == e and p.get("k") == "user_prueba":
-            return [{"RolesWorkOS": ",".join(_ROLES_PRUEBA)}]
+            return [{"RolesWorkOS": ",".join(_ROLES_PRUEBA), "BloqueadoHasta": None}]
         return []
     if "UsuarioID,Estado,Nombres,Apellidos,RolesWorkOS" in sql:
         return [
@@ -938,7 +942,7 @@ def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     # La consulta de vigencia es común a toda sesión. La ruta debe llegar a su propio SQL.
     if (
         not any(
-            "SELECT RolesWorkOS FROM Organizacion.Usuarios" not in s.sql
+            _VIGENCIA not in s.sql
             and not (
                 "Parametros.Parametro" in s.sql
                 and (
