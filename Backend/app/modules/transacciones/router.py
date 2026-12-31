@@ -15,6 +15,7 @@ from app.core.api.errors import (
     solo_parametros,
 )
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import Usuario, require_auth, require_permiso, require_roles
@@ -52,7 +53,16 @@ router = APIRouter(
     responses=RESPUESTAS_ERROR,
     # Igual que el resto de routers: sin usuario registrado y Activo en
     # Organizacion.Usuarios (KeyUsuario), 403 antes de consultar transacciones.
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        trazar(
+            "TRX",
+            "Transacciones.Transaccion",
+            auditar=frozenset({"/transacciones", "/transacciones/{idTransaccion}"}),
+            referenciar_fallos=False,
+        ),
+    ],
 )
 
 Conexion = Annotated[Connection, Depends(cooperativa)]

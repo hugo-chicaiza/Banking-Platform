@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    ColumnElement,
     Connection,
     Date,
     DateTime,
@@ -24,11 +25,12 @@ from sqlalchemy import (
     or_,
     select,
     table,
+    text,
     update,
 )
 from sqlalchemy.dialects.mssql import DATETIME2
 
-from app.core.database.entidad import ENTIDAD_SQL
+from app.core.database.entidad import ENTIDAD_SQL, id_actual
 from app.modules.notificaciones.modelos import Canal
 from app.modules.notificaciones.plantillas import Contenido
 
@@ -73,6 +75,7 @@ _ADJUNTO = table(
     column("Clave", String),
     column("Sha256", String),
     column("Tamano"),
+    column("CreadoUtc", DateTime),
     schema="Notificaciones",
 )
 _COMPOSICION = table(
@@ -224,19 +227,23 @@ def leer_composicion(
 # --- Administración ----------------------------------------------------------------
 
 
-def _versiones() -> Select[Any]:
-    p, v = _PLANTILLA.c, _VERSION.c
-    vigente = and_(
+def _vigente() -> ColumnElement[bool]:
+    v = _VERSION.c
+    return and_(
         v.Estado == "Aprobada",
         v.InicioUtc <= _AHORA,
         or_(v.FinUtc.is_(None), v.FinUtc > _AHORA),
     )
+
+
+def _versiones() -> Select[Any]:
+    p, v = _PLANTILLA.c, _VERSION.c
     return select(
         p.Evento,
         p.Canal,
         p.Segmento,
         *(c for c in v if c.name != "IdEntidad"),
-        case((vigente, literal_column("1")), else_=literal_column("0")).label(
+        case((_vigente(), literal_column("1")), else_=literal_column("0")).label(
             "Vigente"
         ),
     ).select_from(
@@ -247,27 +254,39 @@ def _versiones() -> Select[Any]:
     )
 
 
-def listar(conn: Connection) -> list[dict[str, Any]]:
-    """Todas las versiones de la entidad: pocas por combinación, sin paginar."""
-    p, v = _PLANTILLA.c, _VERSION.c
+def actuales(conn: Connection, id_plantilla: int | None = None) -> list[dict[str, Any]]:
+    """La vigente y la última de cada combinación, o de una sola: dos filas como máximo.
+
+    La abierta, si hay, es siempre la última: no se crea otra hasta cerrarla.
+    """
+    p, v, otra = _PLANTILLA.c, _VERSION.c, _VERSION.alias("otra").c
+    ultima = (
+        select(func.max(otra.Numero))
+        .where(otra.IdEntidad == v.IdEntidad, otra.IdPlantilla == v.IdPlantilla)
+        .correlate(_VERSION)
+        .scalar_subquery()
+    )
+    consulta = _versiones().where(
+        v.IdEntidad == _EN_CURSO, or_(_vigente(), v.Numero == ultima)
+    )
+    if id_plantilla is not None:
+        consulta = consulta.where(v.IdPlantilla == id_plantilla)
     return _filas(
-        conn.execute(
-            _versiones()
-            .where(p.IdEntidad == _EN_CURSO)
-            .order_by(p.Evento, p.Canal, p.Segmento, v.Numero.desc())
-        )
+        conn.execute(consulta.order_by(p.Evento, p.Canal, p.Segmento, v.Numero.desc()))
     )
 
 
-def versiones(conn: Connection, id_plantilla: int) -> list[dict[str, Any]]:
+def versiones(
+    conn: Connection, id_plantilla: int, limite: int, antes_de: int | None = None
+) -> list[dict[str, Any]]:
+    """Las más recientes primero; con `antes_de`, solo las de número menor."""
     v = _VERSION.c
-    return _filas(
-        conn.execute(
-            _versiones()
-            .where(v.IdEntidad == _EN_CURSO, v.IdPlantilla == id_plantilla)
-            .order_by(v.Numero.desc())
-        )
+    consulta = _versiones().where(
+        v.IdEntidad == _EN_CURSO, v.IdPlantilla == id_plantilla
     )
+    if antes_de is not None:
+        consulta = consulta.where(v.Numero < antes_de)
+    return _filas(conn.execute(consulta.order_by(v.Numero.desc()).limit(limite)))
 
 
 def version(
@@ -309,14 +328,13 @@ def plantilla(conn: Connection, evento: str, canal: str, segmento: str) -> int:
 def ultimo_numero(conn: Connection, id_plantilla: int) -> tuple[int, bool]:
     """El mayor número de versión y si queda una abierta."""
     v = _VERSION.c
-    filas = conn.execute(
-        select(v.Numero, v.Estado).where(
+    abierta = case((v.Estado.in_(_ABIERTAS), literal_column("1")))
+    numero, abiertas = conn.execute(
+        select(func.max(v.Numero), func.count(abierta)).where(
             v.IdEntidad == _EN_CURSO, v.IdPlantilla == id_plantilla
         )
-    ).all()
-    return max((f.Numero for f in filas), default=0), any(
-        f.Estado in _ABIERTAS for f in filas
-    )
+    ).one()
+    return numero or 0, abiertas > 0
 
 
 def insertar_version(
@@ -381,6 +399,38 @@ def adjuntos(conn: Connection, ids_version: Sequence[int]) -> list[dict[str, Any
             .order_by(a.IdAdjunto)
         )
     )
+
+
+def reservar_cuota(conn: Connection, por: int) -> bool:
+    """Las cargas de una persona pasan de una en una hasta el fin de la transacción: dos a
+    la vez, en borradores distintos, no superan el máximo. False si no hubo turno."""
+    resultado = conn.execute(
+        text("""
+        SET NOCOUNT ON;
+        DECLARE @resultado int;
+        EXEC @resultado = sys.sp_getapplock @Resource=:recurso, @LockMode='Exclusive',
+            @LockOwner='Transaction', @LockTimeout=5000;
+        SELECT @resultado;
+        """),
+        {"recurso": f"not-adjuntos:{id_actual()}:{por}"},
+    ).scalar_one()
+    return int(resultado) >= 0
+
+
+def adjuntos_recientes(conn: Connection, por: int, dias: int) -> int:
+    """Los que una persona subió en esos días y siguen guardados. Solo quien creó la
+    versión le agrega archivos."""
+    a, v = _ADJUNTO.c, _VERSION.c
+    desde = func.dateadd(literal_column("day"), -dias, func.sysutcdatetime())
+    return conn.execute(
+        select(func.count())
+        .select_from(
+            _ADJUNTO.join(
+                _VERSION, and_(v.IdEntidad == a.IdEntidad, v.IdVersion == a.IdVersion)
+            )
+        )
+        .where(a.IdEntidad == _EN_CURSO, v.CreadoPor == por, a.CreadoUtc > desde)
+    ).scalar_one()
 
 
 def insertar_adjunto(

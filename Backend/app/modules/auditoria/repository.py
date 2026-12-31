@@ -37,12 +37,16 @@ _ORIGEN = """
     LEFT JOIN Auditoria.TipoEvento AS t ON t.CodigoEvento = COALESCE(a.CodigoEvento, a.NombreAccion)
     LEFT JOIN Organizacion.Usuarios AS u ON u.UsuarioID = a.UsuarioID"""
 _ALCANCE = "(:todas = 1 OR a.IdAgencia IN :agencias)"
-_BUSQUEDA = (
-    _ORIGEN
-    + """
+# Predicado fijo compartido por conteo y paginación. Los objetivos viajan
+# como un único parámetro JSON, incluso cuando la selección está vacía.
+_FILTROS_BUSQUEDA = """
     LEFT JOIN Auditoria.vw_EventoDetalle AS ed ON ed.AuditoriaID = a.AuditoriaID
     WHERE ((a.FechaHoraUTC >= :utc_desde AND a.FechaHoraUTC < :utc_hasta)
            OR (a.FechaHoraUTC IS NULL AND a.FechaHora >= :local_desde AND a.FechaHora < :local_hasta))
+      AND (CAST(:objetivos AS nvarchar(max)) IS NULL OR EXISTS (
+         SELECT 1 FROM OPENJSON(:objetivos) WITH (tipo varchar(80), clave varchar(64)) j
+         WHERE j.tipo=COALESCE(a.TipoObjetivo,a.TablaAfectada)
+           AND j.clave=COALESCE(a.IdObjetivo,a.IDRegistro)))
       AND (:usuario IS NULL OR a.UsuarioID = :usuario)
       AND (:agencia IS NULL OR a.IdAgencia = :agencia)
       AND (:modulo IS NULL OR t.Modulo = :modulo)
@@ -60,8 +64,7 @@ _BUSQUEDA = (
            OR (COALESCE(a.TipoObjetivo, a.TablaAfectada) = 'Seguridad.SolicitudAprobacion'
                AND COALESCE(a.IdObjetivo, a.IDRegistro) = :id_solicitud))
       AND """
-    + _ALCANCE
-)
+_BUSQUEDA = _ORIGEN + _FILTROS_BUSQUEDA + _ALCANCE
 _OBJETIVO = (
     _ORIGEN
     + """
@@ -230,6 +233,7 @@ def buscar_eventos(
             "correlacion",
         )
     }
+    params["objetivos"] = filtros.get("_objetivos")
     solicitud = filtros.get("id_solicitud")
     params["id_solicitud"] = None if solicitud is None else str(solicitud)
     params |= _rango(filtros["desde"], filtros["hasta"]) | _alcance(agencias)

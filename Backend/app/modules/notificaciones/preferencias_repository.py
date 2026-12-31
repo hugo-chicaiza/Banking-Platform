@@ -103,6 +103,21 @@ def ultima_accion(conn: Connection, id_cliente: int, tipo: str) -> str | None:
     ).scalar_one_or_none()
 
 
+def altas_recientes(conn: Connection, id_cliente: int, tipo: str) -> int:
+    """Las altas del último día. Se cuentan en la base: valen para todas las instancias."""
+    s = _SUSCRIPCION.c
+    desde = func.dateadd(literal_column("hour"), -24, func.sysutcdatetime())
+    return conn.execute(
+        select(func.count()).where(
+            s.IdEntidad == _EN_CURSO,
+            s.IdCliente == id_cliente,
+            s.TipoEnvio == tipo,
+            s.Accion == "ALTA",
+            s.RegistradoUtc > desde,
+        )
+    ).scalar_one()
+
+
 def version_aceptada(conn: Connection, id_cliente: int, tipo: str) -> str | None:
     """La versión del texto que consta en el último registro."""
     s = _SUSCRIPCION.c

@@ -3,13 +3,14 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.security.auth import normalizar_roles
 from app.modules.auth.agencias_repository import ASIGNADO_A_AGENCIA
+from app.modules.catalogos import denominaciones
 from app.modules.contabilidad import service as contabilidad
 
 logger = logging.getLogger(__name__)
@@ -1282,23 +1283,7 @@ def valores_denominaciones(
     `solo_activas` limita a las de `Estado='A'` (efectivo nuevo de ventanilla); el
     conteo, las devoluciones y los reversos siguen aceptando piezas ya retiradas.
     """
-    if not ids:
-        return {}
-
-    sentencia = text(
-        """
-        SELECT IdDenominacion, Valor
-        FROM Catalogo.Denominacion
-        WHERE IdDenominacion IN :ids AND (:activas = 0 OR Estado = 'A')
-        """
-    ).bindparams(bindparam("ids", expanding=True))
-
-    return {
-        int(fila["IdDenominacion"]): fila["Valor"]
-        for fila in conn.execute(
-            sentencia, {"ids": ids, "activas": 1 if solo_activas else 0}
-        ).mappings()
-    }
+    return denominaciones.valores(conn, ids, solo_activas)
 
 
 # --- CAJ-10: series de billetes ----------

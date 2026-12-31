@@ -536,6 +536,11 @@ def listar(
         )
     if (filtros.hasta - filtros.desde).days > 366:
         raise problema(422, "RANGO_EXCEDIDO", "Consulte como máximo un año.")
+    if filtros.hasta == date.max:
+        # El rango termina al empezar el día siguiente, que ya no existe
+        raise problema(
+            422, "FECHA_FUERA_DE_RANGO", "La fecha final no puede ser el 31/12/9999."
+        )
     filas, total = repository.listar(
         conn,
         {

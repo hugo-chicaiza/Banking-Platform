@@ -6,14 +6,18 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Connection
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente
 from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.modules.auth.agencias import exigir_matriz
-from app.modules.notificaciones import service
+from app.modules.notificaciones import ritmo, service
 from app.modules.notificaciones.modelos import Canal, EstadoEnvio
 from app.modules.notificaciones.schemas import EnvioDetalle, FiltrosEnvios, PageEnvios
 
@@ -47,7 +51,22 @@ Actual = Annotated[Usuario, Depends(require_auth)]
     "/envios",
     operation_id="NOTEnviosListar",
     response_model=PageEnvios,
-    dependencies=[Depends(require_roles(*_LECTURA))],
+    dependencies=[
+        Depends(require_roles(*_LECTURA)),
+        Depends(ritmo.consultas),
+        Depends(
+            solo_parametros(
+                "desde",
+                "hasta",
+                "idCliente",
+                "evento",
+                "canal",
+                "estado",
+                "page",
+                "pageSize",
+            )
+        ),
+    ],
     openapi_extra={"x-roles": list(_LECTURA)},
 )
 def listar_envios(
@@ -73,7 +92,7 @@ def listar_envios(
     "/envios/{idEnvio}",
     operation_id="NOTEnvioObtener",
     response_model=EnvioDetalle,
-    dependencies=[Depends(require_roles(*_LECTURA))],
+    dependencies=[Depends(require_roles(*_LECTURA)), Depends(ritmo.consultas)],
     openapi_extra={"x-roles": list(_LECTURA)},
 )
 def obtener_envio(

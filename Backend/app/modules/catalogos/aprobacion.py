@@ -38,7 +38,9 @@ _BLOQUEAR = {
 
 def _plano(datos: dict[str, Any]) -> dict[str, Any]:
     """Valores listos para JSON: los montos van como texto para no perder centavos."""
-    return {k: str(v) if isinstance(v, Decimal) else v for k, v in datos.items()}
+    return {
+        k: str(v) if isinstance(v, (Decimal, date)) else v for k, v in datos.items()
+    }
 
 
 def id_alta(clave: str, valores: dict[str, Any]) -> str:
@@ -53,7 +55,7 @@ class CatalogoConAprobacion:
         self.clave = clave
 
     def _actual(self, conn: Connection, objetivo: Objetivo) -> dict[str, Any]:
-        catalogo = administracion.CATALOGOS[self.clave]
+        catalogo = administracion._catalogo(self.clave, conn)
         conn.execute(text(_BLOQUEAR[self.clave]), {"id": objetivo.id}).first()
         fila = administracion._fila(conn, catalogo, objetivo.id)
         if fila is None:
@@ -62,7 +64,10 @@ class CatalogoConAprobacion:
 
     @staticmethod
     def _huella(fila: dict[str, Any]) -> str:
-        texto = json.dumps(fila, sort_keys=True, default=str)
+        # Las solicitudes anteriores a la migración no tenían fechas en su huella.
+        anteriores = {"vigenciaDesde", "vigenciaHasta"}
+        datos = {k: v for k, v in fila.items() if k not in anteriores or v is not None}
+        texto = json.dumps(datos, sort_keys=True, default=str)
         return hashlib.sha256(texto.encode()).hexdigest()
 
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
@@ -76,7 +81,10 @@ class CatalogoConAprobacion:
         accion = contenido.get("accion")
         cuerpo = contenido.get("cuerpo") or {}
         if accion == CREAR:
-            _, valores = administracion.validar_alta_completa(self.clave, cuerpo)
+            catalogo = administracion._catalogo(self.clave, conn)
+            _, valores = administracion.validar_alta_completa(
+                self.clave, cuerpo, catalogo=catalogo
+            )
             if objetivo.id != id_alta(self.clave, valores):
                 raise problema(422, "OBJETIVO_INVALIDO", "El objetivo no corresponde.")
             if conn.execute(text(_EXISTE[self.clave]), valores).first():
@@ -90,12 +98,15 @@ class CatalogoConAprobacion:
         actual = self._actual(conn, objetivo)
         antes = _plano(actual)
         if accion == EDITAR:
-            catalogo = administracion.CATALOGOS[self.clave]
-            cambios = _plano(administracion._cambios(catalogo, cuerpo))
+            catalogo = administracion._catalogo(self.clave, conn)
+            cambios = administracion._cambios(catalogo, cuerpo)
+            despues = {**actual, **cambios}
+            if catalogo.bloquear_vigencia is not None:
+                administracion._validar_vigencia(despues)
             return Plan(
-                {"accion": accion, "cuerpo": cambios},
+                {"accion": accion, "cuerpo": _plano(cambios)},
                 antes,
-                {**antes, **cambios},
+                _plano(despues),
                 self._huella(actual),
             )
         if accion == ELIMINAR:
@@ -116,11 +127,13 @@ class CatalogoConAprobacion:
         # preparar() vuelve a validar: duplicados y uso pueden haber cambiado
         plan = self.preparar(conn, objetivo, contenido, date.min)
         cuerpo = plan.contenido["cuerpo"]
-        catalogo = administracion.CATALOGOS[self.clave]
+        catalogo = administracion._catalogo(self.clave, conn)
         accion = plan.contenido["accion"]
         try:
             if accion == CREAR:
-                alta, valores = administracion.validar_alta_completa(self.clave, cuerpo)
+                alta, valores = administracion.validar_alta_completa(
+                    self.clave, cuerpo, catalogo=catalogo
+                )
                 administracion.insertar(conn, alta, valores)
             elif accion == EDITAR:
                 cambios = administracion._cambios(catalogo, cuerpo)

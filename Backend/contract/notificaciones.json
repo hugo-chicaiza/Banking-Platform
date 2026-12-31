@@ -997,6 +997,17 @@
       },
       "PlantillaDetalle": {
         "properties": {
+          "antesDe": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Antesde"
+          },
           "canal": {
             "enum": [
               "APP",
@@ -1079,7 +1090,8 @@
           "versionVigente",
           "versionAbierta",
           "estadoAbierta",
-          "versiones"
+          "versiones",
+          "antesDe"
         ],
         "title": "PlantillaDetalle",
         "type": "object"
@@ -1243,6 +1255,10 @@
             },
             "title": "Suscripciones",
             "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
@@ -1252,6 +1268,7 @@
           "horaDesde",
           "horaHasta",
           "montoMinimo",
+          "version",
           "suscripciones",
           "historial",
           "obligatorios"
@@ -1317,6 +1334,19 @@
               }
             ],
             "title": "Montominimo"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
           }
         },
         "required": [
@@ -12231,9 +12261,15 @@
         "requestBody": {
           "content": {
             "multipart/form-data": {
+              "encoding": {
+                "archivo": {
+                  "contentType": "application/pdf"
+                }
+              },
               "schema": {
                 "properties": {
                   "archivo": {
+                    "description": "PDF con extensión .pdf, de 2 MB como máximo. Uno por solicitud y hasta 3 por versión.",
                     "format": "binary",
                     "type": "string"
                   }
@@ -15644,7 +15680,7 @@
     },
     "/api/v1/notificaciones/plantillas/{idPlantilla}": {
       "get": {
-        "description": "La plantilla con el historial de todas sus versiones.",
+        "description": "La plantilla con sus versiones más recientes y la vigente. Con `antesDe`, las\nanteriores a ese número.",
         "operationId": "NOTPlantillaObtener",
         "parameters": [
           {
@@ -15656,6 +15692,24 @@
               "minimum": 1,
               "title": "Idplantilla",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "antesDe",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Antesde"
             }
           }
         ],

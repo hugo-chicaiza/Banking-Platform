@@ -42,8 +42,8 @@ def instalar(monkeypatch) -> SeguridadEnMemoria:
     memoria = SeguridadEnMemoria()
     monkeypatch.setattr(service, "obtener_hsm", lambda: HSM)
 
-    def guardar_pan(_c, id_tarjeta, cifrado, referencia, token_tarjeta):
-        memoria.pans[id_tarjeta] = (cifrado, referencia, VERSION_PAN)
+    def guardar_pan(_c, id_tarjeta, cifrado, referencia, token_tarjeta, version):
+        memoria.pans[id_tarjeta] = (cifrado, referencia, version)
 
     def guardar_pin(_c, id_tarjeta, offset, referencia_pvk, requiere_cambio):
         memoria.pines[id_tarjeta] = {

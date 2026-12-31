@@ -509,3 +509,219 @@ def test_certificacion_en_localdb(monkeypatch):
             ).scalar_one()
             == 10
         )
+
+    import sqlite3
+    import tempfile
+    from functools import partial
+
+    from app.modules.auditoria.siem import enviar, receptor
+    from app.modules.reportes.seguridad import accesos, perfil
+    from app.modules.seguridad import revision
+    from app.modules.seguridad.funciones_schemas import CambioFuncion, CambiosFunciones
+    from app.modules.seguridad.programacion import Inventario, Tecnica, generar
+
+    with sesion() as conn:
+        with conn.begin():
+            conn.exec_driver_sql("""
+            ALTER TABLE Organizacion.Entidad ADD Estado char(1) NOT NULL DEFAULT 'A';
+            CREATE TABLE Seguridad.PestanaRol(IdEntidad smallint);
+            CREATE TABLE Seguridad.AccesoFuncionRol(IdEntidad smallint DEFAULT 1,Funcion varchar(100), Rol varchar(64),Permitido bit, ModificadoPor int,FechaModificacion datetime2);
+            CREATE TABLE Auditoria.vw_Bitacora(AuditoriaID bigint,UsuarioID int,FechaHoraUTC datetime2,FechaHora datetime2,Resultado varchar(20),NombreAccion varchar(80),Descripcion varchar(100));
+            INSERT Auditoria.vw_Bitacora SELECT n,20,NULL,'20261230 23:00','Exitoso','LOGIN','prueba' FROM (VALUES(1),(2),(3),(4),(5),(6),(7),(8),(9),(10)) t(n);
+            """)
+            for patron in (
+                "*seg_i03*.up.sql",
+                "*seg_control.up.sql",
+                "*seg_control.down.sql",
+                "*seg_control.up.sql",
+            ):
+                migrar(conn, nombre, next(MIGRACION.parent.glob(patron)))
+            inventario = Inventario(
+                jefes={i: 10 if i != 10 else 11 for i in range(1, 101)},
+                terceros={20},
+                tecnicas=[
+                    Tecnica(
+                        tipo="Sistema",
+                        referencia="laboratorio",
+                        acceso="leer",
+                        responsable=10,
+                    )
+                ],
+            )
+            assert generar(conn, inventario)["nuevos"] > 0
+            assert generar(conn, inventario)["nuevos"] == 0
+            cid = conn.exec_driver_sql(
+                "SELECT MAX(IdCampana) FROM Seguridad.CampanaCertificacion"
+            ).scalar_one()
+            tecnico = next(
+                a
+                for a in certificacion.consultar(conn, cid, 10).accesos
+                if a.usuario_id is None
+            )
+            assert tecnico.nombre == "Sistema laboratorio"
+            assert (
+                len(
+                    accesos(False)(
+                        conn,
+                        {"desde": date(2026, 12, 30), "hasta": date(2026, 12, 30)},
+                        admin,
+                    )
+                )
+                == 10
+            )
+            assert list(
+                perfil(
+                    ("ADMIN",),
+                    {},
+                    [("tarjetas.aprobarSolicitud", "tarjetas.emitir")],
+                    True,
+                )
+            )
+            assert not list(
+                perfil(
+                    ("CAJERO",),
+                    {},
+                    [("tarjetas.aprobarSolicitud", "tarjetas.emitir")],
+                    True,
+                )
+            )
+        certificacion.confirmar(conn, cid, tecnico.id_acceso, decision, jefa, 10, ip)
+        with conn.begin():
+
+            def caida(*args):
+                raise ConnectionError
+
+            assert enviar(conn, caida) == 0
+            assert (
+                conn.exec_driver_sql(
+                    "SELECT COUNT(*) FROM Seguridad.EntregaSiem WHERE EnviadoUTC IS NULL"
+                ).scalar_one()
+                == 10
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "siem.db"
+            with conn.begin():
+                assert enviar(conn, partial(receptor, ruta)) == 10
+                assert enviar(conn, partial(receptor, ruta)) == 0
+            local = sqlite3.connect(ruta)
+            assert local.execute(
+                "SELECT entidad,evento FROM recepcion ORDER BY rowid"
+            ).fetchall() == [(1, i) for i in range(1, 11)]
+            local.close()
+        with conn.begin():
+            conn.exec_driver_sql(
+                "INSERT Seguridad.RolCritico(IdEntidad,Rol,Motivo) VALUES(1,'CAJERO','Prueba de firmas')"
+            )
+            datos = CambiosFunciones(
+                version="a" * 64,
+                motivo="Control de pruebas",
+                cambios=[
+                    CambioFuncion(
+                        rol="CAJERO", funcion="tarjetas.emitir", permitido=True
+                    )
+                ],
+            )
+            ajustes = {("tarjetas.emitir", "CAJERO"): True}
+            with patch.object(revision, "afectados", return_value=([20], [10])):
+                identificador = revision.revisar(conn, datos, 99, {}, ajustes, None)
+                for actor in (99, 20, 10, 98):
+                    esperar(
+                        "FIRMA_INVALIDA",
+                        revision.revisar,
+                        conn,
+                        datos,
+                        actor,
+                        {},
+                        ajustes,
+                        identificador,
+                    )
+                conn.exec_driver_sql(
+                    "UPDATE Seguridad.RevisionCritica SET Firmas='[10]'"
+                )
+                assert (
+                    revision.revisar(conn, datos, 98, {}, ajustes, identificador)
+                    is None
+                )
+    from dataclasses import replace
+
+    from app.modules.seguridad import funciones, segregacion
+
+    with (
+        sesion() as conn,
+        patch.object(segregacion, "activa", return_value=True),
+        patch.object(funciones, "activa", return_value=True),
+        patch.object(revision, "afectados", return_value=([20], [10])),
+    ):
+        propuesta = datos.model_copy(update={"version": funciones.version({})})
+        pendiente = funciones.guardar(
+            conn, propuesta, replace(admin, id_interno=99), 99, ip
+        )
+        assert pendiente.estado == "PENDIENTE" and pendiente.revision_id is not None
+        i = pendiente.revision_id
+        seguridad = replace(admin, id_interno=98)
+        esperar("FIRMA_INVALIDA", revision.decidir, conn, seguridad, 98, i, True, ip)
+        revision.decidir(conn, jefa, 10, i, True, ip)
+        with conn.begin():
+            assert funciones._leer(conn) == {}
+        revision.decidir(conn, seguridad, 98, i, True, ip)
+        assert funciones._leer(conn) == ajustes
+    with sesion(2) as conn:
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Seguridad.EntregaSiem"
+            ).scalar_one()
+            == 0
+        )
+        assert revision.pendientes(conn, 10, True) == []
+
+    from app.modules.auditoria import repository as bitacora
+    from app.modules.auditoria import service as busqueda
+
+    with sesion() as conn, conn.begin():
+        for esquema in ("Clientes", "Cuentas", "Transacciones", "Tarjeta"):
+            conn.exec_driver_sql(f"CREATE SCHEMA {esquema} AUTHORIZATION dbo")
+        conn.exec_driver_sql("""
+            CREATE TABLE Clientes.Cliente(IdEntidad int, IdCliente int,Identificacion varchar(20));
+            INSERT Clientes.Cliente VALUES(1,12,'9900000001'),(2,22,'9900000002');
+            CREATE TABLE Cuentas.Cuenta(IdEntidad int,IdCuenta int,NumeroCuenta varchar(20),IdCliente int);
+            INSERT Cuentas.Cuenta VALUES(1,15,'000123',12);
+            CREATE TABLE Transacciones.Transaccion(IdEntidad int,IdTransaccion bigint,IdCuenta int);
+            INSERT Transacciones.Transaccion VALUES(1,33,15);
+            CREATE TABLE Tarjeta.Tarjeta(IdEntidad int,IdTarjeta bigint,IdCuenta int);
+            INSERT Tarjeta.Tarjeta VALUES(1,41,15);
+            CREATE TABLE Auditoria.TipoEvento(CodigoEvento varchar(80),Modulo varchar(40),Severidad varchar(30));
+            CREATE TABLE Auditoria.vw_EventoDetalle(AuditoriaID bigint,Contenido nvarchar(max));
+            ALTER TABLE Auditoria.vw_Bitacora ADD RolesWorkOS varchar(100),CodigoEvento varchar(80),IdEvento bigint,IdAgencia char(3),Canal varchar(20),
+              DireccionIP varchar(45),TipoObjetivo varchar(80),TablaAfectada varchar(80),IdObjetivo varchar(64),IDRegistro varchar(64),
+              IdCorrelacion varchar(64),FormatoAnterior bit;
+        """)
+        conn.exec_driver_sql("""
+            UPDATE Auditoria.vw_Bitacora SET TipoObjetivo='Clientes.Cliente',IdObjetivo='12',Descripcion='documentos' WHERE AuditoriaID=1;
+            UPDATE Auditoria.vw_Bitacora SET TipoObjetivo='Transacciones.Transaccion',IdObjetivo='33' WHERE AuditoriaID=2;
+            UPDATE Auditoria.vw_Bitacora SET TipoObjetivo='Tarjeta.Tarjeta',IdObjetivo='41' WHERE AuditoriaID=3;
+        """)
+        for filtro, total in [
+            ({"cedula": "9900000001"}, 3),
+            ({"numero_cuenta": "000123"}, 3),
+            ({"cedula": "9900000002"}, 0),
+        ]:
+            consulta = busqueda._con_historial(
+                conn,
+                {**filtro, "desde": date(2026, 12, 30), "hasta": date(2026, 12, 30)},
+            )
+            registros, n = bitacora.buscar_eventos(conn, consulta, None, 1, 10)
+            assert n == total == len(registros)
+            if n:
+                assert (
+                    registros[-1]["UsuarioID"] == 20
+                    and registros[-1]["Descripcion"] == "documentos"
+                )
+
+        from app.modules.reportes.seguridad import seguimiento
+
+        conn.exec_driver_sql("""CREATE TABLE Seguridad.EventoPersonal(IdEntidad int,UsuarioID int,Tipo varchar(50),CreadoUTC datetime2);
+           INSERT Seguridad.EventoPersonal VALUES(1,20,'Bloqueo','20261230 15:00'),(2,21,'Bloqueo','20261230 15:00');
+           UPDATE Auditoria.vw_Bitacora SET RolesWorkOS='ADMIN' WHERE AuditoriaID=1;""")
+        rango = {"desde": date(2026, 12, 30), "hasta": date(2026, 12, 30)}
+        for codigo, cantidad in [("SEG-05", 1), ("SEG-06", 10), ("SEG-07", 1)]:
+            assert len(seguimiento(codigo)(conn, rango, admin)) == cantidad

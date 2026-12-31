@@ -212,7 +212,11 @@ def bandeja(
     )
 
 
-@router.get("/notificaciones")
+def _sin_cache(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+@router.get("/notificaciones", dependencies=[Depends(_sin_cache)])
 def notificaciones(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict:
     return lecturas.notificaciones(
         cola,
@@ -248,10 +252,6 @@ def solicitar(
 
 
 _ROLES_HISTORIAL = ("ADMIN", "SUPERVISOR", "AUDITOR")
-
-
-def _sin_cache(response: Response) -> None:
-    response.headers["Cache-Control"] = "no-store"
 
 
 _DEP_HISTORIAL = [Depends(require_roles(*_ROLES_HISTORIAL)), Depends(_sin_cache)]

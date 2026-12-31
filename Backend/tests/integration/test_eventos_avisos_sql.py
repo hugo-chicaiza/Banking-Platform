@@ -7,14 +7,16 @@ Corre igual que test_notificaciones_sql.py: workflow "SQL aislado E6" o NOT_SQL_
 
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -24,6 +26,8 @@ from app.core.trazabilidad import en_traza
 from app.modules.auditoria import alertas
 from app.modules.clientes import repository as clientes
 from app.modules.clientes import tareas as clientes_tareas
+from app.modules.cuentas import service as cuentas
+from app.modules.cuentas.schemas import CupoSolicitado
 from app.modules.notificaciones import canales, eventos, service
 from app.modules.organizacion import repository as org_repo
 from app.modules.tarjetas import tareas as tarjetas_tareas
@@ -290,6 +294,15 @@ def _deposito(conn, cliente: int = 11, monto: int = 50) -> int:
     return trx.aplicar_movimiento_cuenta(conn, tx, cuenta, "C", None, Decimal(monto), 1)
 
 
+def _dice_la_hora_de_ecuador(texto: str) -> bool:
+    """Empieza con la fecha y hora de hace un momento en Ecuador, no en UTC."""
+    hallado = re.match(r"El (\d\d/\d\d/\d{4} a las \d\d:\d\d) se ", texto)
+    assert hallado, texto
+    dicha = datetime.strptime(hallado[1], "%d/%m/%Y a las %H:%M")
+    ahora = datetime.now(ZoneInfo("America/Guayaquil")).replace(tzinfo=None)
+    return abs(ahora - dicha) < timedelta(minutes=5)
+
+
 def _saldo(motor, cliente: int = 11):
     return _uno(
         motor, "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:c", c=_CUENTA[cliente]
@@ -311,7 +324,8 @@ def test_el_deposito_confirmado_avisa_solo_en_menos_de_un_minuto(motor):
         "OPERACION",
         11,
     )
-    assert "$50.00" in aviso.Texto and "terminada en 1111" in aviso.Texto
+    assert aviso.Texto.startswith("Transacción exitosa. Depósito: se acreditó $50.00 ")
+    assert "terminada en 1111" in aviso.Texto
     assert "4010000000001111" not in aviso.Texto
     assert [i.Resultado for i in _intentos(motor, aviso.IdEnvio)] == ["Entregado"] * 2
 
@@ -445,6 +459,7 @@ def test_transferencia_avisa_a_cada_titular_y_la_comision_aparte(motor):
         (13, "MOVIMIENTO_CREDITO"),
         (11, "MOVIMIENTO_DEBITO"),
     ]
+    assert all(f.Texto.startswith("Transacción exitosa. ") for f in filas)
     assert "Cobro de comisión" in filas[2].Texto
 
 
@@ -465,6 +480,7 @@ def test_el_rechazo_registrado_avisa(motor):
         eventos.rechazo(conn, tx)
     (aviso,) = _terminado(motor, f"RECHAZO:{tx}")
     assert aviso.Categoria == "OPERACION" and "rechazó" in aviso.Texto
+    assert "exitosa" not in aviso.Texto
 
 
 def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
@@ -492,6 +508,7 @@ def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
         f"DATOS:{ultimo}",
         f"DATOS:{ultimo}:ANTERIOR",
     ]
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in filas)
     destinos = [
         {i.Canal: i.DestinoEnmascarado for i in _intentos(motor, f.IdEnvio)}
         for f in filas
@@ -530,6 +547,116 @@ def test_pin_y_autorizados_avisan_al_titular(motor):
     filas = _terminado(motor, "AUT:7:%")
     assert [f.ClaveIdempotencia for f in filas] == ["AUT:7:ALTA", "AUT:7:FIN"]
     assert all("terminada en 1111" in f.Texto for f in filas)
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in (pin, *filas))
+
+
+@pytest.fixture(scope="module")
+def cupos(motor):
+    """Tablas y funciones reales de cupos; el producto permite $1,000 al día."""
+    linea = "linea_base/cooperativa.sql"
+    with motor.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA Canal")
+        for tabla in (
+            "Canal.Canal",
+            "Canal.CanalCupoClienteCustom",
+            "Canal.CuposModHis",
+            "ProductosFinancieros.TipoProducto",
+            "ProductosFinancieros.ProductoCanalCupo",
+        ):
+            conn.exec_driver_sql(_tabla(tabla))
+        conn.exec_driver_sql("""
+            ALTER TABLE Canal.CuposModHis ADD
+                SolicitadoPorCliente bit, DocumentoVerificado varchar(1);
+            ALTER TABLE Transacciones.TipoTransaccion ADD Naturaleza char(1);
+            ALTER TABLE Contabilidad.FechaContable ADD
+                IdFechaContable int IDENTITY, HoraCorte time(0) DEFAULT '19:00';
+            CREATE TABLE Auditoria.EventoPendiente(IdEvento uniqueidentifier,
+                CodigoEvento varchar(50), Contenido nvarchar(max));
+        """)
+        conn.exec_driver_sql("""
+            MERGE Contabilidad.FechaContable AS f
+            USING (SELECT DATEADD(day, n, CONVERT(date, SYSUTCDATETIME())) AS Fecha
+                   FROM (VALUES (-1), (0), (1), (2)) AS d(n)) AS d ON d.Fecha = f.Fecha
+            WHEN MATCHED THEN UPDATE SET EsDiaContable = 1, HoraCorte = '19:00'
+            WHEN NOT MATCHED THEN INSERT (Fecha, EsDiaContable) VALUES (d.Fecha, 1);
+            INSERT Canal.Canal(CodigoCanal, NombreCanal, Descripcion)
+                VALUES ('ATM', 'Cajero automático', 'ATM');
+            INSERT ProductosFinancieros.ProductoCanalCupo(IdCanal, IdSubProducto,
+                CupoDiarioMaximo, CupoMensualMaximo, MontoMaxTransaccion,
+                MaxTransaccionesDia) VALUES (1, 1, 1000, 5000, 500, 20);
+        """)
+        for inicio in (
+            "CREATE FUNCTION Contabilidad.fn_IdFechaContable",
+            "CREATE   FUNCTION Canal.fn_CupoVigenteFecha",
+        ):
+            conn.exec_driver_sql(_bloque(linea, inicio, "\nGO"))
+
+
+def _cambiar_cupo(motor, diario: int, vigencia: str | None = None, **opciones):
+    pedido = CupoSolicitado.model_validate(
+        {
+            "cupoDiario": str(diario),
+            "cupoMensual": "5000",
+            "montoMaxTransaccion": "100",
+            "maxTransaccionesDia": 20,
+            "fechaVigencia": vigencia,
+            "solicitadoPorCliente": True,
+            "documentoVerificado": "C",
+        }
+    )
+    with motor.connect() as conn:
+        return cuentas.actualizar_cupo(conn, _CUENTA[11], 1, pedido, 1, **opciones)
+
+
+def test_el_cambio_de_cupo_avisa_al_titular(motor, cupos, monkeypatch):
+    def textos():
+        return [f.Texto for f in _avisos(motor, "CUPO:%")]
+
+    # Sin cupo propio regía el del producto
+    _cambiar_cupo(motor, 300)
+    (primero,) = _terminado(motor, "CUPO:%")
+    assert (primero.Evento, primero.Categoria, primero.IdCliente) == (
+        "CUPO_CAMBIADO",
+        "SEGURIDAD",
+        11,
+    )
+    assert _dice_la_hora_de_ecuador(primero.Texto)
+    assert (
+        "se cambiaron el límite por operación de $500.00 a $100.00 y el límite diario de "
+        "$1,000.00 a $300.00 para Cajero automático en su cuenta terminada en 1111. Si no "
+    ) in primero.Texto
+
+    _cambiar_cupo(motor, 300)  # nada cambia
+    assert len(textos()) == 1
+
+    _cambiar_cupo(motor, 300, "2099-12-31")
+    assert "se cambió la vigencia de los límites" in textos()[1]
+    assert "Vigente hasta el 31/12/2099." in textos()[1]
+
+    # Con una fecha ya vencida vuelve a regir el del producto
+    assert _cambiar_cupo(motor, 300, "2020-01-01").origen == "Producto"
+    assert "el límite diario de $300.00 a $1,000.00" in textos()[2]
+    assert "2020" not in textos()[2]
+
+    # El propio está vencido: lo anterior es el del producto, no los $300 guardados
+    _cambiar_cupo(motor, 400)
+    assert "el límite diario de $1,000.00 a $400.00" in textos()[3]
+
+    with pytest.raises(HTTPException):
+        _cambiar_cupo(motor, 500, agencia="002")
+
+    def caido(*_):
+        raise RuntimeError("sin aviso")
+
+    with monkeypatch.context() as cambios:
+        cambios.setattr(service, "encolar_nuevo", caido)
+        with pytest.raises(RuntimeError, match="sin aviso"):
+            _cambiar_cupo(motor, 500)
+    diario = "SELECT CupoDiario FROM Canal.CanalCupoClienteCustom"
+    assert _uno(motor, diario) == 400 and len(textos()) == 4
+    # Un cambio sin aviso conserva su historial y su auditoría
+    assert _uno(motor, "SELECT COUNT(*) FROM Canal.CuposModHis") == 5
+    assert _uno(motor, "SELECT COUNT(*) FROM Auditoria.EventoPendiente") == 5
 
 
 def test_documento_y_tarjeta_vencidos_no_se_duplican(motor, monkeypatch):
