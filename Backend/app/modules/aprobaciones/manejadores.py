@@ -15,6 +15,7 @@ from app.modules.organizacion.aprobacion import (
     OPERACION_AUTORIZACION,
     OPERACION_BAJA,
     OPERACION_MATRIZ,
+    OPERACION_TERCEROS,
 )
 from app.modules.parametros import general
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
@@ -143,7 +144,13 @@ def registro_inicial() -> Registro:
     from app.modules.atm.redes import OPERACION_LIQUIDACION as OPERACION_LIQUIDACION_RED
     from app.modules.auditoria.alertas import OPERACION_REGLA_ALERTA
     from app.modules.auth.aprobacion_alta import operacion as operacion_alta
+    from app.modules.auth.aprobacion_alta import (
+        operacion_administrador as alta_administrador,
+    )
     from app.modules.auth.aprobacion_roles import operacion as operacion_roles
+    from app.modules.auth.aprobacion_roles import (
+        operacion_administrador as rol_administrador,
+    )
     from app.modules.caja.aprobacion_monetaria import OPERACION as operacion_monetaria
     from app.modules.caja.limite_efectivo import OPERACION as limite_efectivo_caja
     from app.modules.catalogos.aprobacion import operaciones as operaciones_catalogo
@@ -177,20 +184,30 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
+    from app.modules.notificaciones.plantillas_service import (
+        OPERACION as plantilla_aviso,
+    )
+    from app.modules.notificaciones.reglas_negocio import OPERACION_REGLA_NEGOCIO
     from app.modules.organizacion.aprobacion_encargo import (
         OPERACION as alta_encargo,
     )
     from app.modules.parametros.cancelacion import OPERACION as cancelacion_parametro
     from app.modules.parametros.limites import OPERACION as operacion_limites
+    from app.modules.sistema.absorciones.confirmacion import OPERACION as absorcion
     from app.modules.tarjetas.aprobacion import OPERACION as solicitud_tarjeta
     from app.modules.transacciones.reversos import OPERACION as reverso_transaccion
 
     registro = Registro()
     from app.modules.auth.directorio import OPERACION_DIRECTORIO
+    from app.modules.auth.excepcion_mfa import OPERACION_MFA
 
     registro.agregar(OPERACION_DIRECTORIO)
+    registro.agregar(OPERACION_MFA)
     registro.agregar(operacion_limites)
     registro.agregar(alta_encargo)
+    registro.agregar(plantilla_aviso)
+    registro.agregar(rol_administrador())
+    registro.agregar(alta_administrador())
     registro.agregar(
         Operacion(
             "PAR-EDITAR",
@@ -209,6 +226,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_BAJA)
     registro.agregar(OPERACION_MATRIZ)
     registro.agregar(OPERACION_AUTORIZACION)
+    registro.agregar(OPERACION_TERCEROS)
     registro.agregar(OPERACION_TARIFA)
     registro.agregar(OPERACION_IMPUESTO)
     registro.agregar(OPERACION_DESBLOQUEO)
@@ -221,6 +239,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_ASIENTO_MANUAL)
     registro.agregar(OPERACION_REVERSO)
     registro.agregar(OPERACION_CIERRE_MENSUAL)
+    registro.agregar(absorcion)
     from app.core.security.exportaciones import OPERACION
 
     registro.agregar(OPERACION)
@@ -239,6 +258,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_REINCORPORACION)
     registro.agregar(solicitud_tarjeta)
     registro.agregar(OPERACION_REGLA_ALERTA)
+    registro.agregar(OPERACION_REGLA_NEGOCIO)
     registro.agregar(OPERACION_LIQUIDACION_RED)
     registro.agregar(OPERACION_REINGRESO)
     for operacion in operaciones_estado():

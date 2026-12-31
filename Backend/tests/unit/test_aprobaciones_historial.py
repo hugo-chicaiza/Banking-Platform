@@ -235,6 +235,16 @@ def _instalar_actor(
     return conn
 
 
+def test_las_notificaciones_no_quedan_en_cache(
+    http: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _instalar_actor(("ADMIN",))
+    monkeypatch.setattr(lecturas, "notificaciones", lambda *_a, **_k: {"items": []})
+    respuesta = http.get("/api/v1/aprobaciones/notificaciones")
+    assert respuesta.status_code == 200
+    assert respuesta.headers["Cache-Control"] == "no-store"
+
+
 def test_criterio1_pendiente_antigua_resaltada_con_edad_y_auditoria(
     http: TestClient, monkeypatch: pytest.MonkeyPatch, eventos_auditados: list[Any]
 ) -> None:
@@ -562,3 +572,215 @@ def test_reporte_apr01_registrado_en_seguridad_y_ejecutable(
     assert datos["total"] == 1
     assert datos["items"][0]["idSolicitud"] == 101
     assert datos["items"][0]["vencida"] == "Sí"
+
+
+@pytest.mark.parametrize(
+    "escenario", ["primero", "abierto", "programado", "hueco", "misma_cantidad"]
+)
+def test_detalle_politica_1071_conserva_el_corte_y_la_traza(
+    http: TestClient, monkeypatch: pytest.MonkeyPatch, escenario: str
+) -> None:
+    from datetime import date
+    from unittest.mock import MagicMock
+
+    from app.modules.aprobaciones.congelacion import congelar
+    from app.modules.aprobaciones.manejadores import Parametro
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.parametros import general, personal
+
+    clave = personal.INTENTOS
+    inicio = date(2026, 12, 30)
+    propuesta = {
+        "valor": "3" if escenario == "misma_cantidad" else "2",
+        "vigenciaDesde": inicio.isoformat(),
+    }
+    fin = {"programado": date(2026, 12, 31), "hueco": date(2026, 12, 15)}.get(escenario)
+    fechas = (
+        []
+        if escenario == "primero"
+        else [
+            ("3", date(2026, 12, 1), fin),
+            ("2", date(2026, 11, 1), date(2026, 11, 30)),
+        ]
+    )
+    historial = [
+        {
+            "Valor": valor,
+            "VigenciaDesde": desde,
+            "VigenciaHasta": hasta,
+            "Estado": "A",
+            "IdAgencia": None,
+        }
+        for valor, desde, hasta in fechas
+    ]
+    historial.extend(
+        [{"Estado": "C", "IdAgencia": None}, {"Estado": "A", "IdAgencia": "002"}]
+    )
+    monkeypatch.setattr(general, "historial", lambda *_: historial)
+    monkeypatch.setattr(general, "validar", lambda *_: {"EsSensible": True})
+    monkeypatch.setattr(general, "version", lambda *_: "v1")
+    plan = Parametro().preparar(
+        MagicMock(), Objetivo("Parametro", clave, None), propuesta, date(2026, 12, 2)
+    )
+    assert plan.contenido == propuesta
+    congelado = congelar(
+        {
+            "cambio": plan.contenido,
+            "antes": plan.antes,
+            "despues": plan.despues,
+            "version": plan.version,
+        }
+    )
+    fila = {
+        **_solicitud(
+            1071,
+            codigo="PAR-EDITAR",
+            agencia=None,
+            fecha_solicitud=datetime(2026, 12, 2, tzinfo=UTC),
+        ),
+        "IdObjetivo": clave,
+        "Contenido": congelado.texto,
+        "HashContenido": congelado.huella,
+    }
+    historial.clear()
+    _instalar_actor(("AUDITOR",), filas=[fila])
+    monkeypatch.setattr(lecturas, "obtener", lambda *_: fila)
+    ruta = "/api/v1/aprobaciones/1071"
+    r = http.get(ruta, headers={"X-Request-Id": "detalle-1071"})
+    assert r.status_code == 200
+    assert r.headers["x-request-id"] == "detalle-1071"
+    detalle = r.json()
+    assert detalle["antes"] == {
+        "clave": clave,
+        "valores": [
+            {
+                "valor": v,
+                "vigenciaDesde": d.isoformat(),
+                "vigenciaHasta": h.isoformat() if h else None,
+            }
+            for v, d, h in fechas
+        ],
+    }
+    assert detalle["despues"] == {"clave": clave, **propuesta}
+    assert not detalle["puedeAprobar"]
+    assert "hashContenido" not in detalle
+    fila["Contenido"] = congelado.texto + " "
+    error = http.get(ruta, headers={"X-Request-Id": "integridad-1071"})
+    assert error.status_code == 409
+    assert error.json()["traceId"] == error.headers["x-request-id"] == "integridad-1071"
+
+
+def test_openapi_1071_coincide_con_el_detalle_publicado():
+    import json
+    from pathlib import Path
+
+    from app.modules.parametros.personal import LIMITES
+
+    ruta = "/api/v1/aprobaciones/{idSolicitud}"
+    backend = Path(__file__).resolve().parents[2]
+
+    def esquema(doc):
+        return doc["paths"][ruta]["get"]["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]
+
+    actual = esquema(app.openapi())
+    assert actual["$ref"] == "#/components/schemas/SolicitudDetalle"
+    for archivo in ("contract/aprobaciones.json", "docs/seg-1069.openapi.json"):
+        assert (
+            esquema(json.loads((backend / archivo).read_text(encoding="utf8")))
+            == actual
+        )
+    regla = actual["allOf"][0]
+    condicion = regla["if"]["properties"]
+    assert condicion["codigoTransaccion"]["const"] == "PAR-EDITAR"
+    assert condicion["tipoObjetivo"]["const"] == "Parametro"
+    assert set(condicion["idObjetivo"]["enum"]) == set(LIMITES)
+    campos = regla["then"]["properties"]
+    item = campos["antes"]["properties"]["valores"]["items"]
+    assert set(item["required"]) == {"valor", "vigenciaDesde", "vigenciaHasta"}
+    assert all(
+        set(fila) == set(item["required"])
+        for fila in campos["antes"]["examples"][0]["valores"]
+    )
+    assert set(campos["despues"]["required"]) == {"clave", "valor", "vigenciaDesde"}
+
+
+def test_directorio_historico_no_aprobable_conserva_rechazo_cancelacion_y_traza(
+    http, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from app.modules.aprobaciones import repositorio
+    from app.modules.aprobaciones.congelacion import congelar
+    from app.modules.auth.directorio import CODIGO, OPERACION_DIRECTORIO, PERMISO
+
+    cambio = {
+        "accion": "Cambio",
+        "usuario": 7,
+        "roles": ["CAJERO", "ASESOR"],
+        "desde": "2026-12-28T08:00:00-05:00",
+        "hasta": "2026-12-29T08:00:00-05:00",
+        "soporte": False,
+    }
+    prueba = congelar(
+        {
+            "antes": {},
+            "despues": {"accion": "Cambio", "roles": cambio["roles"]},
+            "cambio": cambio,
+            "version": "anterior",
+        }
+    )
+    fila = {
+        **_solicitud(
+            152,
+            codigo=CODIGO,
+            agencia=None,
+            fecha_solicitud=datetime(2026, 12, 27, tzinfo=UTC),
+        ),
+        "TipoObjetivo": "Directorio",
+        "IdObjetivo": "7",
+        "Contenido": prueba.texto,
+        "HashContenido": prueba.huella,
+    }
+    _instalar_actor(("ADMIN",), filas=[fila])
+    actor = Actor(
+        "user_1",
+        "org_1",
+        None,
+        1,
+        ("ADMIN",),
+        frozenset({OPERACION_DIRECTORIO.permiso_aprobacion}),
+        (),
+    )
+    solicitante = replace(
+        actor, sujeto="user_10", id_interno=10, permisos=frozenset({PERMISO})
+    )
+    motor = MagicMock()
+    cola = Servicio(motor, MagicMock(), registro_inicial(), lambda *_: solicitante)
+    monkeypatch.setattr(cola, "_catalogo", lambda *_: None)
+    app.dependency_overrides[router.actual] = lambda: actor
+    app.dependency_overrides[router.servicio] = lambda: cola
+    monkeypatch.setattr(lecturas, "obtener", lambda *_: fila)
+    monkeypatch.setattr(repositorio, "obtener", lambda *_: fila)
+    ruta = "/api/v1/aprobaciones/152"
+    headers = {"X-Request-Id": "directorio-historico-1070"}
+    lectura = http.get(ruta, headers=headers)
+    assert (
+        lectura.status_code == 200
+        and lectura.headers["x-request-id"] == "directorio-historico-1070"
+    )
+    detalle = lectura.json()
+    assert not detalle["puedeAprobar"] and detalle["puedeRechazar"]
+    assert detalle["antes"] == {} and "desde" not in detalle["despues"]
+    assert lecturas.resumen(cola, solicitante, fila).puede_cancelar
+    error = http.post(ruta + "/aprobar", json={}, headers=headers)
+    assert error.status_code == 409, error.text
+    assert "COMPARACION_INCOMPLETA" in error.text
+    assert (
+        error.json()["traceId"]
+        == error.headers["x-request-id"]
+        == "directorio-historico-1070"
+    )
+    motor.begin.return_value.__enter__.return_value.execute.assert_not_called()
+    assert fila["Contenido"] == prueba.texto and fila["Estado"] == "Pendiente"

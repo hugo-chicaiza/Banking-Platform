@@ -1,22 +1,27 @@
 import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import Mock
 
 import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import entidad as entidad_actual
+from app.core.database.db import cooperativa
 from app.core.database.entidad import Entidad
 from app.core.documentos import ArchivoRechazado, Documento, Referencia, clamav
 from app.core.security.audit import AccesoDenegadoMiddleware
 from app.core.security.auth import Usuario, require_auth, usuario_actual
+from app.main import app
 from app.modules.clientes import archivos, archivos_huerfanos
 from app.modules.seguridad import funciones
+from tests.sesion import simular_sesion, usuario_con_roles
 
 
 def _peticion(*fragmentos: bytes) -> Request:
@@ -300,7 +305,11 @@ def test_limpieza_conserva_objetos_con_metadatos_historicos(monkeypatch):
 
     assert (conteo.procesados, conteo.modificados) == (2, 1)
     filtro = mongo.delete_many.call_args.args[0]
-    assert filtro["origen"] == archivos.ORIGEN
+    assert filtro["origen"] == {"$in": [archivos.ORIGEN, "notificaciones"]}
+    # Un archivo recién subido aún puede estar por registrarse: no se toca en 24 horas
+    for usado in (filtro, mongo.find.call_args.args[0]):
+        plazo = datetime.now(UTC) - usado["creadoEn"]["$lt"]
+        assert timedelta(hours=24) <= plazo < timedelta(hours=24, minutes=5)
     assert filtro["_id"] == {"$in": ["huerfano"]}
 
 
@@ -345,6 +354,34 @@ def test_archivo_usa_alcance_operativo_en_sql(monkeypatch):
     assert "UPDLOCK, HOLDLOCK" in str(consulta)
     assert parametros == {"cliente": 42, "agencia": "003"}
     agencia.assert_called_once_with(usuario, None)
+
+
+@pytest.mark.parametrize("ruta", ["listar", "contenido"])
+def test_otra_agencia_consulta_los_archivos_como_la_ficha(monkeypatch, ruta):
+    agencia = Mock(return_value="003")
+    monkeypatch.setattr(archivos, "agencia_de_consulta", agencia)
+    conn = Mock()
+    conn.execute.return_value.mappings.return_value.first.return_value = None
+
+    with pytest.raises(HTTPException):  # sin fila: solo interesa la consulta
+        if ruta == "listar":
+            archivos.listar(42, conn, Mock(), _peticion())
+        else:
+            archivos.contenido(42, 9, conn, Mock(), _peticion())
+
+    assert conn.execute.call_args.args[1] == {"cliente": 42, "agencia": None}
+    agencia.assert_not_called()
+
+
+@pytest.mark.parametrize("ruta", ["", "/9/contenido"])
+def test_sin_permiso_de_archivos_no_se_consultan(ruta):
+    simular_sesion(app, replace(usuario_con_roles("CAJERO"), permisos=()))
+    app.dependency_overrides[cooperativa] = lambda: Mock()
+    try:
+        r = TestClient(app).get(f"/api/v1/clientes/42/archivos{ruta}")
+    finally:
+        app.dependency_overrides.clear()
+    assert r.status_code == 403, r.text
 
 
 def test_respaldo_tutor_debe_ser_version_limpia_de_la_misma_ficha():
@@ -425,6 +462,46 @@ def test_catalogo_anuncia_que_mongo_esta_omitido(monkeypatch):
             lambda omitido=omitido: Mock(creditos_omitir_mongo_plan_pdf=omitido),
         )
         assert archivos._catalogo(conn).almacenamientoOmitido is omitido
+
+
+# REQ asvs 15.2.2
+@pytest.mark.parametrize("legible", [True, False])
+def test_limpieza_conserva_los_pdf_de_plantillas_en_uso(monkeypatch, legible):
+    """Recoge los sueltos; si no puede comprobarlo, no borra nada."""
+    mongo = Mock()
+    cursor = Mock()
+    cursor.__enter__ = Mock(return_value=cursor)
+    cursor.__exit__ = Mock(return_value=False)
+    cursor.to_list.side_effect = [[{"_id": "en_uso"}, {"_id": "suelto"}], []]
+    mongo.find.return_value.batch_size.return_value = cursor
+    mongo.delete_many.return_value.deleted_count = 1
+
+    def consultar(sql, _params):
+        de_avisos = "Notificaciones.PlantillaAdjunto" in str(sql)
+        if de_avisos and not legible:
+            raise RuntimeError("tabla no disponible")
+        return Mock(scalars=lambda: ["en_uso"] if de_avisos else [])
+
+    @contextmanager
+    def conexion():
+        yield Mock(execute=consultar)
+
+    monkeypatch.setattr(
+        archivos_huerfanos,
+        "get_settings",
+        lambda: Mock(creditos_omitir_mongo_plan_pdf=False),
+    )
+    monkeypatch.setattr(archivos_huerfanos, "coleccion", lambda _: mongo)
+    monkeypatch.setattr(
+        archivos_huerfanos, "get_engine", lambda _: Mock(connect=conexion)
+    )
+    if legible:
+        archivos_huerfanos.ejecutar()
+        assert mongo.delete_many.call_args.args[0]["_id"] == {"$in": ["suelto"]}
+    else:
+        with pytest.raises(RuntimeError):
+            archivos_huerfanos.ejecutar()
+        mongo.delete_many.assert_not_called()
 
 
 def test_huerfanos_conserva_lo_referido_por_otra_entidad(monkeypatch):

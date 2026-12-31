@@ -46,6 +46,7 @@ from app.modules.reportes import definicion
 from app.modules.reportes import repository as reportes_repo
 from app.modules.reportes import service as reportes_service
 from app.modules.transacciones import comprobantes
+from scripts.peticiones_openapi import peticion
 from tests.unit.test_inventario_rutas import _inventario, _rutas
 
 A, B = 1, 2
@@ -101,6 +102,10 @@ class _Dbapi:
 
     def close(self) -> None:
         pass
+
+
+# Consulta de acceso_personal que comprueba cada sesión
+_VIGENCIA = "SELECT RolesWorkOS,CASE WHEN BloqueoPersonalHasta>SYSUTCDATETIME()"
 
 
 class _Resultado:
@@ -281,14 +286,16 @@ def filas_de(
 ) -> list[dict[str, Any]]:
     """Lo que la entidad `e` puede ver. Lo que no reconoce no devuelve filas."""
     propio = IDS[e]
-    if (
-        "FROM Seguridad.TransaccionesInterfaz" in sql
-        and p.get("codigo") == "SEG-DIRECTORIO"
-    ):
+    if "FROM Seguridad.TransaccionesInterfaz" in sql and p.get("codigo") in {
+        "SEG-DIRECTORIO",
+        "SEG-MFA-EXCEPCION",
+    }:
         return [
             {
                 "BaseObjetivo": "seguridad",
-                "PermisoAprobacion": "seg:directorio:aprobar",
+                "PermisoAprobacion": "seg:directorio:aprobar"
+                if p["codigo"] == "SEG-DIRECTORIO"
+                else "seg:mfa:aprobar",
                 "RolesEjecucion": '["ADMIN"]',
             }
         ]
@@ -311,9 +318,9 @@ def filas_de(
         and p.get("id") == 88001
     ):
         return []
-    if "SELECT RolesWorkOS FROM Organizacion.Usuarios" in sql:
+    if _VIGENCIA in sql:
         if p.get("e") == e and p.get("k") == "user_prueba":
-            return [{"RolesWorkOS": ",".join(auth.ROLES)}]
+            return [{"RolesWorkOS": ",".join(_ROLES_PRUEBA), "BloqueadoHasta": None}]
         return []
     if "UsuarioID,Estado,Nombres,Apellidos,RolesWorkOS" in sql:
         return [
@@ -322,7 +329,7 @@ def filas_de(
                 "Estado": "Activo",
                 "Nombres": "Operador",
                 "Apellidos": "Prueba",
-                "RolesWorkOS": ",".join(auth.ROLES),
+                "RolesWorkOS": ",".join(_ROLES_PRUEBA),
             }
         ]
     if sentencia is agencias_repository._ASIGNACIONES:
@@ -361,6 +368,8 @@ def filas_de(
             or NOMBRE[e].startswith(p["nombre_inicio"].rstrip("%"))
         )
         return [_cliente(e)] if coincide else []
+    if "igual.nacimiento" in sql:
+        return [_cliente(e) | {"nacimiento": 1, "telefono": 0, "correo": 0}]
     if "SELECT Estado AS estado FROM Clientes.Cliente" in sql:
         return [{"estado": "Activo"}] if p["cliente"] == propio else []
     if "FROM Clientes.ClienteArchivo" in sql and "IdArchivo=:archivo" in sql:
@@ -469,12 +478,15 @@ def filas_de(
     if "COUNT(DISTINCT Fecha)" in sql and "FROM Parametros.SerieIndiceValor" in sql:
         return [{"total": int(p["serie"] == propio)}]
     # Listados sin filas propias en este doble: el total es cero
-    if sql.lstrip().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
+    if sql.lstrip().upper().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
         return [{"total": 0}]
     return []
 
 
 # --- Aplicación con las dos cooperativas -----------------------------------------------
+
+
+_ROLES_PRUEBA = auth.ROLES
 
 
 class _Sesion:
@@ -493,7 +505,7 @@ class _Sesion:
             ),
             session_id=f"sesion_{self.organizacion}",
             organization_id=self.organizacion,
-            roles=list(auth.ROLES),
+            roles=list(_ROLES_PRUEBA),
             role=None,
             permissions=[
                 *PERMISOS,
@@ -502,6 +514,7 @@ class _Sesion:
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
+                "seg:mfa:solicitar",
             ],
         )
 
@@ -517,7 +530,7 @@ class _Identidad:
         self, *, organization_id: str, **_: Any
     ) -> list[SimpleNamespace]:
         assert organization_id == ORGANIZACIONES[entidad.id_actual()]
-        roles = [{"slug": rol} for rol in auth.ROLES]
+        roles = [{"slug": rol} for rol in _ROLES_PRUEBA]
         return [SimpleNamespace(roles=roles, role=None)]
 
     def get_organization_role(self, *_: Any) -> SimpleNamespace:
@@ -529,6 +542,7 @@ class _Identidad:
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
+                "seg:mfa:solicitar",
             ]
         )
 
@@ -619,14 +633,16 @@ def almacen(monkeypatch) -> AlmacenMemoria:
     return memoria
 
 
-def pedir(e: int, metodo: str, ruta: str, **kwargs: Any) -> Any:
+def pedir(
+    e: int, metodo: str, ruta: str, headers: dict[str, str] | None = None, **kwargs: Any
+) -> Any:
     cliente = TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     )
     return cliente.request(
         metodo,
         f"/api/v1{ruta}",
-        headers={"X-Organizacion-Prueba": ORGANIZACIONES[e]},
+        headers={**(headers or {}), "X-Organizacion-Prueba": ORGANIZACIONES[e]},
         **kwargs,
     )
 
@@ -704,6 +720,23 @@ def test_la_busqueda_de_socios_de_b_no_trae_los_de_a(motor):
     por_nombre = pedir(B, "POST", "/clientes/busqueda", json={"nombre": NOMBRE[A]})
     assert por_nombre.status_code == 200, por_nombre.text
     assert por_nombre.json()["items"] == []
+
+
+def _parecidos(e: int) -> dict[str, str]:
+    return {
+        "nombres": NOMBRE[e],
+        "apellidos": "PRUEBA",
+        "fechaNacimiento": "1990-01-01",
+    }
+
+
+def test_el_aviso_de_parecidos_solo_mira_las_fichas_propias(motor):
+    ruta = "/clientes/validaciones/parecidos"
+    propia = pedir(B, "POST", ruta, json=_parecidos(B))
+    assert [f["idCliente"] for f in propia.json()["fichas"]] == [IDS[B]]
+    assert IDENTIFICACION not in propia.text
+    ajena = pedir(A, "POST", ruta, json=_parecidos(B))
+    assert (ajena.status_code, ajena.json()) == (200, {"fichas": []})
 
 
 def test_a_no_abre_la_ficha_de_un_socio_de_b(motor):
@@ -909,7 +942,7 @@ def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     # La consulta de vigencia es común a toda sesión. La ruta debe llegar a su propio SQL.
     if (
         not any(
-            "SELECT RolesWorkOS FROM Organizacion.Usuarios" not in s.sql
+            _VIGENCIA not in s.sql
             and not (
                 "Parametros.Parametro" in s.sql
                 and (
@@ -959,7 +992,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             "PUT /api/v1/clientes/{idCliente}/campos-adicionales/personales",
             "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
             "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
-        }:
+        } or (metodo == "PUT" and ruta.endswith("/campos-adicionales/personales")):
             carga = {"valores": {}}
         if "/campos-adicionales/personales/revelacion" in ruta:
             carga = {"clave": "personal_qa"}
@@ -969,8 +1002,12 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                     comprobante="1700000000.aaaaaaaaaaaaaaaaaaaa",
                     codigo="123456",
                 )
-        if ruta.endswith("/organizacion/agencias/{id_agencia}/campos-adicionales"):
-            camino = f"/organizacion/agencias/{AGENCIA}/campos-adicionales"
+        if "/organizacion/agencias/{id_agencia}/campos-adicionales" in ruta:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{id_agencia}", AGENCIA)
+            )
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
             camino = "/parametros/campos-adicionales/PRODUCTO"
             carga = {
@@ -992,6 +1029,13 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "codigoExterno": "PRUEBA-01",
                 "vigenciaDesde": HOY.isoformat(),
             }
+        # La versión es un entero estricto y el ejemplo de OpenAPI sale con decimales
+        if ruta.endswith("/alertas-negocio/{idAlerta}/tomar"):
+            carga = {"version": 1}
+        if ruta.endswith("/alertas-negocio/{idAlerta}/atender"):
+            carga = {"version": 1, "comentario": "QA"}
+        if ruta == "POST /api/v1/clientes/validaciones/parecidos":
+            carga = _parecidos(B)
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
         if ruta == "PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla":
@@ -1035,6 +1079,12 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
                 "motivo": "QA",
             }
+        if ruta == "POST /api/v1/organizacion/entidad/operacion-terceros":
+            carga = {
+                "tipoCooperativa": "Abierta",
+                "referenciaAutorizacionTerceros": "QA-1",
+                "motivo": "QA",
+            }
         if ruta == "POST /api/v1/organizacion/entidad/segmentos":
             carga = {
                 "anio": 2026,
@@ -1043,7 +1093,35 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         motor.sentencias.clear()
         contador.reiniciar()
-        if (
+        if "/clientes/{idCliente}/consultas-externas" in ruta:
+            from app.modules.clientes import consultas_externas
+
+            if metodo == "POST":
+                if camino.endswith("/consentimientos"):
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "versionAviso": 1,
+                        "idArchivo": IDS[B],
+                        "confirmaFirma": True,
+                    }
+                else:
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "motivo": "ACTUALIZACION_FICHA",
+                    }
+            with monkeypatch.context() as contexto:
+                contexto.setattr(
+                    consultas_externas,
+                    "get_settings",
+                    lambda: SimpleNamespace(app_env="development"),
+                )
+                respuesta = pedir(A, metodo, camino, json=carga)
+            assert respuesta.status_code == 404, respuesta.text
+            assert any(
+                s.params.get("entidad") == A and s.params.get("cliente") == IDS[B]
+                for s in motor.sentencias
+            )
+        elif (
             camino == "/usuarios/acceso/politica"
             or camino.endswith("/acceso")
             and camino.startswith("/usuarios/")
@@ -1063,17 +1141,45 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.status_code == (
                 200 if camino.endswith("/politica") else 404
             ), respuesta.text
+        elif camino.endswith("/excepcion-mfa") and metodo == "GET":
+            respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == 403
+            assert respuesta.json()["traceId"] == respuesta.headers["x-request-id"]
+        elif camino.endswith("/excepcion-mfa"):
+            cuerpo = {
+                "horas": 1,
+                "motivo": "Prueba de alcance",
+                "controles": "Supervisión de la operación de prueba",
+            }
+            denegada = pedir(A, metodo, camino, json=cuerpo)
+            assert denegada.status_code == 403
+            assert denegada.json()["traceId"] == denegada.headers["x-request-id"]
+            with monkeypatch.context() as ctx:
+                ctx.setattr(f"{__name__}._ROLES_PRUEBA", ("ADMIN",))
+                respuesta = pedir(A, metodo, camino, json=cuerpo)
+            assert respuesta.status_code == 409, respuesta.text
+            assert respuesta.json()["code"] == "PERSONAL_NO_ACTIVO"
+            assert any(
+                s.params.get("e") == A and s.params.get("u") == IDS[B]
+                for s in motor.sentencias
+            )
         elif camino.endswith("/acceso/desbloquear"):
             respuesta = pedir(A, metodo, camino, json={"referencia": "CASO-100"})
             assert respuesta.status_code in (403, 409), respuesta.text
-        elif camino == "/usuarios/directorio/movimientos":
-            respuesta = pedir(
-                A, metodo, camino, json={"accion": "Baja", "usuario": IDS[B]}
-            )
-            assert respuesta.status_code == 404, respuesta.text
-        elif camino == "/usuarios/directorio/sincronizar":
-            respuesta = pedir(A, metodo, camino)
-            assert respuesta.status_code == 200, respuesta.text
+        elif camino in (
+            "/usuarios/directorio/movimientos",
+            "/usuarios/directorio/sincronizar",
+        ):
+            movimiento = camino.endswith("/movimientos")
+            cuerpo = {"accion": "Baja", "usuario": IDS[B]} if movimiento else None
+            denegada = pedir(A, metodo, camino, json=cuerpo)
+            assert denegada.status_code == 403
+            assert denegada.json()["traceId"] == denegada.headers["x-request-id"]
+            # Con el rol habilitado sí se alcanza la comprobación de aislamiento.
+            with monkeypatch.context() as ctx:
+                ctx.setattr(f"{__name__}._ROLES_PRUEBA", ("ADMIN",))
+                respuesta = pedir(A, metodo, camino, json=cuerpo)
+            assert respuesta.status_code == (404 if movimiento else 200), respuesta.text
         elif ruta.startswith("POST /api/v1/cuentas/{idCuenta}/revelacion"):
             from app.modules.seguridad import funciones
 
@@ -1104,6 +1210,34 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 s.params.get("entidad") == A and s.params.get("id") == IDS[B]
                 for s in motor.sentencias
             )
+        elif ruta.startswith(
+            ("GET /api/v1/seguridad/revisiones", "POST /api/v1/seguridad/revisiones")
+        ):
+            from app.modules.seguridad import segregacion
+
+            with monkeypatch.context() as contexto:
+                contexto.setattr(segregacion, "activa", lambda: True)
+                camino = "/seguridad/revisiones"
+                if metodo == "POST":
+                    camino += f"/{IDS[B]}/aprobar"
+                respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == (403 if metodo == "POST" else 200), (
+                respuesta.text
+            )
+        elif ruta == "POST /api/v1/seguridad/politicas":
+            respuesta = pedir(
+                A,
+                metodo,
+                camino,
+                json={
+                    "tipo": "Par",
+                    "rol": "ASESOR",
+                    "permiso": "tarjetas.emitir",
+                    "otro": "tarjetas.aprobarSolicitud",
+                    "motivo": "Separar las dos funciones",
+                },
+            )
+            assert respuesta.status_code == 200, respuesta.text
         elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(
@@ -1119,6 +1253,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
         else:
             respuesta = pedir(A, metodo, camino, json=carga)
+            if not _cuenta_como_ejercida(motor, respuesta):
+                generada = peticion(app.openapi(), ruta, IDS[B])
+                motor.sentencias.clear()
+                contador.reiniciar()
+                respuesta = pedir(A, metodo, generada.pop("camino"), **generada)
             if ruta == "POST /api/v1/catalogos/propios":
                 assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:

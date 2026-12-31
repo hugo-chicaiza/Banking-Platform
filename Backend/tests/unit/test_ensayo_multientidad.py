@@ -2,17 +2,50 @@
 
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from httpx import Response
 
 from scripts import ensayo_multientidad as e
 from scripts import multientidad_fase3 as g
 
 _RAIZ = Path(__file__).resolve().parents[2]
+
+
+def test_reportes_del_ensayo_usan_el_dia_contable_de_los_asientos(monkeypatch):
+    from scripts import probar_criterios_ais as criterios
+
+    conexion = MagicMock()
+    conn = conexion.connect.return_value.__enter__.return_value
+    dia_liquidado = date(2026, 12, 31)
+    conn.execute.return_value.scalars.return_value = [12]
+    conn.execute.return_value.one.return_value = (dia_liquidado, dia_liquidado)
+    monkeypatch.setattr(criterios, "get_engine", lambda _: conexion)
+    monkeypatch.setattr(criterios, "_en", lambda _: nullcontext())
+    monkeypatch.setattr(criterios, "hoy", lambda: date(2026, 12, 30))
+
+    pedir = MagicMock(
+        return_value=Response(
+            200,
+            json={
+                "totales": {"cuadra": True, "debitos": "10.00", "creditos": "10.00"},
+                "items": [],
+            },
+        )
+    )
+    informe = criterios.Informe()
+    criterios.reportes(pedir, informe)
+
+    assert informe.fallos == 0
+    assert pedir.call_count == 6
+    for llamada in pedir.call_args_list:
+        assert llamada.kwargs["params"]["fechaDesde"] == "2026-12-31"
+        assert llamada.kwargs["params"]["fechaHasta"] == "2026-12-31"
 
 
 @pytest.mark.parametrize(
@@ -331,7 +364,7 @@ class Falso(e.Ensayo):
 
     b_real = False
 
-    def b_es_real(self):
+    def b_es_real(self, id_entidad):
         return self.b_real
 
     def guardar(self, base):
@@ -355,6 +388,15 @@ class Falso(e.Ensayo):
     def restaurar_b(self):
         self.anotar("restaurar b")
 
+    def fuga_por_api(self):
+        self.anotar("fuga por API")
+
+    def criterios(self):
+        self.anotar("criterios")
+
+    def lotes(self):
+        self.anotar("lotes")
+
 
 def correr(tmp_path, estados, **opciones) -> Falso:
     falso = Falso(tmp_path, dict(zip(e.BASES, estados, strict=True)), **opciones)
@@ -363,8 +405,24 @@ def correr(tmp_path, estados, **opciones) -> Falso:
 
 
 def bajadas(registro: list[str]) -> list[str]:
-    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20)."""
-    return [x for x in registro if x.endswith(".down.sql") and " 2026" in x]
+    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20). Las de
+    ida y vuelta corren en toda copia y se comprueban aparte."""
+    propias = {f"{base} {n}.down.sql" for base, n in e.IDA_Y_VUELTA}
+    return [
+        x
+        for x in registro
+        if x.endswith(".down.sql") and " 2026" in x and x not in propias
+    ]
+
+
+@pytest.mark.parametrize("estado", [(LIMPIA, LIMPIA), (APLICADA, APLICADA)])
+def test_el_traslado_de_politica_va_y_vuelve_con_la_fase_4(tmp_path, estado):
+    registro = correr(tmp_path, estado).registro
+    base, nombre = e.IDA_Y_VUELTA[0]
+    pasos = [x.split(".")[-2] for x in registro if x.startswith(f"{base} {nombre}.")]
+    assert pasos == ["up", "down", "up"]
+    activar = next(i for i, x in enumerate(registro) if "activar_" in x)
+    assert activar < registro.index(f"{base} {nombre}.down.sql")
 
 
 def test_copia_limpia_ensaya_todas_las_reversiones(tmp_path):
@@ -422,6 +480,21 @@ def test_pendientes_solo_las_que_la_copia_no_trae(tmp_path, monkeypatch):
     assert f.pendientes("cooperativa") == []
 
 
+def test_el_traslado_de_politica_se_puede_bajar_y_subir():
+    carpeta = Path(e.__file__).parents[1] / "migrations"
+    for base, nombre in e.IDA_Y_VUELTA:
+        for sentido in ("up", "down"):
+            assert (carpeta / base / f"{nombre}.{sentido}.sql").is_file()
+
+
+def test_las_filas_que_siembra_la_aprobacion_de_administrador_se_esperan():
+    migracion = "202612291600_admin_segundo_aprobador"
+    antes = {"Seguridad.TransaccionesInterfaz": 44}
+    despues = {"Seguridad.TransaccionesInterfaz": 46}
+    assert not e.filas_distintas(antes, despues, [migracion])
+    assert e.filas_distintas(antes, despues, [])
+
+
 def test_las_posteriores_a_la_multientidad_se_ensayan():
     ensayadas = {n for nombres in e.MIGRACIONES.values() for n in nombres}
     assert set(e.YA_APLICADA) <= ensayadas
@@ -432,6 +505,8 @@ def test_las_posteriores_a_la_multientidad_se_ensayan():
         "202612281201",
         "202612291000",
         "202612291100",
+        "202612291600",
+        "202612310910",
     }
 
 
@@ -526,7 +601,14 @@ def test_fase3_completa_solo_si_no_queda_nada_que_cambiar(monkeypatch):
 # --- Cooperativa 2 con datos -------------------------------------------------------
 
 _DATOS = ["preparar datos", "semillas", "sinteticos", "consultar"]
-_DATOS += ["fuga cooperativa", "fuga seguridad", "restaurar b"]
+_DATOS += [
+    "fuga cooperativa",
+    "fuga seguridad",
+    "fuga por API",
+    "criterios",
+    "lotes",
+    "restaurar b",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -641,7 +723,7 @@ def test_restaurar_que_no_restaura_nada_es_un_fallo(tmp_path, monkeypatch):
     for nombre in ("alterar_b", "destinos"):
         monkeypatch.setattr(f, nombre, dict)
     e.Ensayo.restaurar_b(f)
-    assert f.fallos == ["restaurar la entidad 2: seguridad no restauró nada"]
+    assert f.fallos == ["restaurar la entidad B: seguridad no restauró nada"]
     assert importar.call_args.kwargs["reemplazar"] is True
     assert not (tmp_path / "entidad_2.zip").exists()
 
@@ -672,6 +754,20 @@ def test_con_otra_cooperativa_2_no_se_escribe_y_se_sigue(tmp_path, monkeypatch):
     )
 
 
+def test_copia_con_entidad_2_usa_id_libre_y_ejecuta_el_ensayo(tmp_path, monkeypatch):
+    f = Falso(tmp_path, {})
+    comprobar = MagicMock(side_effect=lambda id_entidad: id_entidad == 2)
+    monkeypatch.setattr(f, "b_es_real", comprobar)
+    monkeypatch.setattr(f, "filas", lambda *_: [(2,)])
+
+    assert f.datos_en_b()
+    assert f.entidad_b == 3
+    assert not f.fallos
+    assert [llamada.args for llamada in comprobar.call_args_list] == [(2,), (3,)]
+    assert "semillas" in f.registro and "fuga por API" in f.registro
+    assert "devolver cooperativa" in f.registro and "devolver seguridad" in f.registro
+
+
 @pytest.mark.parametrize("real", [True, False])
 def test_reconoce_la_cooperativa_2_que_no_es_la_sintetica(tmp_path, monkeypatch, real):
     from scripts import datos_sinteticos
@@ -681,7 +777,7 @@ def test_reconoce_la_cooperativa_2_que_no_es_la_sintetica(tmp_path, monkeypatch,
     monkeypatch.setattr(
         datos_sinteticos, "verificar_entidad_b", MagicMock(side_effect=efecto)
     )
-    assert e.Ensayo.b_es_real(Falso(tmp_path, {})) is real
+    assert e.Ensayo.b_es_real(Falso(tmp_path, {}), 2) is real
 
 
 @pytest.mark.parametrize(

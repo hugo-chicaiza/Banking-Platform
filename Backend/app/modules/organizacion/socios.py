@@ -5,25 +5,46 @@ intermediación nueva (captar o colocar); devolver o cobrar lo ya contratado no 
 aquí. Sin tipo de cooperativa registrado no se restringe nada.
 """
 
-from sqlalchemy import Connection, text
+from datetime import UTC, date
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import (
+    Connection,
+    DateTime,
+    Integer,
+    bindparam,
+    column,
+    func,
+    select,
+    text,
+)
 
 from app.core.api.errors import problema
 from app.modules.organizacion import repository
 
+_ECUADOR = ZoneInfo("America/Guayaquil")
+
 # Socio mientras su cuenta de certificados no esté cerrada ni redimida del todo:
 # inactiva o bloqueada sigue siéndolo; pendiente del primer aporte, todavía no.
-_ES_SOCIO = text("""
-    SELECT COUNT(*)
+_SOCIOS = (
+    text("""
+    SELECT c.IdCliente, c.FechaActivacion
     FROM Cuentas.Cuenta AS c
     JOIN ProductosFinancieros.SubProducto AS s ON s.IdSubProducto=c.IdSubProducto
     JOIN ProductosFinancieros.Producto AS p ON p.IdProducto=s.IdProducto
     JOIN ProductosFinancieros.TipoProducto AS t ON t.IdTipoProducto=p.IdTipoProducto
     WHERE t.Codigo='CERTIFICADO_APORTACION' AND s.CodigoSubProducto='APO001-STD'
-      AND c.IdCliente=:cliente
       AND c.Estado NOT IN ('Cerrada','Anulada','PendienteDeposito')
       AND NOT EXISTS (SELECT 1 FROM Cuentas.RedencionAportes AS r
                       WHERE r.IdCuenta=c.IdCuenta AND r.MontoPagado>=r.MontoNeto)
 """)
+    .columns(column("IdCliente", Integer), column("FechaActivacion", DateTime))
+    .subquery("socio")
+)
+_DEL_CLIENTE = _SOCIOS.c.IdCliente == bindparam("cliente", type_=Integer)
+_ES_SOCIO = select(func.count()).select_from(_SOCIOS).where(_DEL_CLIENTE)
+_TOTAL = select(func.count(_SOCIOS.c.IdCliente.distinct()))
+_DESDE = select(func.min(_SOCIOS.c.FechaActivacion)).where(_DEL_CLIENTE)
 _ES_APORTACIONES = text("""
     SELECT COUNT(*)
     FROM Cuentas.Cuenta AS c
@@ -33,6 +54,20 @@ _ES_APORTACIONES = text("""
     WHERE t.Codigo='CERTIFICADO_APORTACION' AND s.CodigoSubProducto='APO001-STD'
       AND c.IdCuenta=:cuenta
 """)
+
+
+def total(conn: Connection) -> int:
+    """Cuántos socios tiene hoy la cooperativa."""
+    return int(conn.execute(_TOTAL).scalar() or 0)
+
+
+def socio_desde(conn: Connection, id_cliente: int) -> date | None:
+    """Día de Ecuador en que se activó su cuenta de aportaciones. None: no es socio o
+    no consta la fecha."""
+    activacion = conn.execute(_DESDE, {"cliente": id_cliente}).scalar()
+    if activacion is None:
+        return None
+    return activacion.replace(tzinfo=UTC).astimezone(_ECUADOR).date()
 
 
 def _regla(conn: Connection) -> tuple[str | None, str | None]:

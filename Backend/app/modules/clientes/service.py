@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import DE_CORREO, DE_NOMBRE, DE_RAZON_SOCIAL, exigir
 from app.core.security import audit
 from app.core.security.operador import RegistroAuditado
 from app.modules.aprobaciones.contratos import SolicitudAceptada
@@ -359,6 +360,16 @@ def editar_cliente(
             if valor != getattr(actual, campo)
         }
         sensibles = {c: v for c, v in cambios.items() if c in CAMPOS_SENSIBLES}
+        # En una persona jurídica "nombres" guarda la razón social
+        nombre = DE_NOMBRE if actual.tipo_cliente == "Natural" else DE_RAZON_SOCIAL
+        exigir(
+            cambios,
+            nombres=nombre,
+            apellidos=DE_NOMBRE,
+            razon_social=DE_RAZON_SOCIAL,
+            nombre_comercial=DE_RAZON_SOCIAL,
+            email=DE_CORREO,
+        )
         if sensibles and len(sensibles) != len(cambios):
             raise problema(
                 422,
@@ -839,7 +850,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         raise problema(
             400,
             "FILTRO_REQUERIDO",
-            "Indica documento, nombre, correo, estado o agencia para buscar.",
+            "Indica documento, nombre, teléfono, correo, estado o agencia para buscar.",
         )
     campo, direccion = _orden_clientes(filtros.sort)
     filas, total = repository.consultar_clientes(
@@ -847,6 +858,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         nombre=filtros.nombre,
         identificacion=filtros.identificacion,
         email=filtros.email,
+        telefono=filtros.telefono,
         id_agencia_registro=filtros.id_agencia_registro,
         tipo_cliente=filtros.tipo_cliente,
         estado=filtros.estado,
@@ -1034,6 +1046,18 @@ def validar_identificacion(
 # ---------------------------------------------------------------------------
 
 
+def revisar_alta(conn: Connection, payload: DatosAltaCliente, fecha: date) -> None:
+    """Lo que el alta rechazaría por los datos, sin escribir nada (PAR-I09.2)."""
+    from app.modules.clientes import documentos_identidad
+
+    _validar_datos_alta(payload, validar_documento=False)
+    documentos_identidad.preparar_alta(conn, payload, fecha)
+    _validar_persona_y_catalogos(conn, payload)
+    if not isinstance(payload, ClienteCreate) or payload.email is None:
+        raise _problema(400, "CORREO_REQUERIDO", "Ingresa el correo (email).")
+    correo_principal.validar_dominio(conn, payload.email, fecha)
+
+
 def registrar_cliente(
     conn: Connection,
     payload: ClienteCreate | tutores.ClienteAlta | tutores.ClienteAltaEmpresarial,
@@ -1058,7 +1082,7 @@ def registrar_cliente(
         HTTPException 422 TIPO_PERSONA_INVALIDO
         HTTPException 422 CATALOGO_INVALIDO
     """
-    from app.modules.clientes import documentos_identidad
+    from app.modules.clientes import documentos_identidad, ficha_unica
 
     tutor = payload.tutor if isinstance(payload, tutores.ClienteAlta) else None
     fecha = hoy()
@@ -1155,6 +1179,10 @@ def registrar_cliente(
             payload.fecha_vencimiento,
             principal=True,
         )
+        if payload.tipo_cliente == "Natural":
+            ficha_unica.enlazar_garantes(
+                conn, cliente_dict["id_cliente"], actor=creado_por, ip=direccion_ip
+            )
         if tutor is not None:
             relacion = tutores.registrar_tutor_inicial(
                 conn, cliente_dict["id_cliente"], tutor, creado_por, fecha
@@ -1628,17 +1656,35 @@ def contenido_evaluacion(
     return contenido, tipos
 
 
-def aplicar_evaluacion_reincorporado(
+def exigir_evaluacion_inmediata(
+    conn: Connection, declarado: RiesgoCreate, fecha: date
+) -> None:
+    """Lo declarado debe aprobarse sin supervisor; si no, el socio se tramita aparte
+    (PAR-I09.2). No escribe nada."""
+    # Evaluador e IP de relleno: el modelo los pide y aquí no se guarda nada
+    contenido, _ = contenido_evaluacion(conn, declarado, 1, "-")
+    validar_datos_riesgo(conn, contenido, fecha)
+    if contenido.resultado_evaluacion != "Aprobado" or requiere_revision_supervisor(
+        contenido
+    ):
+        raise _problema(
+            422,
+            "EVALUACION_MANUAL",
+            "PEP, riesgo alto u observado: regístrelo y evalúelo antes en Clientes.",
+        )
+
+
+def aplicar_evaluacion(
     conn: Connection,
     id_cliente: int,
     declarado: RiesgoCreate,
     *,
     evaluador: int,
     direccion_ip: str,
-    id_solicitud: int,
-) -> None:
-    """E5-07 · Registra la evaluación aprobada junto con la reincorporación: consume el
-    turno y activa al cliente si cumple todo. La transacción es la de la cola."""
+    id_solicitud: int | None = None,
+) -> bool:
+    """E5-07 y PAR-I09.2 · Registra la evaluación dentro de una transacción ajena:
+    consume el turno y activa al cliente si cumple todo (devuelve si lo activó)."""
     fecha_evaluacion = datetime.now(UTC)
     fecha_operativa = fecha_evaluacion.astimezone(ZONA_ECUADOR).date()
     id_apertura = _turno_evaluacion(conn, id_cliente)
@@ -1662,7 +1708,7 @@ def aplicar_evaluacion_reincorporado(
     repository.vincular_intento_riesgo(
         conn, id_intento, id_evaluacion=fila["id_evaluacion"]
     )
-    activar_si_cumple(
+    return activar_si_cumple(
         conn,
         id_cliente,
         fecha_operativa,

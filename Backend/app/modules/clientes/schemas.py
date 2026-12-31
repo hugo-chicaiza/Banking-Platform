@@ -2,16 +2,28 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationInfo,
     field_validator,
+    model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import PydanticCustomError
 
 from app.core.api.schemas import CamelModel, Money
+from app.core.api.validaciones import (
+    CORREO,
+    DE_NOMBRE,
+    DE_RAZON_SOCIAL,
+    NOMBRE,
+    RAZON_SOCIAL,
+)
 from app.core.security.cuentas import NumeroProtegido
+from app.modules.clientes.parecidos import MINIMO_DIGITOS, numero_nacional
 from app.modules.cuentas.schemas import EstadoCuenta, MonedaUsd
 from app.modules.tarjetas.schemas import Tarjeta
 
@@ -39,6 +51,10 @@ EmailPrincipal = Annotated[
         lambda valor: valor.strip().lower() if isinstance(valor, str) else valor
     ),
 ]
+# Lo que se ingresa ahora; lo guardado y la búsqueda usan los tipos de arriba
+NombrePersona = Annotated[TextoCliente, NOMBRE]
+RazonSocial = Annotated[TextoCliente, RAZON_SOCIAL]
+EmailNuevo = Annotated[EmailPrincipal, CORREO]
 CodigoPostal = Annotated[str, Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")]
 
 # ---------------------------------------------------------------------------
@@ -103,6 +119,10 @@ class TipoDocumentoIdentidad(CamelModel):
     accion_al_vencer: Literal["Avisar", "Suspender"]
     activo: bool
     version: str
+    admite_vigencia: bool = False
+    vigente: bool = True
+    vigencia_desde: date | None = None
+    vigencia_hasta: date | None = None
 
 
 MotivoDocumento = Annotated[
@@ -154,6 +174,8 @@ class TipoDocumentoEscritura(CamelModel):
     permite_principal: bool
     accion_al_vencer: Literal["Avisar", "Suspender"]
     activo: bool
+    vigencia_desde: date | None = None
+    vigencia_hasta: date | None = None
     motivo: MotivoDocumento
     version: VersionDocumento | None = None
 
@@ -502,6 +524,22 @@ class ClienteReincorporacion(ClienteCreate):
     verificación de antecedentes, que se aprueban juntos en una sola solicitud."""
 
     riesgo: RiesgoCreate
+    # Lo que se ingresa en la petición tiene la forma nueva. La solicitud congelada se relee
+    # como `ClienteCreate`, que no la exige.
+    apellidos: NombrePersona | None = None
+    razon_social: RazonSocial | None = None
+    nombre_comercial: RazonSocial | None = None
+    email: EmailNuevo  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    @field_validator("nombres")
+    @classmethod
+    def forma_de_nombres(cls, valor: str, info: ValidationInfo) -> str:
+        # En una persona jurídica "nombres" guarda la razón social
+        natural = info.data.get("tipo_cliente") == "Natural"
+        cumple, mensaje = DE_NOMBRE if natural else DE_RAZON_SOCIAL
+        if not cumple(valor):
+            raise PydanticCustomError("nombre_invalido", mensaje)
+        return valor
 
 
 class RiesgoDatos(CamelModel):
@@ -618,15 +656,67 @@ TextoBusqueda = Annotated[
 OrdenCliente = Annotated[str, Field(max_length=40)]
 
 
+def _telefono_completo(valor: str) -> str:
+    if len(numero_nacional(valor)) < MINIMO_DIGITOS:
+        raise ValueError("Escribe el teléfono completo, con 7 dígitos o más.")
+    return valor
+
+
+TelefonoBusqueda = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=25, pattern=r"^[0-9+(). -]+$"),
+    AfterValidator(_telefono_completo),
+]
+
+
+class ParecidosBody(CamelModel):
+    """CLI-I02.2 · Datos de la persona por registrar. Van en el cuerpo, no en la URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nombres: TextoCliente
+    apellidos: TextoCliente
+    fecha_nacimiento: date | None = None
+    telefono_celular: TelefonoBusqueda | None = None
+    email: EmailPrincipal | None = None
+
+    @model_validator(mode="after")
+    def _con_que_comparar(self) -> "ParecidosBody":
+        if not (self.fecha_nacimiento or self.telefono_celular or self.email):
+            raise ValueError("Indica la fecha de nacimiento, el celular o el correo.")
+        return self
+
+
+MotivoParecido = Literal["NACIMIENTO", "TELEFONO", "CORREO"]
+
+
+class FichaParecida(CamelModel):
+    """Cliente que podría ser la misma persona, con lo justo para reconocerlo."""
+
+    id_cliente: int
+    nombre: str
+    identificacion: str
+    estado: EstadoCliente
+    id_agencia_registro: str | None
+    coincidencias: list[MotivoParecido]
+
+
+class Parecidos(CamelModel):
+    fichas: list[FichaParecida]
+
+
 class ClienteBusqueda(CamelModel):
-    """E5-05 · Filtros en el cuerpo: documento, nombre y correo nunca van en la URL
-    ni en los registros (ASVS 14.2.1)."""
+    """E5-05 · Filtros en el cuerpo: documento, nombre, teléfono y correo nunca van en
+    la URL ni en los registros (ASVS 14.2.1)."""
 
     model_config = ConfigDict(extra="forbid")
 
     identificacion: Identificacion | None = None
-    # Coincide con el inicio de cualquier palabra de nombres, apellidos o razón social.
+    # Coincide con el inicio de cualquier palabra de nombres, apellidos o razón social;
+    # después salen los que suenan parecido (Gonzales y González).
     nombre: TextoBusqueda | None = None
+    # Celular o convencional, con o sin +593, espacios o guiones.
+    telefono: TelefonoBusqueda | None = None
     email: EmailCliente | None = None
     estado: EstadoCliente | None = None
     id_agencia_registro: CodigoAgencia | None = None
@@ -645,6 +735,7 @@ class ClienteBusqueda(CamelModel):
         filtros = (
             self.identificacion,
             self.nombre,
+            self.telefono,
             self.email,
             self.estado,
             self.id_agencia_registro,
@@ -805,7 +896,7 @@ class ClienteEmailNuevo(CamelModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    email: EmailCliente
+    email: Annotated[EmailCliente, CORREO]
     etiqueta: Annotated[
         str, Field(min_length=1, max_length=30, pattern=r"^[^\x00-\x1f\x7f]+$")
     ]

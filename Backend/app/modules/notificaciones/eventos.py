@@ -5,7 +5,7 @@ se puede guardar, falla la operación entera. Se envía al devolver la conexión
 confirmada. Los textos no llevan números completos, correos, teléfonos, claves ni IP.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from functools import partial
@@ -72,7 +72,8 @@ def movimiento(conn: Connection, id_movimiento: int) -> None:
     tipo = _tipo(fila["Nombre"], fila["TipoTransaccion"])
     producto = en_una_linea(fila["NombreProducto"] or "")
     cuenta = _cuenta(fila["NumeroCuenta"]) + (f" ({producto})" if producto else "")
-    referencia = fila["NumeroComprobante"] or fila["RegistroUnico"]
+    referencia = str(fila["NumeroComprobante"] or fila["RegistroUnico"]).strip()
+    fecha = f"{fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}"
     _guardar(
         conn,
         clave=f"MOV:{id_movimiento}",
@@ -80,11 +81,12 @@ def movimiento(conn: Connection, id_movimiento: int) -> None:
         categoria="OPERACION",
         asunto=asunto,
         hecho=(
-            f"{'Reverso de ' if reverso else ''}{tipo}: se "
+            f"Transacción exitosa. {'Reverso de ' if reverso else ''}{tipo}: se "
             f"{'acreditó' if credito else 'debitó'} {_dinero(fila['Monto'])} en su "
-            f"cuenta {cuenta} el {fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}. "
-            f"Referencia: {str(referencia).strip()}."
+            f"cuenta {cuenta} el {fecha}. Referencia: {referencia}."
         ),
+        monto=fila["Monto"],
+        datos={"cuenta": cuenta, "fecha": fecha, "referencia": referencia},
         id_cliente=fila["IdCliente"],
     )
 
@@ -108,7 +110,9 @@ def rechazo(conn: Connection, id_transaccion: int) -> None:
     )
     if fila is None:  # sin cuenta no hay a quién avisar
         return
-    referencia = fila["NumeroComprobante"] or fila["RegistroUnico"]
+    referencia = str(fila["NumeroComprobante"] or fila["RegistroUnico"]).strip()
+    cuenta = _cuenta(fila["NumeroCuenta"])
+    fecha = f"{fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}"
     _guardar(
         conn,
         clave=f"RECHAZO:{id_transaccion}",
@@ -117,10 +121,11 @@ def rechazo(conn: Connection, id_transaccion: int) -> None:
         asunto="Operación rechazada en su cuenta",
         hecho=(
             f"Se rechazó la operación {_tipo(fila['Nombre'], fila['TipoTransaccion'])} "
-            f"por {_dinero(fila['Monto'])} en su cuenta {_cuenta(fila['NumeroCuenta'])} "
-            f"el {fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}. "
-            f"Referencia: {str(referencia).strip()}."
+            f"por {_dinero(fila['Monto'])} en su cuenta {cuenta} "
+            f"el {fecha}. Referencia: {referencia}."
         ),
+        monto=fila["Monto"],
+        datos={"cuenta": cuenta, "fecha": fecha, "referencia": referencia},
         id_cliente=fila["IdCliente"],
     )
 
@@ -233,7 +238,7 @@ def pin_cambiado(conn: Connection, id_tarjeta: int, clave: str | None = None) ->
         evento="PIN_CAMBIADO",
         categoria="SEGURIDAD",
         asunto="Se cambió la clave de su tarjeta",
-        hecho=f"Se cambió la clave de su tarjeta {tarjeta}.",
+        hecho=f"{_ahora(conn)} se cambió la clave de su tarjeta {tarjeta}.",
         id_cliente=id_cliente,
         que="este cambio",
     )
@@ -255,7 +260,10 @@ def autorizado(conn: Connection, id_titular: int, id_aut: int, alta: bool) -> No
         evento="AUTORIZADO_AGREGADO" if alta else "AUTORIZADO_RETIRADO",
         categoria="SEGURIDAD",
         asunto="Cambio en las personas autorizadas de su cuenta",
-        hecho=f"Se {accion} una persona autorizada en su cuenta {_cuenta(numero)}.",
+        hecho=(
+            f"{_ahora(conn)} se {accion} una persona autorizada en su cuenta "
+            f"{_cuenta(numero)}."
+        ),
         id_cliente=id_titular,
         que="este cambio",
     )
@@ -278,7 +286,7 @@ def datos_cambiados(conn: Connection, id_cliente: int, campos: Iterable[str]) ->
         evento="DATOS_CAMBIADOS",
         categoria="SEGURIDAD",
         asunto="Se cambiaron sus datos",
-        hecho=f"Se actualizaron estos datos de su registro: {nombres}.",
+        hecho=f"{_ahora(conn)} se actualizaron estos datos de su registro: {nombres}.",
         id_cliente=id_cliente,
         que="este cambio",
     )
@@ -319,6 +327,74 @@ def alerta(conn: Connection, id_alerta: int, regla: str, id_usuario: int) -> Non
     )
 
 
+def alertas_negocio_creadas(
+    conn: Connection, usuarios: Iterable[int], regla: str, ids: Sequence[int]
+) -> None:
+    """Un aviso por persona, aunque la corrida haya creado muchas alertas."""
+    if len(ids) == 1:
+        hecho = f"Se generó la alerta número {ids[0]}: {regla}. Revísela"
+    else:
+        hecho = f"Se generaron {len(ids)} alertas: {regla}. Revíselas"
+    _avisar_responsables(
+        conn,
+        usuarios,
+        # La primera alerta identifica la regla y la corrida
+        clave=f"ALERTA_NEGOCIO:{ids[0]}",
+        evento="ALERTA_NEGOCIO_CREADA",
+        asunto="Alertas de gestión por revisar",
+        hecho=hecho,
+    )
+
+
+def alerta_negocio_reasignada(
+    conn: Connection,
+    usuarios: Iterable[int],
+    regla: str,
+    id_alerta: int,
+    id_historial: int,
+) -> None:
+    _avisar_responsables(
+        conn,
+        usuarios,
+        # Con el historial y no la alerta: si vuelve a la misma persona, avisa otra vez
+        clave=f"ALERTA_NEGOCIO_HIS:{id_historial}",
+        evento="ALERTA_NEGOCIO_REASIGNADA",
+        asunto="Se le asignó una alerta de gestión",
+        hecho=f"Se le asignó la alerta número {id_alerta}: {regla}. Revísela",
+    )
+
+
+def _avisar_responsables(
+    conn: Connection,
+    usuarios: Iterable[int],
+    *,
+    clave: str,
+    evento: str,
+    asunto: str,
+    hecho: str,
+) -> None:
+    """Aviso de trabajo a personal interno, sin el texto de seguridad de `_guardar`.
+    INFORMATIVO: basta una vía y sale a cualquier hora. OPERACION exige dos."""
+    from app.modules.notificaciones import service
+
+    usuarios = sorted(usuarios)
+    if not usuarios:
+        return
+    firma = service.remitente(conn)
+    for id_usuario in usuarios:
+        aviso = Aviso(
+            clave=f"{clave}:{id_usuario}",
+            evento=evento,
+            categoria="INFORMATIVO",
+            asunto=asunto,
+            texto=f"{en_una_linea(hecho)} en Alertas de gestión.",
+            id_usuario=id_usuario,
+        )
+        service.encolar_nuevo(conn, aviso, firma)
+    actual = entidad.actual() or entidad.Entidad(entidad.id_actual())
+    service.programar_despacho(conn, actual)
+
+
 # --- Comunes -----------------------------------------------------------------------
 
 
@@ -332,6 +408,8 @@ def _guardar(
     hecho: str,
     id_cliente: int | None = None,
     id_usuario: int | None = None,
+    monto: Decimal | None = None,
+    datos: Mapping[str, str] | None = None,
     que: str = "esta operación",
     omitir_si_existe: bool = False,
     telefono: str | None = None,
@@ -353,6 +431,8 @@ def _guardar(
         ),
         id_cliente=id_cliente,
         id_usuario=id_usuario,
+        monto=monto,
+        datos=datos or {},
     )
     id_envio = service.encolar_nuevo(conn, aviso, institucion)
     actual = entidad.actual() or entidad.Entidad(entidad.id_actual())
@@ -416,6 +496,18 @@ def _tarjeta(conn: Connection, id_tarjeta: int) -> tuple[int, str]:
         {"id": id_tarjeta},
     ).one()
     return fila.IdCliente, f"terminada en {_final(fila.NumeroEnmascarado)}"
+
+
+def _ahora(conn: Connection) -> str:
+    """«El 30/12/2026 a las 10:15», hora de Ecuador según SQL Server. Es la lectura de
+    `transacciones.nucleo.reloj`, que no se importa porque ese módulo usa este."""
+    ahora = conn.execute(
+        text(
+            "SELECT CONVERT(datetime2, SYSDATETIMEOFFSET() "
+            "AT TIME ZONE 'SA Pacific Standard Time')"
+        )
+    ).scalar_one()
+    return f"El {ahora:%d/%m/%Y a las %H:%M}"
 
 
 def _final(numero: object) -> str:

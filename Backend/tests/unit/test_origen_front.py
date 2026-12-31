@@ -112,7 +112,7 @@ def test_logs_de_depuracion_sin_volcar_valores_invalidos(configurar, caplog):
     resolver_origen_front(_peticion(PREVIEW_HOST))
     resolver_origen_front(_peticion(PREVIEW_HOST, PREVIEW_HOST))
     resolver_origen_front(_peticion(f"{PREVIEW_HOST},otro.com"))
-    resolver_origen_front(_peticion("usuario@secreto.com"))
+    resolver_origen_front(_peticion("usuario@example.com"))
 
     texto = caplog.text
     assert f"origen: preview origen=https://{PREVIEW_HOST}" in texto

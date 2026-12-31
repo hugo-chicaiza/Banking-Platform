@@ -17,6 +17,7 @@ from app.core.tareas.planificador import lifespan
 from app.modules.aprobaciones import identidad, lecturas
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.contratos import (
+    DETALLE_OPENAPI,
     Aprobacion,
     Bandeja,
     Cancelacion,
@@ -211,7 +212,11 @@ def bandeja(
     )
 
 
-@router.get("/notificaciones")
+def _sin_cache(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+@router.get("/notificaciones", dependencies=[Depends(_sin_cache)])
 def notificaciones(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict:
     return lecturas.notificaciones(
         cola,
@@ -247,10 +252,6 @@ def solicitar(
 
 
 _ROLES_HISTORIAL = ("ADMIN", "SUPERVISOR", "AUDITOR")
-
-
-def _sin_cache(response: Response) -> None:
-    response.headers["Cache-Control"] = "no-store"
 
 
 _DEP_HISTORIAL = [Depends(require_roles(*_ROLES_HISTORIAL)), Depends(_sin_cache)]
@@ -361,10 +362,19 @@ def _es_lectura_supervision(
     return not (operacion.permite_aprobar(actor) or datos.puede_aprobar)
 
 
-@router.get("/{idSolicitud}", response_model=SolicitudDetalle)
+@router.get(
+    "/{idSolicitud}", response_model=SolicitudDetalle, openapi_extra=DETALLE_OPENAPI
+)
 def ficha(
     id_: Id, actor: Actual, cola: Cola, usuario: UsuarioActual, request: Request
 ) -> SolicitudDetalle:
+    """En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con
+    seg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.
+    Respetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.
+    SEG-DIRECTORIO compara roles, estado, agencia, desde, hasta y soporte.
+    Alta indica existe=false en antes y muestra persona al decisor. Baja con
+    finInmediato corta el acceso al ejecutar. No reconstruir históricos incompletos.
+    """
     datos = comprobar_agencia(id_, actor, cola, usuario)
     if _es_lectura_supervision(actor, cola, datos):
         audit.registrar(
@@ -404,7 +414,10 @@ def aprobar(
     usuario: UsuarioActual,
     request: Request,
 ) -> dict[str, Any]:
-    """Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario."""
+    """Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.
+    SEG-DIRECTORIO devuelve 409 COMPARACION_INCOMPLETA si faltan evidencias.
+    Conservar la solicitud y usar solo las acciones autorizadas del detalle.
+    """
     comprobar_agencia(id_, actor, cola, usuario)
     if datos.hash_plan is not None:
         return cola.aprobar(

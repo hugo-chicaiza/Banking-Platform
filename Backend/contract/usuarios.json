@@ -3363,7 +3363,7 @@
     },
     "/api/v1/usuarios/directorio/movimientos": {
       "post": {
-        "description": "Propone un cambio para aprobación independiente. La baja corta el acceso al aprobar.",
+        "description": "Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin\nCAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar\ndecide directamente, sin encargos. El afectado no puede solicitar ni decidir.\nLa baja corta el acceso al aprobar. Altas y cambios requieren sincronización.\nE0-08 congela roles, estado, agencia, desde, hasta y soporte en la comparación.\nConsultar el detalle por idSolicitud antes de decidir.",
         "operationId": "SEG008Solicitud",
         "requestBody": {
           "content": {
@@ -3867,7 +3867,7 @@
     },
     "/api/v1/usuarios/directorio/sincronizar": {
       "post": {
-        "description": "Procesa las decisiones de la entidad autenticada.",
+        "description": "Requiere ADMIN sin CAJERO ni ASESOR y seg:directorio:sincronizar.\nProcesa movimientos de la entidad autenticada. Revalida a ambas personas,\nsus permisos y el comprobante. Un 200 con errores no acredita la aplicación.",
         "operationId": "SEG008Sincronizar",
         "responses": {
           "200": {
@@ -4865,7 +4865,7 @@
         ]
       },
       "patch": {
-        "description": "Edita nombres, apellidos, email, estado (motivo obligatorio al bloquear) e\nidAgencia. Bloquear o desactivar corta las sesiones del usuario en WorkOS.",
+        "description": "Edita nombres, apellidos, email, estado (motivo obligatorio al bloquear) e\nidAgencia. Bloquear o desactivar corta las sesiones del usuario en WorkOS.\nReactivar con baja laboral registrada devuelve 409 BAJA_PERSONAL_REGISTRADA.",
         "operationId": "AUT08",
         "parameters": [
           {
@@ -5887,7 +5887,7 @@
     },
     "/api/v1/usuarios/{idUsuario}/acceso/desbloquear": {
       "post": {
-        "description": "Solo para un bloqueo por intentos. Requiere autenticación reciente del titular.",
+        "description": "Requiere otro ADMIN sin CAJERO ni ASESOR, seg:personal:desbloquear\ne identidad reciente del titular. Solo para bloqueo temporal. No revierte bajas.",
         "operationId": "SEG011Desbloquear",
         "parameters": [
           {

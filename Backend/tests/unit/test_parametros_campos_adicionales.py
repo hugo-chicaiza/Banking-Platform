@@ -11,6 +11,7 @@ from app.modules.parametros.campos_adicionales import (
     valores_visibles,
 )
 from app.modules.parametros.campos_definicion_api import NuevaDefinicionCampo
+from app.modules.parametros.campos_valores import CamposEntrada
 
 ADMIN = frozenset({"ADMIN"})
 LECTOR = frozenset({"ASESOR"})
@@ -94,6 +95,21 @@ def test_limites_numericos_son_inclusivos_y_no_redondean():
     for valor in ("-1.2501", "0.3126"):
         with pytest.raises(HTTPException, match="VALOR_ADICIONAL_INVALIDO"):
             validar_guardado([campo], ADMIN, {"registro": valor}, {})
+
+
+@pytest.mark.parametrize("valor", ["1.0", "1e0", "1.5"])
+def test_el_json_no_convierte_decimales_en_enteros_o_booleanos(valor):
+    with pytest.raises(ValidationError):
+        CamposEntrada.model_validate_json('{"valores":{"registro":' + valor + "}}")
+
+
+def test_el_json_conserva_los_tipos_aceptados_por_la_validacion_del_campo():
+    entrada = CamposEntrada.model_validate_json(
+        '{"valores":{"texto":"01","entero":1,"booleano":true,"opcional":null}}'
+    ).valores
+    assert entrada == {"texto": "01", "entero": 1, "booleano": True, "opcional": None}
+    assert type(entrada["entero"]) is int
+    assert type(entrada["booleano"]) is bool
 
 
 @pytest.mark.parametrize(

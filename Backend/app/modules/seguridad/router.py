@@ -25,7 +25,15 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
-from app.modules.seguridad import accesos, funciones, service
+from app.modules.seguridad import (
+    accesos,
+    certificacion_api,
+    funciones,
+    politicas,
+    revision,
+    segregacion,
+    service,
+)
 from app.modules.seguridad.funciones_schemas import (
     CambiosFunciones,
     ConfiguracionFunciones,
@@ -60,6 +68,7 @@ Admin = Annotated[Usuario, Depends(require_roles("ADMIN"))]
 Db = Annotated[Connection, Depends(seguridad)]
 SlugPath = Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9_.:-]{0,63}$")]
 _ADMIN = {"x-roles": ["ADMIN"]}
+router.include_router(certificacion_api.router)
 
 
 @router.get(
@@ -249,3 +258,59 @@ def guardar_pestanas(
     return service.guardar_pestanas(
         conn, config, admin, id_admin, ip_cliente(request.scope)
     )
+
+
+Revisor = Annotated[Usuario, Depends(require_roles("ADMIN", "SUPERVISOR"))]
+
+
+@router.get("/politicas", operation_id="SEG21", openapi_extra=_ADMIN)
+def ver_politicas(_: Admin, conn: Db):
+    return politicas.listar(conn)
+
+
+@router.post("/politicas", operation_id="SEG22", openapi_extra=_ADMIN)
+def cambiar_politica(
+    datos: politicas.Regla, _: Admin, actor: UsuarioAuditoria, conn: Db
+):
+    with conn.begin():
+        politicas.cambiar(conn, datos, actor)
+    return {"ok": True}
+
+
+@router.get(
+    "/revisiones",
+    operation_id="SEG23",
+    openapi_extra={"x-roles": ["ADMIN", "SUPERVISOR"]},
+)
+def revisiones(usuario: Revisor, actor: UsuarioAuditoria, conn: Db):
+    return (
+        revision.pendientes(conn, actor, "ADMIN" in usuario.roles)
+        if segregacion.activa()
+        else []
+    )
+
+
+@router.post(
+    "/revisiones/{identificador}/{decision}",
+    operation_id="SEG24",
+    openapi_extra={"x-roles": ["ADMIN", "SUPERVISOR"]},
+)
+def firma(
+    request: Request,
+    identificador: int,
+    decision: str,
+    usuario: Revisor,
+    actor: UsuarioAuditoria,
+    conn: Db,
+):
+    if decision not in ("aprobar", "rechazar"):
+        raise problema(422, "DECISION_INVALIDA", "Decisión inválida.")
+    revision.decidir(
+        conn,
+        usuario,
+        actor,
+        identificador,
+        decision == "aprobar",
+        ip_cliente(request.scope),
+    )
+    return {"ok": True}

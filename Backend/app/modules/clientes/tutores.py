@@ -22,7 +22,7 @@ from app.core.security.auth import (
 from app.core.security.operador import agencia_de_consulta, auditar
 from app.modules.clientes import contacto_tutor
 from app.modules.clientes.habilitacion import activar_si_cumple, respaldo_limpio
-from app.modules.clientes.relaciones import edad_en, edad_mayoria
+from app.modules.clientes.relaciones import edad_en, edad_mayoria, exigir_tipo_para_alta
 from app.modules.clientes.representacion_empresarial import (
     CambioRepresentacion,
     ConsentimientoEmpresarial,
@@ -33,9 +33,10 @@ from app.modules.clientes.representacion_empresarial import (
 )
 from app.modules.clientes.schemas import (
     DatosAltaCliente,
-    EmailPrincipal,
+    EmailNuevo,
+    NombrePersona,
+    RazonSocial,
     RiesgoCreate,
-    TextoCliente,
 )
 from app.modules.clientes.visibilidad import ficha_completa
 from app.modules.parametros import general
@@ -96,9 +97,11 @@ class RelevoTutor(AltaTutor):
 class ClienteAlta(DatosAltaCliente):
     # Pydantic restringe los campos comunes según el tipo de alta.
     tipo_cliente: Literal["Natural"]  # pyright: ignore[reportIncompatibleVariableOverride]
-    nombres: TextoCliente  # pyright: ignore[reportIncompatibleVariableOverride]
+    nombres: NombrePersona  # pyright: ignore[reportIncompatibleVariableOverride]
+    apellidos: NombrePersona | None = None
+    nombre_comercial: RazonSocial | None = None
     fecha_nacimiento: date  # pyright: ignore[reportIncompatibleVariableOverride]
-    email: EmailPrincipal | None = None
+    email: EmailNuevo | None = None
     tutor: AltaTutor | None = None
     # E5-06: la verificación de antecedentes es parte del alta; con ella se decide si el
     # cliente queda activo, pasa a revisión del supervisor o queda rechazado
@@ -111,7 +114,9 @@ class ClienteAltaEmpresarial(DatosAltaCliente):
     nombres: None = None  # pyright: ignore[reportIncompatibleVariableOverride]
     fecha_nacimiento: None = None  # pyright: ignore[reportIncompatibleVariableOverride]
     fecha_constitucion: date
-    email: EmailPrincipal
+    razon_social: RazonSocial | None = None
+    nombre_comercial: RazonSocial | None = None
+    email: EmailNuevo
     representacion: ReglaRepresentacion | None = None
     consentimiento_empresarial: ConsentimientoEmpresarial
 
@@ -327,6 +332,7 @@ def _validar_respaldo(conn: Connection, titular: int, archivo: int | None) -> No
 
 
 def insertar_tutor(conn: Connection, titular: int, datos: AltaTutor, actor: int) -> int:
+    exigir_tipo_para_alta(conn, "Tutor", hoy())
     _validar_respaldo(conn, titular, datos.id_archivo_soporte_alta)
     return conn.execute(
         text("""

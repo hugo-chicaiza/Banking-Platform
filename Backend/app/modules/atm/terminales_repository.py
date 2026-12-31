@@ -9,6 +9,8 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+from app.modules.catalogos import denominaciones
+
 Fila = dict[str, Any]
 
 _TERMINAL = """
@@ -204,20 +206,13 @@ def gavetas(conn: Connection, id_atm: int, *, bloquear: bool = False) -> list[Fi
     return [dict(f) for f in filas]
 
 
-def denominacion(conn: Connection, id_denominacion: int) -> Fila | None:
-    fila = (
-        conn.execute(
-            text(
-                "SELECT IdDenominacion AS id_denominacion, Valor AS valor, "
-                "TipoPieza AS tipo_pieza, Estado AS estado "
-                "FROM Catalogo.Denominacion WHERE IdDenominacion = :id"
-            ),
-            {"id": id_denominacion},
-        )
-        .mappings()
-        .one_or_none()
+def denominacion(
+    conn: Connection, id_denominacion: int, *, validar_vigencia: bool = True
+) -> Fila | None:
+    piezas = denominaciones.piezas(
+        conn, [id_denominacion], validar_vigencia=validar_vigencia
     )
-    return dict(fila) if fila else None
+    return piezas.get(id_denominacion)
 
 
 def gaveta(conn: Connection, id_atm: int, numero: int) -> Fila | None:

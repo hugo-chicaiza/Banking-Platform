@@ -58,6 +58,15 @@ class Responsable(CamelModel):
     id_interno: int | None = None
 
 
+class PersonaSolicitada(CamelModel):
+    """A quién se daría de alta; solo para quien puede decidirlo."""
+
+    nombre: str
+    username: str
+    email: str
+    identificacion: str
+
+
 class SolicitudResumen(CamelModel):
     id_solicitud: IdSolicitud
     codigo_transaccion: str
@@ -76,6 +85,7 @@ class SolicitudResumen(CamelModel):
     puede_cancelar: bool = False
     # Se decidió por reemplazo temporal (PAR-I06)
     id_encargo: int | None = None
+    persona: PersonaSolicitada | None = None
 
 
 class EventoSolicitud(CamelModel):
@@ -84,6 +94,182 @@ class EventoSolicitud(CamelModel):
     responsable: Responsable | None
     comentario: str | None
     fecha_evento: datetime
+
+
+# OpenAPI 3.1. Solo describe el detalle PAR-EDITAR del personal; no transforma
+# ni vuelve a validar el contenido histórico ya congelado por E0-08.
+_FECHA = {"type": "string", "format": "date"}
+_VALOR = {"type": "string", "description": "Valor del parámetro como cadena."}
+_CLAVE = {"type": "string", "description": "Misma clave que idObjetivo."}
+_COMPARACION_PERSONAL = {
+    "if": {
+        "required": ["codigoTransaccion", "tipoObjetivo", "idObjetivo"],
+        "properties": {
+            "codigoTransaccion": {"const": "PAR-EDITAR"},
+            "tipoObjetivo": {"const": "Parametro"},
+            "idObjetivo": {
+                "enum": [
+                    "SEG_INTENTOS_MAX",
+                    "SEG_BLOQUEO_MIN",
+                    "SEG_DESUSO_DIAS",
+                    "SES_INACTIVIDAD_MIN",
+                ]
+            },
+        },
+    },
+    "then": {
+        "properties": {
+            "antes": {
+                "type": "object",
+                "description": "Historial congelado del mismo ámbito. Comparar con el intervalo que cubría despues.vigenciaDesde, extremos incluidos. Una lista vacía o un hueco indican que no había valor aplicable.",
+                "required": ["clave", "valores"],
+                "properties": {
+                    "clave": _CLAVE,
+                    "valores": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["valor", "vigenciaDesde", "vigenciaHasta"],
+                            "properties": {
+                                "valor": _VALOR,
+                                "vigenciaDesde": _FECHA,
+                                "vigenciaHasta": {
+                                    "anyOf": [_FECHA, {"type": "null"}],
+                                    "description": "Último día incluido. null indica vigencia abierta.",
+                                },
+                            },
+                        },
+                    },
+                },
+                "examples": [
+                    {
+                        "clave": "SEG_INTENTOS_MAX",
+                        "valores": [
+                            {
+                                "valor": "3",
+                                "vigenciaDesde": "2026-12-01",
+                                "vigenciaHasta": "2026-12-31",
+                            },
+                            {
+                                "valor": "2",
+                                "vigenciaDesde": "2026-11-01",
+                                "vigenciaHasta": "2026-11-30",
+                            },
+                        ],
+                    }
+                ],
+            },
+            "despues": {
+                "type": "object",
+                "description": "Propuesta de vigencia abierta. Se omite vigenciaHasta. No enviar fecha final ni duplicar la propuesta en valores.",
+                "required": ["clave", "valor", "vigenciaDesde"],
+                "properties": {
+                    "clave": _CLAVE,
+                    "valor": _VALOR,
+                    "vigenciaDesde": _FECHA,
+                },
+                "examples": [
+                    {
+                        "clave": "SEG_INTENTOS_MAX",
+                        "valor": "2",
+                        "vigenciaDesde": "2026-12-30",
+                    }
+                ],
+            },
+        },
+    },
+}
+
+_INSTANTE = {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]}
+_ACCESO = {
+    "roles": {"type": "array", "items": {"type": "string"}},
+    "estado": {"type": "string"},
+    "agencia": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "desde": _INSTANTE,
+    "hasta": _INSTANTE,
+    "soporte": {"type": "boolean"},
+}
+_COMPARACION_DIRECTORIO = {
+    "if": {
+        "required": ["codigoTransaccion", "puedeAprobar"],
+        "properties": {
+            "codigoTransaccion": {"const": "SEG-DIRECTORIO"},
+            "puedeAprobar": {"const": True},
+        },
+    },
+    "then": {
+        "description": "Comparación congelada. Las solicitudes históricas incompletas se conservan con puedeAprobar=false.",
+        "required": ["antes", "despues"],
+        "properties": {
+            "antes": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["existe"],
+                        "properties": {"existe": {"const": False}},
+                    },
+                    {
+                        "type": "object",
+                        "required": list(_ACCESO),
+                        "properties": _ACCESO,
+                    },
+                ]
+            },
+            "despues": {
+                "type": "object",
+                "required": ["accion", *_ACCESO],
+                "properties": {
+                    **_ACCESO,
+                    "accion": {"enum": ["Alta", "Cambio", "Baja"]},
+                    "agencias": {"type": "array", "items": {"type": "string"}},
+                    "existe": {"type": "boolean"},
+                    "finInmediato": {"type": "boolean"},
+                    "revocarAgencias": {"type": "boolean"},
+                },
+                "oneOf": [
+                    {
+                        "properties": {
+                            "accion": {"const": "Alta"},
+                            "existe": {"const": True},
+                        },
+                        "required": ["agencias", "existe"],
+                    },
+                    {"properties": {"accion": {"const": "Cambio"}}},
+                    {
+                        "properties": {
+                            "accion": {"const": "Baja"},
+                            "finInmediato": {"const": True},
+                            "revocarAgencias": {"const": True},
+                            "roles": {"maxItems": 0},
+                            "hasta": {"type": "null"},
+                        },
+                        "required": ["finInmediato", "revocarAgencias"],
+                    },
+                ],
+            },
+        },
+    },
+}
+
+DETALLE_OPENAPI = {
+    "responses": {
+        "200": {
+            "headers": {
+                "X-Request-Id": {
+                    "description": "Código de soporte de la consulta.",
+                    "schema": {"type": "string"},
+                }
+            },
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "allOf": [_COMPARACION_PERSONAL, _COMPARACION_DIRECTORIO]
+                    }
+                }
+            },
+        }
+    }
+}
 
 
 class SolicitudDetalle(SolicitudResumen):

@@ -13,6 +13,7 @@ from app.core.api.errors import (
     solo_parametros,
 )
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa, get_engine
 from app.core.pdf import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import (
@@ -53,7 +54,23 @@ router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
     tags=["tarjetas"],
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        trazar(
+            "TAR",
+            "Tarjeta.Tarjeta",
+            auditar=frozenset(
+                {
+                    "/tarjetas",
+                    "/tarjetas/por-renovar",
+                    "/tarjetas/{idTarjeta}",
+                    "/tarjetas/{idTarjeta}/historial",
+                }
+            ),
+            referenciar_fallos=False,
+        ),
+    ],
 )
 
 Db = Annotated[Connection, Depends(cooperativa)]

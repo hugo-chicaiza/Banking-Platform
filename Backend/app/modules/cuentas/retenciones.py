@@ -7,6 +7,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
+from app.modules.catalogos.tipos_retencion import Tipo, exigir_seleccionable
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
@@ -20,7 +21,6 @@ from app.modules.contabilidad.service import (
     resolver_id_fecha_contable,
 )
 
-Tipo = Literal["OrdenJudicial", "GarantiaCredito", "Administrativa"]
 Motivo = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
 ]
@@ -294,15 +294,7 @@ def crear_retencion(
     _, fecha = fecha_operacion
     if datos.fecha_fin is not None and datos.fecha_fin < fecha:
         raise problema(409, "SOLICITUD_DESACTUALIZADA", "La fecha de término ya pasó.")
-    if not conn.execute(
-        text(
-            "SELECT 1 FROM Catalogo.TipoRetencion WITH (HOLDLOCK) WHERE Codigo=:tipo AND Estado='A'"
-        ),
-        {"tipo": datos.tipo_retencion},
-    ).scalar():
-        raise problema(
-            422, "TIPO_RETENCION_INACTIVO", "El tipo de retención no está activo."
-        )
+    exigir_seleccionable(conn, datos.tipo_retencion)
     monto = monto_aplicable(fila, datos)
     bloquea = datos.tipo_retencion == "OrdenJudicial" and monto < datos.monto
     asiento = (

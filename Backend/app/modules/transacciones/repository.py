@@ -586,6 +586,8 @@ def aplicar_movimiento_cuenta(
     rol: str | None,
     monto: Any,
     id_fecha_contable: int,
+    *,
+    avisar: bool = True,
 ) -> int:
     """Aplica el movimiento de crédito o débito a la cuenta."""
 
@@ -619,7 +621,8 @@ def aplicar_movimiento_cuenta(
 
     id_movimiento = int(salida["IdMovimiento"])
     # Único punto por el que pasa todo movimiento: el aviso va en su transacción
-    eventos.movimiento(conn, id_movimiento)
+    if avisar:
+        eventos.movimiento(conn, id_movimiento)
     return id_movimiento
 
 

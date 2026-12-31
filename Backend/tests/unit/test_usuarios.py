@@ -388,6 +388,7 @@ def base(monkeypatch) -> _Base:
         "vincular_por_id": vincular_por_id,
         "contar_activos_vinculados": contar_activos_vinculados,
         "bloquear_cambios_administrativos": lambda _conn: True,
+        "cambio_roles_en_recuperacion": lambda *_: False,
         "bloqueo_vigente": bloqueo_vigente,
         "abrir_bloqueo": abrir_bloqueo,
         "cerrar_bloqueos": cerrar_bloqueos,
@@ -773,7 +774,11 @@ def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch, conn):
     token = aprobacion_alta._invitacion.set(None)
     try:
         aprobacion_alta.AltaUsuario().aplicar(
-            conn, aprobacion_alta.objetivo(datos), NUEVO, actor.sujeto, 17
+            conn,
+            aprobacion_alta.objetivo(datos),
+            NUEVO | {"nombres": "A"},
+            actor.sujeto,
+            17,
         )
         assert aprobacion_alta._invitacion.get() == aprobacion_alta.InvitacionAplicada(
             17, "org_1", "inv_1"
@@ -781,6 +786,14 @@ def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch, conn):
     finally:
         aprobacion_alta._invitacion.reset(token)
     assert llamadas == ["insertar", "invitar"]
+
+
+def test_nombre_guardado_sin_la_forma_nueva_no_impide_editar(client, base):
+    base.usuarios[2]["Nombres"] = "A"
+    r = client.patch(f"{BASE}/2", json={"nombres": "A", "apellidos": "López Gil"})
+    assert r.status_code == 200, r.text
+    r = client.patch(f"{BASE}/2", json={"nombres": "B"})
+    assert r.status_code == 422 and r.json()["code"] == "DATOS_INVALIDOS"
 
 
 # --- AUT-05 ------------------------------------------------------------------------
@@ -1362,7 +1375,8 @@ def test_cambiar_email_de_vinculado_actualiza_workos(client, base, workos):
 
     assert r.status_code == 200
     assert base.usuarios[2]["Email"] == "nuevo@correo.ec"
-    assert workos.llamadas == [
+    # La consulta de la membresía descarta que sea un administrador
+    assert [c for c in workos.llamadas if c[0] != "list_organization_memberships"] == [
         (
             "update_user",
             {
@@ -1795,6 +1809,7 @@ def test_bloquear_miembro_sin_vinculo_desactiva_y_corta_sesiones(client, base, w
 
 def test_cambiar_email_de_miembro_sin_vinculo_actualiza_workos(client, base, workos):
     _miembro_sin_vinculo(base, workos, rol="org-cajero")
+    base.usuarios[6]["RolesWorkOS"] = "CAJERO"
 
     r = client.patch(f"{BASE}/6", json={"email": "nuevo6@correo.ec"})
 
@@ -1953,3 +1968,18 @@ def test_el_admin_si_cambia_el_nombre_del_administrador_de_plataforma(
 ):
     monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     assert client.patch(f"{BASE}/2", json={"nombres": "Ana"}).status_code == 200
+
+
+def test_baja_laboral_impide_reactivacion_administrativa(client, base, workos):
+    from datetime import UTC, datetime
+
+    base.usuarios[2].update(Estado="Inactivo", BajaPersonalUTC=datetime.now(UTC))
+    workos.membresias["user_2"].status = "inactive"
+    r = client.patch(
+        f"{BASE}/2", json={"estado": "Activo"}, headers={"X-Request-Id": "baja-1070"}
+    )
+    assert r.status_code == 409
+    assert r.json()["code"] == "BAJA_PERSONAL_REGISTRADA"
+    assert r.headers["x-request-id"] == r.json()["traceId"] == "baja-1070"
+    assert base.usuarios[2]["Estado"] == "Inactivo"
+    assert workos.membresias["user_2"].status == "inactive"

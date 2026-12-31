@@ -7,18 +7,21 @@ Corre igual que test_notificaciones_sql.py: workflow "SQL aislado E6" o NOT_SQL_
 
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.config.logs import _AgregarTraceId
 from app.core.database import entidad, tras_confirmar
+from app.core.trazabilidad import en_traza
 from app.modules.auditoria import alertas
 from app.modules.clientes import repository as clientes
 from app.modules.clientes import tareas as clientes_tareas
@@ -32,6 +35,7 @@ from tests.integration.test_notificaciones_sql import (
     _ANTERIOR,
     _EN_CI,
     _ENVIOS,
+    _PLANTILLAS,
     _TAREA,
     _admin,
     _canal_apagado,
@@ -100,7 +104,8 @@ _OTRAS = f"""
         (2, 'baja@example.com', 'Inactivo', 'ADMIN'),
         (3, 'caja@example.com', 'Activo', 'CAJERO'),
         (4, 'otro@example.com', 'Activo', 'ADMINISTRATIVO');
-    INSERT Clientes.Cliente VALUES
+    INSERT Clientes.Cliente(IdCliente, IdEntidad, Nombres, Apellidos, RazonSocial,
+        Estado, TelefonoCelular, Email, EmailVerificadoPor) VALUES
         (13, 1, 'Tres', 'Prueba', NULL, 'Activo', '0990000013', 'tres@example.com', NULL);
     INSERT ProductosFinancieros.Producto(CodigoProducto, NombreProducto, TipoProducto)
         VALUES ('AH', 'Ahorro a la vista', 'Cuenta');
@@ -136,6 +141,7 @@ def motor():
                     "Catalogo",
                     "Tarjeta",
                     "Organizacion",
+                    "Seguridad",
                 ]:
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(_AJENAS)
@@ -173,7 +179,7 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-            orden = (_ENVIOS, _TAREA, _ANTERIOR)
+            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS)
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
                 for ruta in reversed(orden) if paso == "down" else orden:
@@ -285,6 +291,15 @@ def _deposito(conn, cliente: int = 11, monto: int = 50) -> int:
     return trx.aplicar_movimiento_cuenta(conn, tx, cuenta, "C", None, Decimal(monto), 1)
 
 
+def _dice_la_hora_de_ecuador(texto: str) -> bool:
+    """Empieza con la fecha y hora de hace un momento en Ecuador, no en UTC."""
+    hallado = re.match(r"El (\d\d/\d\d/\d{4} a las \d\d:\d\d) se ", texto)
+    assert hallado, texto
+    dicha = datetime.strptime(hallado[1], "%d/%m/%Y a las %H:%M")
+    ahora = datetime.now(ZoneInfo("America/Guayaquil")).replace(tzinfo=None)
+    return abs(ahora - dicha) < timedelta(minutes=5)
+
+
 def _saldo(motor, cliente: int = 11):
     return _uno(
         motor, "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:c", c=_CUENTA[cliente]
@@ -306,7 +321,8 @@ def test_el_deposito_confirmado_avisa_solo_en_menos_de_un_minuto(motor):
         "OPERACION",
         11,
     )
-    assert "$50.00" in aviso.Texto and "terminada en 1111" in aviso.Texto
+    assert aviso.Texto.startswith("Transacción exitosa. Depósito: se acreditó $50.00 ")
+    assert "terminada en 1111" in aviso.Texto
     assert "4010000000001111" not in aviso.Texto
     assert [i.Resultado for i in _intentos(motor, aviso.IdEnvio)] == ["Entregado"] * 2
 
@@ -374,6 +390,23 @@ def test_con_un_canal_caido_muchos_avisos_salen_en_menos_de_un_minuto(motor):
         print(f"\nTIEMPO 60 avisos con SMS caido: {monotonic() - inicio:.1f} s")
 
 
+def test_el_fallo_de_un_canal_lleva_la_traza_del_deposito(motor, caplog):
+    caplog.handler.addFilter(_AgregarTraceId())
+    traza = f"deposito-{uuid4().hex}"
+    with _canal_apagado(motor, "SMS"):
+        with en_traza(traza), motor.begin() as conn:
+            clave = f"MOV:{_deposito(conn)}"
+        (aviso,) = _terminado(motor, clave)
+    donde = "FROM Notificaciones.EnvioComposicion WHERE IdEnvio = :id"
+    assert _uno(motor, f"SELECT Traza {donde}", id=aviso.IdEnvio) == traza
+    fallos = [
+        r
+        for r in caplog.records
+        if f"NOT_INTENTO_FALLIDO envio={aviso.IdEnvio} canal=SMS" in r.getMessage()
+    ]
+    assert fallos and {r.__dict__["trace_id"] for r in fallos} == {traza}
+
+
 def test_si_el_aviso_no_se_puede_guardar_el_saldo_no_cambia(motor):
     saldo = _saldo(motor)
     movimientos = "SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion"
@@ -423,6 +456,7 @@ def test_transferencia_avisa_a_cada_titular_y_la_comision_aparte(motor):
         (13, "MOVIMIENTO_CREDITO"),
         (11, "MOVIMIENTO_DEBITO"),
     ]
+    assert all(f.Texto.startswith("Transacción exitosa. ") for f in filas)
     assert "Cobro de comisión" in filas[2].Texto
 
 
@@ -443,6 +477,7 @@ def test_el_rechazo_registrado_avisa(motor):
         eventos.rechazo(conn, tx)
     (aviso,) = _terminado(motor, f"RECHAZO:{tx}")
     assert aviso.Categoria == "OPERACION" and "rechazó" in aviso.Texto
+    assert "exitosa" not in aviso.Texto
 
 
 def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
@@ -470,6 +505,7 @@ def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
         f"DATOS:{ultimo}",
         f"DATOS:{ultimo}:ANTERIOR",
     ]
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in filas)
     destinos = [
         {i.Canal: i.DestinoEnmascarado for i in _intentos(motor, f.IdEnvio)}
         for f in filas
@@ -508,6 +544,7 @@ def test_pin_y_autorizados_avisan_al_titular(motor):
     filas = _terminado(motor, "AUT:7:%")
     assert [f.ClaveIdempotencia for f in filas] == ["AUT:7:ALTA", "AUT:7:FIN"]
     assert all("terminada en 1111" in f.Texto for f in filas)
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in (pin, *filas))
 
 
 def test_documento_y_tarjeta_vencidos_no_se_duplican(motor, monkeypatch):

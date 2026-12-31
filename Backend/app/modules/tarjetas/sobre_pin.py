@@ -36,6 +36,7 @@ from app.core.config.settings import get_settings
 from app.core.database import entidad
 from app.core.database.mongo import coleccion
 from app.core.pdf import DocumentoPdf
+from app.core.security import claves
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,8 @@ class Cifrador:
 
     clave: bytes
     id_entidad: int | None = None
+    # Con gestor de claves; sin él, `clave` y el formato sin versión
+    llavero: claves.Llavero | None = None
 
     def _exigir_entidad(self) -> int:
         if self.id_entidad is None or self.id_entidad <= 0:
@@ -135,15 +138,19 @@ class Cifrador:
     def _dato_asociado_legado(id_tarjeta: int, id_sobre: str) -> bytes:
         return f"sobre-pin:{id_tarjeta}:{id_sobre}".encode()
 
-    def _clave_entidad(self, id_entidad: int) -> bytes:
-        return derivar_clave_entidad(self.clave, id_entidad)
-
     def cifrar(self, id_tarjeta: int, id_sobre: str, contenido: bytes) -> bytes:
         id_entidad = self._exigir_entidad()
+        dato = self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
+        if self.llavero is not None:
+            return claves.sellar(
+                self.llavero,
+                lambda maestra: derivar_clave_entidad(maestra, id_entidad),
+                contenido,
+                dato,
+            )
         nonce = os.urandom(_NONCE_GCM)
-        return nonce + AESGCM(self._clave_entidad(id_entidad)).encrypt(
-            nonce, contenido, self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
-        )
+        clave_entidad = derivar_clave_entidad(self.clave, id_entidad)
+        return nonce + AESGCM(clave_entidad).encrypt(nonce, contenido, dato)
 
     def descifrar(
         self,
@@ -154,38 +161,43 @@ class Cifrador:
         doc_entidad: int | None = None,
     ) -> bytes:
         id_entidad = self._exigir_entidad()
-        nonce = cifrado[:_NONCE_GCM]
-        cuerpo = cifrado[_NONCE_GCM:]
-        if doc_entidad is None:
-            if id_entidad != 1:
-                raise AlmacenNoDisponible("No se pudo descifrar el sobre")
+        version = claves.version_de(cifrado) if self.llavero is not None else None
+        if self.llavero is not None and version is not None:
             try:
-                return AESGCM(self._clave_entidad(id_entidad)).decrypt(
-                    nonce, cuerpo, self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
+                llavero = (
+                    self.llavero
+                    if version in self.llavero.claves
+                    else claves.llavero("sobre-pin", exige=version) or self.llavero
                 )
-            except InvalidTag:
-                try:
-                    return AESGCM(self.clave).decrypt(
-                        nonce, cuerpo, self._dato_asociado_legado(id_tarjeta, id_sobre)
-                    )
-                except InvalidTag:
-                    raise AlmacenNoDisponible("No se pudo descifrar el sobre") from None
-        try:
-            return AESGCM(self._clave_entidad(id_entidad)).decrypt(
-                nonce, cuerpo, self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
-            )
-        except InvalidTag:
+                return claves.abrir(
+                    llavero,
+                    lambda maestra: derivar_clave_entidad(maestra, id_entidad),
+                    cifrado,
+                    self._dato_asociado(id_entidad, id_tarjeta, id_sobre),
+                )
+            except (InvalidTag, claves.ClavesNoDisponibles):
+                raise AlmacenNoDisponible("No se pudo descifrar el sobre") from None
+        nonce, cuerpo = cifrado[:_NONCE_GCM], cifrado[_NONCE_GCM:]
+        dato = self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
+        # Sin versión: la clave configurada o, con gestor, cualquiera de las suyas
+        for maestra in (
+            [self.clave] if self.llavero is None else self.llavero.claves.values()
+        ):
+            intentos = [(derivar_clave_entidad(maestra, id_entidad), dato)]
             if id_entidad == 1:
+                # Sobres anteriores a la entidad: clave maestra sin derivar
+                intentos.append(
+                    (maestra, self._dato_asociado_legado(id_tarjeta, id_sobre))
+                )
+            elif doc_entidad is None:
+                break
+            for clave, asociado in intentos:
                 try:
-                    return AESGCM(self.clave).decrypt(
-                        nonce,
-                        cuerpo,
-                        self._dato_asociado_legado(id_tarjeta, id_sobre),
-                    )
+                    return AESGCM(clave).decrypt(nonce, cuerpo, asociado)
                 except InvalidTag:
-                    pass
-            # Otra clave o el contenido de otra tarjeta/entidad: nunca se entrega
-            raise AlmacenNoDisponible("No se pudo descifrar el sobre") from None
+                    continue
+        # Otra clave o el contenido de otra tarjeta/entidad: nunca se entrega
+        raise AlmacenNoDisponible("No se pudo descifrar el sobre")
 
 
 # --- Almacenes -------------------------------------------------------------------
@@ -553,12 +565,16 @@ def obtener_servicio() -> ServicioSobres | None:
     except (entidad.EntidadNoResuelta, entidad.RegistroNoDisponible):
         raise EntidadNoResuelta() from None
     s = get_settings()
+    try:
+        llavero = claves.llavero("sobre-pin")
+    except claves.ClavesNoDisponibles:
+        return None
     clave_hex = s.sobre_pin_clave.get_secret_value()
     try:
         clave = bytes.fromhex(clave_hex)
     except ValueError:
         clave = b""
-    if len(clave) != 32:
+    if llavero is None and len(clave) != 32:
         if clave_hex:
             logger.warning("sobre_pin: SOBRE_PIN_CLAVE no es AES-256 (64 hex)")
         return None
@@ -577,7 +593,7 @@ def obtener_servicio() -> ServicioSobres | None:
         return None
     return ServicioSobres(
         almacen=almacen,
-        cifrador=Cifrador(clave, id_entidad),
+        cifrador=Cifrador(clave, id_entidad, llavero),
         cooperativa=s.cooperativa_nombre,
         sitio_web=s.cooperativa_sitio_web,
         dias=s.sobre_pin_dias,

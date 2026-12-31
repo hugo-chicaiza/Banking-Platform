@@ -70,18 +70,28 @@ def sincronizacion_pendiente(
 
 
 def cambio_roles_en_recuperacion(
-    conn: Connection, usuario: int, organizacion: str
+    conn: Connection,
+    usuario: int,
+    organizacion: str,
+    ignorar_administrador: bool = False,
 ) -> bool:
     return (
         conn.scalar(
             text("""
             SELECT TOP (1) 1
             FROM Seguridad.SolicitudAprobacion
-            WHERE IdOrganizacion = :org AND CodigoTransaccion = 'SEG-USUARIO-ROLES'
+            WHERE IdOrganizacion = :org
+              AND CodigoTransaccion IN ('SEG-USUARIO-ROLES',
+                  CASE WHEN :sin_admin = 1 THEN 'SEG-USUARIO-ROLES'
+                       ELSE 'SEG-ADMIN-ROL' END)
               AND TipoObjetivo = 'UsuarioRoles' AND IdObjetivo = :id
               AND Estado = 'Aprobada'
         """),
-            {"org": organizacion, "id": str(usuario)},
+            {
+                "org": organizacion,
+                "id": str(usuario),
+                "sin_admin": int(ignorar_administrador),
+            },
         )
         == 1
     )
@@ -344,7 +354,7 @@ _OBTENER = text(
 _OBTENER_BLOQUEANDO = text(
     """
     SELECT UsuarioID, NombreUsuario, Nombres, Apellidos, Email, Estado, FechaCreacion,
-           UltimoAcceso, Cedula, AgenciaID, KeyUsuario, RolesWorkOS
+           UltimoAcceso, Cedula, AgenciaID, KeyUsuario, RolesWorkOS, BajaPersonalUTC
     FROM Organizacion.Usuarios WITH (UPDLOCK, ROWLOCK)
     WHERE UsuarioID = :id
     """

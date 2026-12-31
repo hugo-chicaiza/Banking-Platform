@@ -28,8 +28,10 @@ from app.modules.clientes import (
     adjuntos_alta,
     archivos,
     campos_cliente,
+    consultas_externas,
     correos,
     documentos_identidad,
+    ficha_unica,
     firmantes,
     gestion_documentos,
     revelacion,
@@ -84,6 +86,8 @@ from app.modules.clientes.schemas import (
     EvaluacionAlta,
     PageCliente,
     PageClienteHistorial,
+    Parecidos,
+    ParecidosBody,
     Revelacion,
     Riesgo,
     RiesgoCreate,
@@ -109,18 +113,29 @@ def _sin_cache(response: Response) -> None:
 
 
 logger = logging.getLogger(__name__)
+_PARECIDOS = "/clientes/validaciones/parecidos"
 
 router = APIRouter(
     tags=["clientes"],
     dependencies=[
         Depends(require_auth),
         Depends(_sin_cache),
-        # Búsqueda y ficha se auditan (CLI_CONSULTADO); el resto de lecturas, solo log
+        # Los archivos y la revelación de datos registran su propio evento.
         trazar(
             "CLI",
             "Clientes.Cliente",
-            auditar=frozenset({"/clientes/busqueda", "/clientes/{idCliente}"}),
-            consultas=frozenset({"/clientes/busqueda"}),
+            auditar=frozenset(
+                {
+                    "/clientes/busqueda",
+                    _PARECIDOS,
+                    "/clientes/{idCliente}",
+                    "/clientes/{idCliente}/documentos",
+                    "/clientes/{idCliente}/direcciones",
+                    "/clientes/{idCliente}/emails",
+                }
+            ),
+            consultas=frozenset({"/clientes/busqueda", _PARECIDOS}),
+            referenciar_fallos=False,
         ),
     ],
 )
@@ -281,6 +296,14 @@ def validar_identificacion(
     return service.validar_identificacion(
         conn, payload.tipo_documento, payload.identificacion
     )
+
+
+@_gestion_router.post(
+    "/validaciones/parecidos", operation_id="CLIParecidos", dependencies=_ASESOR_ADMIN
+)
+def buscar_parecidos(payload: ParecidosBody, conn: Db) -> Parecidos:
+    """Fichas que podrían ser la misma persona. Avisa y deja seguir (CLI-I02.2)."""
+    return ficha_unica.buscar_parecidos(conn, payload)
 
 
 # ---------------------------------------------------------------------------
@@ -1240,6 +1263,7 @@ router.include_router(_riesgo_router, prefix="/clientes")
 router.include_router(_consultas_router, prefix="/clientes")
 router.include_router(_revelacion_router, prefix="/clientes")
 router.include_router(correos.router, prefix="/clientes")
+router.include_router(consultas_externas.router, prefix="/clientes")
 router.include_router(archivos.router, prefix="/clientes")
 router.include_router(campos_cliente.router, prefix="/clientes")
 router.include_router(firmantes.router, prefix="/clientes")

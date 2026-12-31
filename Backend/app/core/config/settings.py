@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     # Activar una segunda cooperativa. Solo development: con bases locales
     # `*_desechable`; en Azure sigue bloqueada aunque se encienda.
     activacion_entidades_habilitada: bool = False
+    # Opt-in (apagado): servidores remotos de DESARROLLO, separados por coma, donde
+    # también se puede activar. Exige el ajuste anterior y que ambas bases estén aquí.
+    activacion_entidades_servidores_dev: str = ""
 
     # E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente.
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
@@ -178,9 +181,24 @@ class Settings(BaseSettings):
         )
 
     @property
+    def activacion_en_servidor_dev(self) -> bool:
+        """Desarrollo compartido: los dos servidores están nombrados uno por uno."""
+        permitidos = {
+            s.strip().lower()
+            for s in self.activacion_entidades_servidores_dev.split(",")
+            if s.strip()
+        }
+        return (
+            self.activacion_entidades_habilitada
+            and self.app_env == "development"
+            and self.cooperativa_db_server.strip().lower() in permitidos
+            and self.seguridad_db_server.strip().lower() in permitidos
+        )
+
+    @property
     def permite_activar_entidades(self) -> bool:
         """La marca de base desechable se comprueba además al activar."""
-        return (
+        return self.activacion_en_servidor_dev or (
             self.activacion_entidades_habilitada
             and self.app_env == "development"
             and self._bases_locales()
@@ -221,7 +239,10 @@ class Settings(BaseSettings):
     # WorkOS AuthKit (F-03), patrón BFF: el navegador solo recibe una cookie cifrada
     workos_api_key: SecretStr = SecretStr("")
     workos_client_id: str = ""
+    workos_eventos_personal: bool = False
     workos_issuer: str = ""
+    personal_mfa_obligatorio: bool = False
+    personal_roles_excepcion_authkit: str = ""
     # Clave Fernet con la que se cifra la cookie de sesión
     workos_cookie_password: SecretStr = SecretStr("")
     # URL de GET /api/v1/auth/callback tal como la ve el navegador
@@ -242,10 +263,23 @@ class Settings(BaseSettings):
     # True = se rechaza (403) toda petición que no venga del Worker con el secreto
     proxy_exigido: bool = False
 
+    # SEG-I07.1: origen de las claves de documentos y sobres de PIN. `configuracion` usa
+    # DOCUMENTOS_CLAVE y SOBRE_PIN_CLAVE; `keyvault` lee sus versiones del gestor.
+    gestor_claves: Literal["configuracion", "keyvault"] = "configuracion"
+    # https://<nombre>.vault.azure.net
+    key_vault_url: str = ""
+    # Los pone App Service al activar la identidad administrada; no se configuran a mano
+    identity_endpoint: str = ""
+    identity_header: SecretStr = SecretStr("")
+
     # Adaptador simulado solo para development con bases locales (o servidores de desarrollo
     # listados en hsm_sim_servidores_dev_permitidos) y datos sintéticos.
     # No configurar en staging/Azure/producción; no sustituye un HSM o almacén gestionado.
     hsm_sim_clave_pan: SecretStr = SecretStr("")  # AES-256: 64 hex
+    # Rotación simulada: número de versión de HSM_SIM_CLAVE_PAN
+    hsm_sim_version_pan: int = Field(default=1, ge=1, le=32767)
+    # Versión -> clave AES-256 (64 hex) retirada del cifrado pero aún legible, en JSON
+    hsm_sim_claves_pan_anteriores: dict[int, SecretStr] = {}
     hsm_sim_clave_hmac_pan: SecretStr = SecretStr(
         ""
     )  # HMAC-SHA-256: clave independiente de 64 hex

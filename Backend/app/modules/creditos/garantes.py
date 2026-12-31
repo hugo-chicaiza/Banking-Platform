@@ -1,7 +1,7 @@
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.modules.clientes import documentos_identidad
+from app.modules.clientes import documentos_identidad, service
 from app.modules.clientes.habilitacion import consentimiento_registrado
 from app.modules.clientes.schemas import ConsultaDocumentoBody
 from app.modules.creditos.garantes_schemas import GaranteCreate, validar_vinculo
@@ -62,6 +62,15 @@ _CREDITOS_VIGENTES = text("""
 """)
 
 
+def _equivalente(documento: str) -> str:
+    """Cédula y RUC «cédula + 001» son la misma persona; los demás, el mismo número."""
+    if not service.validar_cedula_ecuatoriana(documento[:10])[0]:
+        return documento
+    if len(documento) == 10:
+        return documento + "001"
+    return documento[:10] if documento[10:] == "001" else documento
+
+
 def registrar(conn: Connection, datos: GaranteCreate, agencia: str | None) -> int:
     datos.validar_origen()
     if datos.es_externo:
@@ -73,15 +82,24 @@ def registrar(conn: Connection, datos: GaranteCreate, agencia: str | None) -> in
             )
         documento = (datos.identificacion or "").upper()
         tipo = datos.tipo_documento
-        documentos_identidad.validar(
-            conn,
-            ConsultaDocumentoBody(
-                tipo_documento=tipo or "",
-                numero=documento,
-                codigo_pais_emision=datos.codigo_pais_emision,
-                tipo_cliente="Natural",
-            ),
+        consulta = ConsultaDocumentoBody(
+            tipo_documento=tipo or "",
+            numero=documento,
+            codigo_pais_emision=datos.codigo_pais_emision,
+            tipo_cliente="Natural",
         )
+        fecha = hoy()
+        documentos_identidad.validar(conn, consulta)
+        if not documentos_identidad.tipo_vigente(conn, consulta.tipo_documento, fecha):
+            raise problema(422, "DOCUMENTO_INVALIDO", "El tipo no está vigente.")
+        # El mismo bloqueo que toma el alta de clientes: la persona queda como garante o
+        # como cliente, nunca en dos registros sueltos (CLI-I02.2).
+        documentos_identidad.bloquear_identidad(conn, consulta)
+        ficha = documentos_identidad.buscar(
+            conn, consulta, fecha, requiere_vencimiento=False
+        )
+        # Un documento anulado no identifica a la ficha que lo tuvo por error
+        es_cliente = ficha.existe and ficha.estado_documento != "ANULADO"
         nombres, apellidos = datos.nombres, datos.apellidos
         nacimiento, telefono, email = (
             datos.fecha_nacimiento,
@@ -105,32 +123,32 @@ def registrar(conn: Connection, datos: GaranteCreate, agencia: str | None) -> in
             cliente["TelefonoCelular"],
             cliente["Email"],
         )
-        tipo = None
+        tipo, es_cliente = None, False
     if not telefono or not nombres or len(documento) > 13:
         raise problema(
             422,
             "DATOS_GARANTE_REQUERIDOS",
             "Verifique el documento, nombre y teléfono del garante.",
         )
-    if (
-        datos.es_externo
-        and conn.execute(
-            text(
-                "SELECT 1 FROM Clientes.Cliente WITH (HOLDLOCK) WHERE Identificacion=:doc"
-            ),
-            {"doc": documento},
-        ).first()
-    ):
+    if es_cliente:
         raise problema(
             422,
             "GARANTE_CLIENTE_EXISTENTE",
             "Registre al garante desde su ficha de cliente.",
         )
     repetido = conn.execute(
-        text(
-            "SELECT 1 FROM Credito.Garante WITH (UPDLOCK,HOLDLOCK) WHERE Identificacion=:doc"
-        ),
-        {"doc": documento},
+        text("""
+            SELECT 1 FROM Credito.Garante WITH (UPDLOCK,HOLDLOCK)
+            WHERE Identificacion IN (:doc,:equivalente)
+            UNION ALL
+            SELECT 1 FROM Credito.Garante WITH (UPDLOCK,HOLDLOCK)
+            WHERE IdCliente=:cliente
+        """),
+        {
+            "doc": documento,
+            "equivalente": documento if tipo == "PAS" else _equivalente(documento),
+            "cliente": datos.id_cliente,
+        },
     ).first()
     if repetido:
         raise problema(

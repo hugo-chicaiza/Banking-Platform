@@ -56,6 +56,7 @@ from app.integrations.workos_client import (
     get_frontend_url,
     get_organizacion_id,
     get_workos,
+    organizacion_sin_configurar,
 )
 
 logger = logging.getLogger(__name__)
@@ -199,6 +200,7 @@ class SesionValida:
     usuario: Usuario
     # Si el access token venció y se renovó, la cookie nueva que hay que guardar
     sellada_nueva: str | None
+    solicitud_mfa: int | None = None
 
 
 # --- Cookies ---------------------------------------------------------------------
@@ -430,29 +432,23 @@ def _id_interno_db(
             if fila is None:
                 return None
             settings = get_settings()
-            if (
-                settings.e104_permiso_aprobar_roles.strip()
-                or settings.e104_recuperar_correo
-            ):
-                from app.modules.auth.repository import (
-                    cambio_roles_en_recuperacion,
-                    sincronizacion_pendiente,
-                )
+            from app.modules.auth.repository import (
+                cambio_roles_en_recuperacion,
+                sincronizacion_pendiente,
+            )
 
-                if (
-                    settings.e104_permiso_aprobar_roles.strip()
-                    and cambio_roles_en_recuperacion(
-                        conn,
-                        fila.UsuarioID,
-                        get_organizacion_id(),
-                    )
-                ) or (
-                    settings.e104_recuperar_correo
-                    and sincronizacion_pendiente(conn, fila.UsuarioID, "Roles")
-                ):
-                    roles_sql = set((fila.RolesWorkOS or "").split(","))
-                    roles_sesion = set((roles or "").split(","))
-                    return fila.UsuarioID if roles_sesion == roles_sql else None
+            if (
+                not organizacion_sin_configurar()
+                and cambio_roles_en_recuperacion(
+                    conn, fila.UsuarioID, get_organizacion_id()
+                )
+            ) or (
+                settings.e104_recuperar_correo
+                and sincronizacion_pendiente(conn, fila.UsuarioID, "Roles")
+            ):
+                roles_sql = set((fila.RolesWorkOS or "").split(","))
+                roles_sesion = set((roles or "").split(","))
+                return fila.UsuarioID if roles_sesion == roles_sql else None
             if fila.RolesWorkOS != roles:
                 if sid is not None:
                     # Un cambio de rol en curso retiene la fila y guarda la
@@ -627,13 +623,22 @@ def sesion_invalidada(sid: str, *, conexion: Connection | None = None) -> bool:
         raise _no_disponible() from None
 
 
-def _personal(resultado: Exito, sellada: str, nueva: str | None) -> SesionValida | None:
-    from app.modules.auth.personal import verificar
+def _personal(
+    resultado: Exito, sellada: str, nueva: str | None, ingreso: Any = None
+) -> SesionValida | None:
+    from app.modules.auth.personal import DecisionMfa, verificar
 
+    decision = DecisionMfa()
     usuario = _usuario(resultado)
-    if not verificar(usuario, sellada):
+    if getattr(resultado, "impersonator", None) is not None:
         return None
-    return _no_revocada(SesionValida(usuario, nueva))
+    if not (
+        verificar(usuario, sellada)
+        if ingreso is None
+        else verificar(usuario, sellada, ingreso, decision=decision)
+    ):
+        return None
+    return _no_revocada(SesionValida(usuario, nueva, decision.solicitud))
 
 
 def renovar_sesion(sellada: str) -> SesionValida | None:
@@ -641,10 +646,18 @@ def renovar_sesion(sellada: str) -> SesionValida | None:
     resultado = _renovar(sellada)
     if not isinstance(resultado, RefreshWithSessionCookieSuccessResponse):
         return None
-    return _personal(resultado, resultado.sealed_session, resultado.sealed_session)
+    nueva = resultado.sealed_session
+    if get_settings().personal_mfa_obligatorio:
+        from app.modules.auth.mfa_personal import renovar
+
+        marcada = renovar(sellada, nueva)
+        if marcada is None:
+            return None
+        nueva = marcada
+    return _personal(resultado, nueva, nueva)
 
 
-def validar_sesion(sellada: str) -> SesionValida | None:
+def validar_sesion(sellada: str, *, ingreso: Any = None) -> SesionValida | None:
     """Descifra la cookie y valida el access token; si venció, lo renueva.
 
     None si la cookie no sirve o la sesión está revocada (el motivo lo da
@@ -666,8 +679,8 @@ def validar_sesion(sellada: str) -> SesionValida | None:
         # INVALID_JWT incluye el access token vencido: se intenta renovar
         if resultado.reason != AuthenticateWithSessionCookieFailureReason.INVALID_JWT:
             return None
-        return renovar_sesion(sellada)
-    return _personal(resultado, sellada, None)
+        return renovar_sesion(sellada) if ingreso is None else None
+    return _personal(resultado, sellada, None, ingreso)
 
 
 # --- Dependencias ----------------------------------------------------------------
@@ -771,6 +784,12 @@ def require_auth(request: Request, usuario: UsuarioActual) -> Usuario:
 
 def _exigir_encargo(error: HTTPException, request: Request, usuario: Usuario) -> None:
     """Relanza el rechazo salvo que un encargo vigente cubra la ruta (PAR-I06)."""
+    detalle = error.detail
+    if isinstance(detalle, dict) and detalle.get("code") in {
+        "FUERA_HORARIO",
+        "CAMPO_RESTRINGIDO",
+    }:
+        raise error
     if error.status_code == 403 and request is not _SIN_PETICION:
         from app.modules.aprobaciones import reemplazo
 

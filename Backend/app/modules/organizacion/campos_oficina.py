@@ -11,6 +11,7 @@ from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_roles
 from app.core.security.operador import auditar, exigir_agencia_autorizada
 from app.modules.parametros.campos_adicionales import entidad_sesion
+from app.modules.parametros.campos_personales_api import rutas_personales
 from app.modules.parametros.campos_valores import (
     CamposEntrada,
     CampoVista,
@@ -27,8 +28,10 @@ router = APIRouter(
     dependencies=[Depends(solo_parametros())],
 )
 _ROLES = ("ADMIN", "SUPERVISOR", "AUDITOR")
-Lector = Annotated[Usuario, Depends(require_roles(*_ROLES))]
-Editor = Annotated[Usuario, Depends(require_roles("ADMIN"))]
+_LECTOR = require_roles(*_ROLES)
+_EDITOR = require_roles("ADMIN")
+Lector = Annotated[Usuario, Depends(_LECTOR)]
+Editor = Annotated[Usuario, Depends(_EDITOR)]
 Db = Annotated[Connection, Depends(cooperativa)]
 Agencia = Annotated[str, Path(pattern=r"^[0-9A-Z]{3}$")]
 
@@ -52,20 +55,37 @@ def _contexto(
     return datos
 
 
+def _puede_editar(usuario: Usuario) -> bool:
+    return (
+        "agencias.editar" in funciones.efectivos(usuario).funciones
+        if funciones.activa()
+        else "ADMIN" in usuario.roles
+    )
+
+
+def _id_recurso(id_agencia: Agencia) -> str:
+    return id_agencia
+
+
+def _contexto_personal(
+    conn: Connection, id_agencia: str, usuario: Usuario, bloquear: bool
+) -> tuple[dict[str, int | str], bool]:
+    exigir_agencia_autorizada(usuario, id_agencia)
+    datos = _contexto(conn, id_agencia, bloquear=bloquear)
+    return datos, bloquear or _puede_editar(usuario)
+
+
 @router.get("", openapi_extra={"x-roles": list(_ROLES)})
 def consultar(
     id_agencia: Agencia, usuario: Lector, conn: Db, response: Response
 ) -> list[CampoVista]:
     exigir_agencia_autorizada(usuario, id_agencia)
     datos = _contexto(conn, id_agencia, bloquear=False)
-    puede_editar = (
-        "agencias.editar" in funciones.efectivos(usuario).funciones
-        if funciones.activa()
-        else "ADMIN" in usuario.roles
-    )
     response.headers["Cache-Control"] = "no-store"
     return presentar_campos(
-        cargar_campos(conn, datos), frozenset(usuario.roles), puede_editar
+        cargar_campos(conn, datos, incluir_personales=False),
+        frozenset(usuario.roles),
+        _puede_editar(usuario),
     )
 
 
@@ -93,9 +113,22 @@ def guardar(
         claves = guardar_valores(
             conn,
             datos,
-            cargar_campos(conn, datos),
+            cargar_campos(conn, datos, incluir_personales=False),
             frozenset(usuario.roles),
             entrada.valores,
         )
         auditado.confirmar(conn, cambios={"ambito": "OFICINA", "claves": claves})
     return Response(status_code=204)
+
+
+router.include_router(
+    rutas_personales(
+        "",
+        _id_recurso,
+        _contexto_personal,
+        _LECTOR,
+        _EDITOR,
+        lectura={"x-roles": list(_ROLES)},
+        escritura={"x-roles": ["ADMIN"]},
+    )
+)

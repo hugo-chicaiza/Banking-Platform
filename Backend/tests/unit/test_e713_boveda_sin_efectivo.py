@@ -70,7 +70,7 @@ def test_atm_conserva_su_codigo_para_cualquier_faltante(
     monkeypatch.setattr(
         repo,
         "denominaciones",
-        lambda _c, ids: {
+        lambda _c, ids, *, validar_vigencia=True: {
             i: {"valor": Decimal(20 if i == 1 else 10), "estado": "A"} for i in ids
         },
     )

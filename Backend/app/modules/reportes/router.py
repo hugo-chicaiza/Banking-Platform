@@ -16,6 +16,7 @@ from app.modules.reportes import caja as _caja  # noqa: F401
 from app.modules.reportes import cartera as _cartera  # noqa: F401
 from app.modules.reportes import contables as _contables  # noqa: F401
 from app.modules.reportes import cuentas as _cuentas  # noqa: F401
+from app.modules.reportes import seguridad as _seguridad  # noqa: F401
 from app.modules.reportes import service
 from app.modules.reportes import tareas as _tareas  # noqa: F401
 from app.modules.reportes.schemas import (

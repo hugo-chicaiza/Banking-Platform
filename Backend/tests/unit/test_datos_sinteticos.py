@@ -397,7 +397,7 @@ def test_exige_la_migracion(monkeypatch: pytest.MonkeyPatch, presente: bool) -> 
 def test_sin_un_requisito_no_se_escribe(
     monkeypatch: pytest.MonkeyPatch, requisito: str
 ) -> None:
-    def negar() -> None:
+    def negar(*_: object) -> None:
         raise ErrorDatos("no")
 
     for nombre in (

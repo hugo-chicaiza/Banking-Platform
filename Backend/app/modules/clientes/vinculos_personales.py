@@ -1,4 +1,5 @@
-"""Cónyuges y referencias declarados en la ficha de un cliente (#387)."""
+"""Vínculos declarados en la ficha de un cliente (#387): cónyuge, referencia y los que
+llevan sus créditos al Consejo de Administración (BPM-I01.2)."""
 
 from datetime import date, datetime
 from typing import Annotated, Literal
@@ -19,13 +20,16 @@ from app.core.security.auth import (
     require_roles,
 )
 from app.modules.clientes.relaciones import (
+    exigir_tipo_para_alta,
     validar_persona_relacionada,
     validar_titular_relacion,
 )
 from app.modules.clientes.visibilidad import ficha_completa
 from app.modules.parametros.service import hoy
 
-TipoVinculo = Literal["Conyuge", "Referencia"]
+TipoVinculo = Literal["Conyuge", "Referencia", "SujetoCupo", "Vinculado"]
+# Terminarlos baja la exigencia de aprobación: no lo hace quien coloca el crédito
+_REGULADOS = frozenset({"SujetoCupo", "Vinculado"})
 Db = Annotated[Connection, Depends(cooperativa)]
 
 
@@ -74,7 +78,7 @@ def _auditar(accion: str, relacion: int, actor: int, request: Request) -> None:
             resultado="Exitoso",
             usuario=actor,
             ip=ip_cliente(request.scope),
-            descripcion="Actualización de cónyuge o referencia.",
+            descripcion="Actualización de vínculos de la ficha.",
         )
     )
 
@@ -101,7 +105,8 @@ def listar_vinculos_personales(
           r.CreadoPor AS creado_por, r.FechaCreacion AS fecha_creacion,
           r.FinalizadoPor AS finalizado_por, r.FinalizadoEn AS finalizado_en
         FROM Clientes.ClienteRelacion r JOIN Clientes.Cliente c ON c.IdCliente=r.IdClienteRelacionado
-        WHERE r.IdCliente=:id AND r.TipoRelacion IN ('Conyuge','Referencia')
+        WHERE r.IdCliente=:id
+          AND r.TipoRelacion IN ('Conyuge','Referencia','SujetoCupo','Vinculado')
           AND (CAST(:fecha AS date) IS NULL OR (r.FechaInicio<=:fecha AND (r.FechaFin IS NULL OR r.FechaFin>:fecha
              OR (r.FinalizadoEn IS NULL AND r.FechaFin=:fecha))))
         ORDER BY r.FechaInicio DESC, r.IdRelacion DESC
@@ -121,7 +126,8 @@ def agregar_vinculo_personal(
     actor: UsuarioAuditoria,
     request: Request,
 ) -> int:
-    if datos.fecha_inicio > hoy() or datos.id_cliente_relacionado == idCliente:
+    fecha = hoy()
+    if datos.fecha_inicio > fecha or datos.id_cliente_relacionado == idCliente:
         raise problema(
             422, "RELACION_INVALIDA", "Revisa la persona y la fecha de inicio."
         )
@@ -134,6 +140,7 @@ def agregar_vinculo_personal(
     }
     with conn.begin():
         tipo_titular = validar_titular_relacion(conn, idCliente, escritura=True)
+        exigir_tipo_para_alta(conn, datos.tipo, fecha)
         if datos.tipo == "Conyuge" and tipo_titular != "Natural":
             raise problema(
                 422,
@@ -181,19 +188,25 @@ def finalizar_vinculo_personal(
     conn: Db,
     actor: UsuarioAuditoria,
     request: Request,
+    usuario: Annotated[Usuario, Depends(require_auth)],
 ) -> None:
     with conn.begin():
         validar_titular_relacion(conn, idCliente, escritura=True)
         fila = conn.execute(
             text("""
-            SELECT FechaInicio, FechaFin FROM Clientes.ClienteRelacion
-            WHERE IdCliente=:id AND IdRelacion=:rel AND TipoRelacion IN ('Conyuge','Referencia')
+            SELECT FechaInicio, FechaFin, TipoRelacion FROM Clientes.ClienteRelacion
+            WHERE IdCliente=:id AND IdRelacion=:rel
+              AND TipoRelacion IN ('Conyuge','Referencia','SujetoCupo','Vinculado')
         """),
             {"id": idCliente, "rel": idRelacion},
         ).first()
         if fila is None:
             raise problema(
                 404, "RELACION_NO_ENCONTRADA", "No se encontró este vínculo."
+            )
+        if fila.TipoRelacion in _REGULADOS and "ADMIN" not in usuario.roles:
+            raise problema(
+                403, "SIN_PERMISO", "Este vínculo solo lo termina administración."
             )
         if fila.FechaFin is not None:
             raise problema(

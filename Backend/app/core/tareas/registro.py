@@ -152,6 +152,18 @@ def _vencer_inusuales() -> Conteo:
     return vencer_pendientes()
 
 
+def _evaluar_reglas_negocio() -> Conteo:
+    from app.modules.notificaciones.alertas_negocio import ejecutar
+
+    return ejecutar()
+
+
+def _archivos_programados() -> Conteo:
+    from app.modules.sistema.lotes.exportacion import ejecutar
+
+    return ejecutar()
+
+
 def _inactivar_personal() -> Conteo:
     from app.modules.auth.acceso_personal import ejecutar
 
@@ -166,6 +178,10 @@ def _directorio_personal() -> Conteo:
 
 TAREAS: dict[str, Tarea] = {
     "NOT_DESPACHAR": Tarea("NOT_DESPACHAR", _despachar_avisos),
+    "SIS_ARCHIVOS_PROGRAMADOS": Tarea(
+        "SIS_ARCHIVOS_PROGRAMADOS", _archivos_programados
+    ),
+    "NOT_EVALUAR_REGLAS": Tarea("NOT_EVALUAR_REGLAS", _evaluar_reglas_negocio),
     "SEG_DIRECTORIO_PERSONAL": Tarea("SEG_DIRECTORIO_PERSONAL", _directorio_personal),
     "SEG_INACTIVAR_PERSONAL": Tarea("SEG_INACTIVAR_PERSONAL", _inactivar_personal),
     "SES_CIERRE_VENCIDAS": Tarea("SES_CIERRE_VENCIDAS", _cerrar_sesiones_vencidas),
@@ -205,6 +221,8 @@ def codigos() -> list[str]:
 # de credito van en orden: vencimientos, debito, mora, devengo.
 CADENCIAS: dict[str, Cadencia] = {
     "NOT_DESPACHAR": cada(60),
+    "SIS_ARCHIVOS_PROGRAMADOS": cada(60),
+    "NOT_EVALUAR_REGLAS": cada(300),
     "SES_CIERRE_VENCIDAS": cada(60),
     "TRX_VENCER_INUSUALES": cada(60),
     "SEG_DIRECTORIO_PERSONAL": cada(60),

@@ -166,12 +166,51 @@ def _item(fila: dict[str, Any]) -> EventoItem:
     )
 
 
+def _con_historial(coop: Connection, filtros: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    from sqlalchemy import text
+
+    from app.core.database.entidad import id_actual
+
+    if not (filtros.get("cedula") or filtros.get("numero_cuenta")):
+        return filtros
+    filas = coop.execute(
+        text("""
+    WITH clientes AS (
+       SELECT IdCliente FROM Clientes.Cliente WHERE IdEntidad=:e AND (:ci IS NULL OR Identificacion=:ci)
+    ), cuentas AS (
+       SELECT c.IdCuenta,c.IdCliente FROM Cuentas.Cuenta c JOIN clientes p ON p.IdCliente=c.IdCliente
+       WHERE c.IdEntidad=:e AND (:num IS NULL OR c.NumeroCuenta=:num)
+    ), titulares AS (
+       SELECT IdCliente FROM clientes WHERE :num IS NULL
+       UNION SELECT IdCliente FROM cuentas
+    )
+    SELECT 'Clientes.Cliente',IdCliente FROM titulares
+    UNION ALL SELECT 'Cuentas.Cuenta',IdCuenta FROM cuentas
+    UNION ALL SELECT 'Transacciones.Transaccion',t.IdTransaccion FROM Transacciones.Transaccion t
+      JOIN cuentas c ON t.IdCuenta=c.IdCuenta WHERE t.IdEntidad=:e
+    UNION ALL SELECT 'Tarjeta.Tarjeta',t.IdTarjeta FROM Tarjeta.Tarjeta t
+      JOIN cuentas c ON t.IdCuenta=c.IdCuenta WHERE t.IdEntidad=:e
+    """),
+        {
+            "e": id_actual(),
+            "ci": filtros.get("cedula"),
+            "num": filtros.get("numero_cuenta"),
+        },
+    )
+    objetivos = [{"tipo": tipo, "clave": str(clave)} for tipo, clave in filas]
+    return {**filtros, "_objetivos": json.dumps(objetivos)}
+
+
 def buscar(
     conn: Connection, coop: Connection, filtros: dict[str, Any], usuario: Usuario
 ) -> PageEventos:
     validar_filtros(coop, filtros, usuario)
     page, page_size = filtros["page"], filtros["page_size"]
-    filas, total = repo.buscar_eventos(conn, filtros, alcance(usuario), page, page_size)
+    filas, total = repo.buscar_eventos(
+        conn, _con_historial(coop, filtros), alcance(usuario), page, page_size
+    )
     return PageEventos(
         items=[_item(f) for f in filas], total=total, page=page, page_size=page_size
     )
@@ -199,7 +238,9 @@ def para_exportar(
 ) -> list[EventoItem]:
     """422 si el resultado pasa de `max_filas`: no se entrega un archivo recortado."""
     validar_filtros(coop, filtros, usuario)
-    filas, total = repo.buscar_eventos(conn, filtros, alcance(usuario), 1, max_filas)
+    filas, total = repo.buscar_eventos(
+        conn, _con_historial(coop, filtros), alcance(usuario), 1, max_filas
+    )
     if total > max_filas:
         raise problema(
             422,

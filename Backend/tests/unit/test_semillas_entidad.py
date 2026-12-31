@@ -78,6 +78,7 @@ COOPERATIVA = {
     "Transacciones.ExoneracionComision": "IdExoneracion# IdComision IdProducto? IdSubProducto? TipoCliente? VigenciaDesde Estado",
     "Transacciones.InterbancariaConfiguracion": "IdOrganizacion IdAgencia Hito VigenciaDesde",
     "Transacciones.SecuenciaComprobante": "IdAgencia IdCanal UltimoNumero",
+    "Notificaciones.ReglaNegocio": "Codigo Umbral IdUsuarioResponsable? IdCargoResponsable? Activa UltimaEvaluacionUtc? Version ModificadoPor? FechaModificacionUtc?",
 }
 SEGURIDAD = {
     "Organizacion.Entidad": "IdEntidad Nombre? RUC? IdOrganizacionWorkOS?",
@@ -343,6 +344,26 @@ def test_cada_padre_va_antes_que_sus_hijos() -> None:
     assert "Credito.ParametroPolitica" not in nombres
     assert not nombres & {"Transacciones.ComisionValor", "Cuentas.Cuenta"}
     assert not any(n.startswith(("Clientes.", "Cuentas.", "ATM.")) for n in nombres)
+
+
+def test_las_reglas_de_alerta_nacen_inactivas_y_sin_responsable(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    coop.poner(
+        "Notificaciones.ReglaNegocio",
+        {"Codigo": "SALDO_NEGATIVO", "Umbral": "5", "IdUsuarioResponsable": 7}
+        | {"Activa": "1", "UltimaEvaluacionUtc": "2026-12-29", "Version": 4}
+        | {"ModificadoPor": 7, "FechaModificacionUtc": HOY},
+    )
+    semillas.sembrar_entidad(2)
+    regla = _uno(coop, "Notificaciones.ReglaNegocio")
+    assert (regla["Codigo"], regla["Umbral"]) == ("SALDO_NEGATIVO", "5")
+    assert (int(regla["Activa"]), regla["Version"]) == (0, 1)
+    copiadas = ("Usuario", "Cargo")
+    assert {regla[f"Id{c}Responsable"] for c in copiadas} == {None}
+    assert regla["UltimaEvaluacionUtc"] is None
+    assert (regla["ModificadoPor"], regla["FechaModificacionUtc"]) == (None, None)
 
 
 def test_crea_el_perfil_en_cooperativa_antes_de_sembrar(
@@ -918,6 +939,7 @@ _GRUPOS = {
         "Parametros.SerieIndice",
         "Parametros.SerieIndiceValor",
     },
+    "alertas de negocio": {"Notificaciones.ReglaNegocio"},
 }
 
 
@@ -936,6 +958,8 @@ def test_sin_una_migracion_opcional_se_siembra_lo_demas(
     coop, _ = bases
     _personalizar(coop)
     _calendario(coop)
+    regla = {"Codigo": "SALDO_NEGATIVO", "Umbral": "0", "Activa": "0", "Version": 1}
+    coop.poner("Notificaciones.ReglaNegocio", regla)
     if por_permiso:
         monkeypatch.setattr(
             semillas, "_con_permiso", lambda _c, t: ".".join(t) != causa
