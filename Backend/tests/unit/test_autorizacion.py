@@ -1261,6 +1261,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
     ),
     ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"): ("ADMIN",),
+    ("GET", "/api/v1/catalogos/canales/{id_canal}/productos"): PERMISOS[
+        "prd-consultar"
+    ],
     ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"): (
         "ADMIN",
         "ASESOR",
@@ -1839,7 +1842,11 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
 
         usuario = replace(usuario, permisos=("trx-reversar",))
         monkeypatch.setattr(motivos_reverso, "actual", lambda: Entidad(41))
-    if ruta[1].startswith("/api/v1/catalogos/canales/{id_canal}/horario"):
+    if ruta[1] in {
+        "/api/v1/catalogos/canales/{id_canal}/horario",
+        "/api/v1/catalogos/canales/{id_canal}/horario/{dia}",
+        "/api/v1/catalogos/canales/{id_canal}/productos",
+    }:
         from app.core.database.entidad import Entidad
         from app.modules.catalogos import horario_canal
 
