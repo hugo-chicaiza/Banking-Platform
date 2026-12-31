@@ -382,8 +382,10 @@ def listar_movimientos(
     )
 
 
+# Sin las tablas de la absorción no hay cuentas preparadas que proteger
 _EN_ABSORCION = text(
-    "SELECT TOP (1) 1 FROM Sistema.AbsorcionNumero AS n "
+    "IF OBJECT_ID(N'Sistema.AbsorcionNumero') IS NULL SELECT CAST(NULL AS int) "
+    "ELSE SELECT TOP (1) 1 FROM Sistema.AbsorcionNumero AS n "
     "JOIN Sistema.Absorcion AS a ON a.IdAbsorcion = n.IdAbsorcion "
     "WHERE n.IdCuenta = :id AND a.Estado <> 'CONFIRMADA'"
 )

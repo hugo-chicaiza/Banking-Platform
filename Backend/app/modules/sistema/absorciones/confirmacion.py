@@ -21,6 +21,7 @@ from app.core.database.db import get_engine
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import repository as clientes_repository
 from app.modules.clientes import service as clientes
+from app.modules.clientes.schemas import ClienteCreate
 from app.modules.contabilidad import asientos_manuales
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.apertura import exigir_apertura
@@ -169,18 +170,17 @@ def preparar(
             existente = clientes_repository.obtener_cliente_por_identificacion(
                 conn, identificacion
             )
-            id_cliente = (
-                int(existente["id_cliente"])
-                if existente is not None
-                else clientes.registrar_cliente(
-                    conn,
-                    cliente_de(fila),
-                    actor,
-                    ip,
-                    agencia,
-                    confirmar_transaccion=False,
+            if existente is not None:
+                id_cliente = int(existente["id_cliente"])
+            else:
+                alta = cliente_de(fila)
+                if not isinstance(alta, ClienteCreate):  # la simulación ya lo impide
+                    raise problema(
+                        422, "ALTA_MANUAL", "Registre antes la empresa en Clientes."
+                    )
+                id_cliente = clientes.registrar_cliente(
+                    conn, alta, actor, ip, agencia, confirmar_transaccion=False
                 ).id_cliente
-            )
             _anotar_numero(conn, id_absorcion, origen, "CLIENTE", numero, id_cliente)
             conn.commit()
         except Exception:

@@ -26,9 +26,10 @@ WHERE c.CodigoCanal = 'SIS' AND c.Estado = 'A' AND NOT EXISTS (
     SELECT 1 FROM Transacciones.TipoTransaccionCanal AS t WITH (UPDLOCK, HOLDLOCK)
     WHERE t.CodigoTipo = 'Saldo_Apertura' AND t.IdCanal = c.IdCanal);
 
-INSERT Contabilidad.TiposAsiento (Codigo, Nombre, Descripcion, EsManual, Estado)
+INSERT Contabilidad.TiposAsiento
+    (Codigo, Nombre, Descripcion, EsManual, Estado, RequiereAprobacion, Modulo)
 SELECT 'APERTURA_ABSORCION', 'Apertura por absorción',
-       'Saldos de una entidad absorbida', 0, 'A'
+       'Saldos de una entidad absorbida', 0, 'A', 0, 'Contabilidad'
 WHERE NOT EXISTS (SELECT 1 FROM Contabilidad.TiposAsiento WITH (UPDLOCK, HOLDLOCK)
                   WHERE Codigo = 'APERTURA_ABSORCION');
 
