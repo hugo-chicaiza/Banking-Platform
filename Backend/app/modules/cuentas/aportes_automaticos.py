@@ -192,6 +192,7 @@ class AutorizacionAporte(CamelModel):
     monto: Decimal
     vigencia_desde: date
     vigencia_hasta: date
+    id_archivo: int = Field(description="Autorización firmada que se verifica.")
     estado: EstadoAutorizacion
     registrada_por_mi: bool = Field(
         description="Quien la registró no puede verificarla."
@@ -391,6 +392,7 @@ def _vista(fila: dict[str, Any], actor: int | None, hoy: date) -> AutorizacionAp
         monto=fila["Monto"],
         vigencia_desde=fila["VigenciaDesde"],
         vigencia_hasta=fila["VigenciaHasta"],
+        id_archivo=fila["IdArchivo"],
         estado="VENCIDA" if vencida else fila["Estado"],
         registrada_por_mi=actor is not None and fila["RegistradoPor"] == actor,
         motivo_suspension=fila["MotivoSuspension"],

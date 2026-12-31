@@ -371,6 +371,7 @@ def test_consulta_y_opciones_solo_de_su_cooperativa(motor):
     assert opciones.creditos == [70]
     assert [d.id_archivo for d in opciones.documentos] == [9]
     assert propia.autorizaciones[0].registrada_por_mi is True
+    assert propia.autorizaciones[0].id_archivo == 9
     assert ajena.autorizaciones == []
     assert _codigo(error.value) == "APORTE_AUTOMATICO_NO_ENCONTRADO"
 
