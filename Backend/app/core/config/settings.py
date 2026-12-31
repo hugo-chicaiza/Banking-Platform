@@ -263,10 +263,23 @@ class Settings(BaseSettings):
     # True = se rechaza (403) toda petición que no venga del Worker con el secreto
     proxy_exigido: bool = False
 
+    # SEG-I07.1: origen de las claves de documentos y sobres de PIN. `configuracion` usa
+    # DOCUMENTOS_CLAVE y SOBRE_PIN_CLAVE; `keyvault` lee sus versiones del gestor.
+    gestor_claves: Literal["configuracion", "keyvault"] = "configuracion"
+    # https://<nombre>.vault.azure.net
+    key_vault_url: str = ""
+    # Los pone App Service al activar la identidad administrada; no se configuran a mano
+    identity_endpoint: str = ""
+    identity_header: SecretStr = SecretStr("")
+
     # Adaptador simulado solo para development con bases locales (o servidores de desarrollo
     # listados en hsm_sim_servidores_dev_permitidos) y datos sintéticos.
     # No configurar en staging/Azure/producción; no sustituye un HSM o almacén gestionado.
     hsm_sim_clave_pan: SecretStr = SecretStr("")  # AES-256: 64 hex
+    # Rotación simulada: número de versión de HSM_SIM_CLAVE_PAN
+    hsm_sim_version_pan: int = Field(default=1, ge=1, le=32767)
+    # Versión -> clave AES-256 (64 hex) retirada del cifrado pero aún legible, en JSON
+    hsm_sim_claves_pan_anteriores: dict[int, SecretStr] = {}
     hsm_sim_clave_hmac_pan: SecretStr = SecretStr(
         ""
     )  # HMAC-SHA-256: clave independiente de 64 hex
