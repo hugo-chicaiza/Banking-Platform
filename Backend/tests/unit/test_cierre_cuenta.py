@@ -378,7 +378,9 @@ def test_motivo_propio_congela_etiqueta_oficial_y_rechaza_codigo_no_vigente(
     with pytest.raises(HTTPException) as error:
         cierre.Cierre().preparar(conn, objetivo, datos, fecha)
     assert error.value.status_code == 409
-    assert error.value.detail["code"] == "MOTIVO_CIERRE_NO_VIGENTE"
+    detalle = error.value.detail
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "MOTIVO_CIERRE_NO_VIGENTE"
 
     monkeypatch.setattr(cierre, "aprobador", Mock(return_value=88))
     ejecutar = Mock()
@@ -617,7 +619,7 @@ def test_api_solicitud_cierre_registra_contexto_y_objetivo(monkeypatch):
 
     respuesta = cierre_api.solicitar_cierre(
         501,
-        cierre.SolicitarCierre(motivo="Solicitud del titular"),
+        cierre.SolicitarCierreCatalogado(motivo="Solicitud del titular"),
         usuario,
         Mock(spec=Request),
         actor,
