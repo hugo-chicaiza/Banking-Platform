@@ -8,7 +8,16 @@ aquí. Sin tipo de cooperativa registrado no se restringe nada.
 from datetime import UTC, date
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Connection, text
+from sqlalchemy import (
+    Connection,
+    DateTime,
+    Integer,
+    bindparam,
+    column,
+    func,
+    select,
+    text,
+)
 
 from app.core.api.errors import problema
 from app.modules.organizacion import repository
@@ -17,7 +26,9 @@ _ECUADOR = ZoneInfo("America/Guayaquil")
 
 # Socio mientras su cuenta de certificados no esté cerrada ni redimida del todo:
 # inactiva o bloqueada sigue siéndolo; pendiente del primer aporte, todavía no.
-_CUENTAS_DE_SOCIOS = """
+_SOCIOS = (
+    text("""
+    SELECT c.IdCliente, c.FechaActivacion
     FROM Cuentas.Cuenta AS c
     JOIN ProductosFinancieros.SubProducto AS s ON s.IdSubProducto=c.IdSubProducto
     JOIN ProductosFinancieros.Producto AS p ON p.IdProducto=s.IdProducto
@@ -26,15 +37,14 @@ _CUENTAS_DE_SOCIOS = """
       AND c.Estado NOT IN ('Cerrada','Anulada','PendienteDeposito')
       AND NOT EXISTS (SELECT 1 FROM Cuentas.RedencionAportes AS r
                       WHERE r.IdCuenta=c.IdCuenta AND r.MontoPagado>=r.MontoNeto)
-"""
-# SQL fijo: solo se une el criterio de arriba; los valores van parametrizados
-_ES_SOCIO = text(
-    f"SELECT COUNT(*) {_CUENTAS_DE_SOCIOS} AND c.IdCliente=:cliente"  # nosec B608
+""")
+    .columns(column("IdCliente", Integer), column("FechaActivacion", DateTime))
+    .subquery("socio")
 )
-_TOTAL = text(f"SELECT COUNT(DISTINCT c.IdCliente) {_CUENTAS_DE_SOCIOS}")  # nosec B608
-_DESDE = text(
-    f"SELECT MIN(c.FechaActivacion) {_CUENTAS_DE_SOCIOS} AND c.IdCliente=:cliente"  # nosec B608
-)
+_DEL_CLIENTE = _SOCIOS.c.IdCliente == bindparam("cliente", type_=Integer)
+_ES_SOCIO = select(func.count()).select_from(_SOCIOS).where(_DEL_CLIENTE)
+_TOTAL = select(func.count(_SOCIOS.c.IdCliente.distinct()))
+_DESDE = select(func.min(_SOCIOS.c.FechaActivacion)).where(_DEL_CLIENTE)
 _ES_APORTACIONES = text("""
     SELECT COUNT(*)
     FROM Cuentas.Cuenta AS c
