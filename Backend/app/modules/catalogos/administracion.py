@@ -96,6 +96,21 @@ CATALOGOS: dict[str, Catalogo] = {
     c.clave: c
     for c in (
         Catalogo(
+            clave="tipos-relacion-cliente",
+            nombre="Tipos de relación de clientes",
+            descripcion="Vigencia para registrar nuevos vínculos. Conserva las relaciones ya registradas.",
+            tabla="Catalogo.TipoRelacionCliente",
+            comun=True,
+            id_texto=True,
+            estado_editable=False,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado
+                FROM Catalogo.TipoRelacionCliente ORDER BY Nombre, Codigo
+            """,
+            actualizar="",
+        ),
+        Catalogo(
             clave="tipos-retencion",
             nombre="Tipos de retención",
             descripcion="Vigencia de los tipos disponibles para una retención nueva.",
@@ -822,6 +837,26 @@ _TIPOS_RETENCION_VIGENCIA = replace(
         FROM Catalogo.TipoRetencion WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
     """,
 )
+_TIPOS_RELACION_VIGENCIA = replace(
+    CATALOGOS["tipos-relacion-cliente"],
+    campos=(*CATALOGOS["tipos-relacion-cliente"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoRelacionCliente ORDER BY Nombre, Codigo
+    """,
+    actualizar="""
+        UPDATE Catalogo.TipoRelacionCliente
+        SET VigenciaDesde=CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta=CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoRelacionCliente WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
 _BLOQUEO_CUENTA_VIGENCIA = replace(
     CATALOGOS["motivos-bloqueo-cuenta"],
     campos=(*CATALOGOS["motivos-bloqueo-cuenta"].campos, *_CAMPOS_VIGENCIA),
@@ -1141,6 +1176,10 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        if clave == "tipos-relacion-cliente" and vigencias.instalada(
+            conn, catalogo.tabla
+        ):
+            return _TIPOS_RELACION_VIGENCIA
         if clave == "denominaciones" and vigencias.instalada(conn, catalogo.tabla):
             return _DENOMINACIONES_VIGENCIA
         if clave == "tipos-retencion" and vigencias.instalada(conn, catalogo.tabla):

@@ -3,12 +3,55 @@
 from datetime import date
 from typing import Literal
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, column, or_, select, table, text
 
 from app.core.api.errors import problema
+from app.modules.catalogos import vigencias
 from app.modules.parametros import general
 
 RolRelacion = Literal["Tutor", "RepresentanteLegal"]
+_TIPOS = table(
+    "TipoRelacionCliente",
+    column("Codigo"),
+    column("Estado"),
+    column("VigenciaDesde"),
+    column("VigenciaHasta"),
+    schema="Catalogo",
+)
+
+
+def tipos_para_alta(conn: Connection, fecha: date) -> list[str]:
+    consulta = select(_TIPOS.c.Codigo).where(_TIPOS.c.Estado == "A")
+    if vigencias.instalada(conn, _TIPOS.fullname):
+        consulta = consulta.where(
+            or_(_TIPOS.c.VigenciaDesde.is_(None), _TIPOS.c.VigenciaDesde <= fecha),
+            or_(_TIPOS.c.VigenciaHasta.is_(None), _TIPOS.c.VigenciaHasta >= fecha),
+        )
+    return [str(codigo) for codigo in conn.scalars(consulta.order_by(_TIPOS.c.Codigo))]
+
+
+def tipo_admite_alta(conn: Connection, codigo: str, fecha: date) -> bool:
+    if not vigencias.instalada(conn, "Catalogo.TipoRelacionCliente"):
+        return True
+    return (
+        conn.execute(
+            text("""
+            SELECT 1 FROM Catalogo.TipoRelacionCliente WITH (HOLDLOCK)
+            WHERE Codigo=:codigo AND Estado='A'
+              AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+              AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)
+        """),
+            {"codigo": codigo, "fecha": fecha},
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
+def exigir_tipo_para_alta(conn: Connection, codigo: str, fecha: date) -> None:
+    if not tipo_admite_alta(conn, codigo, fecha):
+        raise problema(
+            422, "TIPO_RELACION_NO_VIGENTE", "El tipo de vínculo no está vigente."
+        )
 
 
 def validar_titular_relacion(conn: Connection, cliente: int, *, escritura: bool) -> str:

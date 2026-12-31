@@ -284,6 +284,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
             "tipos-antecedente",
             "tipos-direccion",
             "tipos-documento",
+            "tipos-relacion-cliente",
             "denominaciones",
             "agencias",
             "productos",
