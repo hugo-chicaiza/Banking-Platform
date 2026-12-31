@@ -284,6 +284,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
             "tipos-antecedente",
             "tipos-direccion",
             "tipos-documento",
+            "tipos-relacion-cliente",
             "denominaciones",
             "agencias",
             "productos",
@@ -1289,6 +1290,24 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
 }
 
 
+_BASES_CAMPOS_PERSONALES = (
+    "/api/v1/productos/{id_producto}/campos-adicionales",
+    "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+    "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
+)
+for base in _BASES_CAMPOS_PERSONALES:
+    ruta_personal = base + "/personales"
+    lectores = ROLES_POR_RUTA["GET", base]
+    ROLES_POR_RUTA.update(
+        {
+            ("GET", ruta_personal): lectores,
+            ("POST", ruta_personal + "/revelacion"): lectores,
+            ("POST", ruta_personal + "/revelacion/desafio"): lectores,
+            ("PUT", ruta_personal): ROLES_POR_RUTA["PUT", base],
+        }
+    )
+
+
 # Cobertura de las rutas aditivas y de los contratos incorporados desde develop.
 ROLES_POR_RUTA.update(
     {
@@ -1844,7 +1863,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion/desafio",
         "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
         "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
-    }:
+    } or any(
+        ruta[1].startswith(base + "/personales") for base in _BASES_CAMPOS_PERSONALES
+    ):
         from app.core.database.entidad import Entidad
         from app.modules.parametros import campos_adicionales
 

@@ -4,7 +4,17 @@
 
 El backend consulta `GET https://api.workos.com/events` en `SEG_INACTIVAR_PERSONAL`. Para QA, verificar primero la clave con lectura de Events, el cliente del entorno y la asociación exacta organización-entidad. Usar `WORKOS_EVENTOS_PERSONAL=true` solo en el entorno verificado. No configurar un webhook ni enviar intentos desde el navegador.
 
-La tarea recorre hasta 30 páginas de 100 elementos en la ventana de 30 minutos. Relee con deduplicación por entidad y evento. Una ejecución parcial requiere revisar los conteos de `SEG_EVENTOS_PERSONAL` con la traza de tarea. No extrapolar el umbral a intentos sin atribución, interrupciones mayores que la ventana ni accesos anteriores al procesamiento.
+La tarea recorre hasta 30 páginas de 100 elementos en la ventana de 30 minutos. Relee con deduplicación por entidad y evento. Una ejecución parcial requiere revisar los conteos de `SEG_EVENTOS_PERSONAL` con la traza de tarea. Los límites de fecha usan UTC con sufijo `Z`. Las páginas siguientes envían solo el cursor, porque [Events API](https://workos.com/docs/reference/events/list) no admite `after` con `range_start`. No extrapolar el umbral a intentos sin atribución, interrupciones mayores que la ventana ni accesos anteriores al procesamiento.
+
+Ante `TAREA_PARCIAL`, buscar en el log técnico con el Trace ID de la ejecución:
+
+| Evento | Campo | Lectura |
+| --- | --- | --- |
+| `SEG_INACTIVAR_PERSONAL` | `errores_eventos`, `errores_revocaciones`, `errores_avisos` | Etapa que falló |
+| `SEG_EVENTOS_PERSONAL` | `causa=WORKOS_HTTP_<estado>` | Respuesta de WorkOS. Con 401 revisar la clave y con 403 el permiso `events:read` |
+| `SEG_EVENTOS_PERSONAL` | `causa=CONFIGURACION_INCOMPLETA` o `ENTIDAD_NO_COINCIDE` | Clave o cliente ausentes, o entidad distinta de la organización |
+| `SEG_EVENTOS_PERSONAL` | `descartes=CLIENTE_AUSENTE:n` o `CLIENTE_DISTINTO:n` | Eventos sin `context.client_id` o de otro cliente. No se cuentan |
+| `SEG_EVENTOS_PERSONAL` | `descartes=ORGANIZACION_NO_ACREDITADA:n` | Titular sin una membresía única y anterior al intento |
 
 En QA, registrar hora UTC y contador inicial de una cuenta de prueba sin sesiones de terceros. Verificar que cada evento válido incrementa una sola vez, que el umbral aprobado bloquea, que una repetición no suma y que la otra entidad permanece intacta. Confirmar por separado la revocación, el aviso y la denegación del siguiente ingreso. No conservar JSON del proveedor en evidencias compartidas.
 

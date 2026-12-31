@@ -61,7 +61,7 @@ from app.modules.catalogos.schemas import (
 from app.modules.catalogos.subproductos import TipoTarjeta
 from app.modules.clientes.aprobacion_documentos import CAT as CODIGO_CATALOGO_DOCUMENTOS
 from app.modules.clientes.documentos_identidad import listar_tipos
-from app.modules.clientes.relaciones import relacion_vigente
+from app.modules.clientes.relaciones import relacion_vigente, tipos_para_alta
 from app.modules.clientes.schemas import (
     TipoDocumentoEscritura,
     TipoDocumentoIdentidad,
@@ -93,9 +93,18 @@ def listar_paises(conn: Db) -> Any:
     return repository.listar_paises(conn)
 
 
+@router.get("/tipos-relacion-cliente", response_model=list[str])
+def listar_tipos_relacion(conn: Db) -> list[str]:
+    return tipos_para_alta(conn, hoy())
+
+
 @router.get("/tipos-documento", response_model=list[TipoDocumentoIdentidad])
-def listar_tipos_documento(conn: Db) -> list[TipoDocumentoIdentidad]:
-    return listar_tipos(conn)
+def listar_tipos_documento(
+    conn: Db,
+    incluir_no_vigentes: Annotated[bool, Query(alias="incluirNoVigentes")] = False,
+) -> list[TipoDocumentoIdentidad]:
+    tipos = listar_tipos(conn)
+    return tipos if incluir_no_vigentes else [tipo for tipo in tipos if tipo.vigente]
 
 
 def _solicitar_tipo_documento(
@@ -108,7 +117,13 @@ def _solicitar_tipo_documento(
         aprobaciones.actual(usuario),
         CODIGO_CATALOGO_DOCUMENTOS,
         Objetivo("TipoDocumentoIdentidad", codigo, None),
-        payload.model_dump(mode="json", exclude={"codigo"}),
+        payload.model_dump(
+            mode="json",
+            exclude={
+                "codigo",
+                *({"vigencia_desde", "vigencia_hasta"} - payload.model_fields_set),
+            },
+        ),
         hoy(),
         aprobaciones.contexto(request, usuario),
     )
