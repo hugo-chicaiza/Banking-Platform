@@ -1090,10 +1090,10 @@ def fijar_dia_contable(conn: Connection, fecha_hora: datetime) -> int | None:
         DECLARE @id int = Contabilidad.fn_IdFechaContable(
             CAST(:fecha_hora AS datetime2));
         DECLARE @clave nvarchar(255), @bloqueo int, @cerrado int;
+        DECLARE @entidad smallint = ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1);
         WHILE @id IS NOT NULL
         BEGIN
-            SET @clave = CONCAT(N'Contabilidad.DiaContable:',
-                ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1), N':', @id);
+            SET @clave = CONCAT(N'Contabilidad.DiaContable:', @entidad, N':', @id);
             EXEC @bloqueo = sys.sp_getapplock
                 @Resource = @clave,
                 @LockMode = 'Shared',
@@ -1104,7 +1104,14 @@ def fijar_dia_contable(conn: Connection, fecha_hora: datetime) -> int | None:
             IF @bloqueo >= 0
             BEGIN
                 SET @cerrado = 0;
-                IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NOT NULL
+                IF COL_LENGTH(N'Contabilidad.CierreDiario', N'IdEntidad') IS NOT NULL
+                    EXEC sys.sp_executesql N'
+                        SELECT @cerrado = COUNT(*) FROM Contabilidad.CierreDiario
+                            WITH (READCOMMITTEDLOCK, FORCESEEK)
+                        WHERE IdFechaContable = @id AND IdEntidad = @entidad;',
+                        N'@id int, @entidad smallint, @cerrado int OUTPUT',
+                        @id, @entidad, @cerrado OUTPUT;
+                ELSE IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NOT NULL
                     SET @cerrado = (
                         SELECT COUNT(*) FROM Contabilidad.CierreDiario
                         WHERE IdFechaContable = @id

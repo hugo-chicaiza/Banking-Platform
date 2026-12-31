@@ -8,7 +8,7 @@ consultas de la aplicación, y la elimina.
 
 import os
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -189,6 +189,7 @@ def test_cerrar_el_dia_y_el_mes_de_a_no_cambia_nada_de_b(
     motor, entidad_cierra, entidad_abierta
 ):
     with _en(motor, entidad_cierra) as a:
+        contabilidad.bloquear_dia_contable(a, 1)
         contabilidad.bloquear_contabilizacion(a)
         diario.insertar_cierre(
             a,
@@ -211,9 +212,13 @@ def test_cerrar_el_dia_y_el_mes_de_a_no_cambia_nada_de_b(
             """).scalar_one()
                 == 0
             )
+            assert (
+                contabilidad.fijar_dia_contable(otra, datetime(2026, 1, 30, 12)) is None
+            )
         # Con el cierre de A sin confirmar, B toma su propio bloqueo sin esperar
         with _en(motor, entidad_abierta) as b:
             b.exec_driver_sql("SET LOCK_TIMEOUT 2000")
+            assert contabilidad.fijar_dia_contable(b, datetime(2026, 1, 30, 12)) == 1
             contabilidad.bloquear_contabilizacion(b)
             assert not contabilidad.dia_cerrado(b, 1)
             assert contabilidad.periodo_abierto(b, _DIA)
