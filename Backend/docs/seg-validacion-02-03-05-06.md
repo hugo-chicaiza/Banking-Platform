@@ -1,6 +1,6 @@
 # SEG · Estado técnico y preparación de QA
 
-Cambios locales sobre `d36999d4` y frontend sobre `a591c72` en la rama `feat/seg-cierre-02-03-05-06`. El Word se entrega por separado. Las comprobaciones de navegador están pendientes y pueden suponerse favorables solo para planificación.
+La rama `feat/seg-cierre-02-03-05-06` se integra contra `develop` en los repositorios de backend y frontend. La guía de QA se distribuye por separado. La aceptación manual en navegador y las verificaciones de infraestructura siguen pendientes.
 
 ## Instalación en un entorno aislado
 

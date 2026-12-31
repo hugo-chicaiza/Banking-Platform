@@ -126,7 +126,8 @@ router = APIRouter(
             "Clientes.Cliente",
             auditar=frozenset(
                 {
-                    "/clientes/busqueda", _PARECIDOS,
+                    "/clientes/busqueda",
+                    _PARECIDOS,
                     "/clientes/{idCliente}",
                     "/clientes/{idCliente}/documentos",
                     "/clientes/{idCliente}/direcciones",

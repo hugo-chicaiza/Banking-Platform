@@ -682,7 +682,7 @@ def test_certificacion_en_localdb(monkeypatch):
             conn.exec_driver_sql(f"CREATE SCHEMA {esquema} AUTHORIZATION dbo")
         conn.exec_driver_sql("""
             CREATE TABLE Clientes.Cliente(IdEntidad int, IdCliente int,Identificacion varchar(20));
-            INSERT Clientes.Cliente VALUES(1,12,'0101010101'),(2,22,'0202020202');
+            INSERT Clientes.Cliente VALUES(1,12,'9900000001'),(2,22,'9900000002');
             CREATE TABLE Cuentas.Cuenta(IdEntidad int,IdCuenta int,NumeroCuenta varchar(20),IdCliente int);
             INSERT Cuentas.Cuenta VALUES(1,15,'000123',12);
             CREATE TABLE Transacciones.Transaccion(IdEntidad int,IdTransaccion bigint,IdCuenta int);
@@ -701,9 +701,9 @@ def test_certificacion_en_localdb(monkeypatch):
             UPDATE Auditoria.vw_Bitacora SET TipoObjetivo='Tarjeta.Tarjeta',IdObjetivo='41' WHERE AuditoriaID=3;
         """)
         for filtro, total in [
-            ({"cedula": "0101010101"}, 3),
+            ({"cedula": "9900000001"}, 3),
             ({"numero_cuenta": "000123"}, 3),
-            ({"cedula": "0202020202"}, 0),
+            ({"cedula": "9900000002"}, 0),
         ]:
             consulta = busqueda._con_historial(
                 conn,
