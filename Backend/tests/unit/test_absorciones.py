@@ -70,6 +70,7 @@ def _simular(balance_depositos: str, clientes=None):
 def test_cinco_socios_con_uno_repetido_dan_cuatro_nuevos_y_cuadran() -> None:
     r = _simular("500.50")
     assert (r.clientes, r.nuevos, r.unidos, r.cuentas) == (5, 4, 1, 5)
+    assert [(x.numero_fila, x.numero_anterior) for x in r.repetidos] == [(1, "A-1")]
     assert r.total_cuentas == Decimal("500.50")
     assert r.puede_confirmar and not r.hallazgos and not r.sin_equivalencia
 

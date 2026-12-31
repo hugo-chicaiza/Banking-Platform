@@ -14,6 +14,7 @@ from sqlalchemy import Connection, RowMapping, text
 
 from app.core.api.errors import problema
 from app.core.database import entidad
+from app.modules.cuentas.schemas import CupoEfectivo
 from app.modules.notificaciones.modelos import Aviso, Categoria, en_una_linea
 
 # `service` se importa dentro de las funciones: llega a clientes, que usa este módulo
@@ -39,6 +40,12 @@ _CONTACTOS = (
     ("email", "Email", ":ANTERIOR"),
     ("telefono_celular", "TelefonoCelular", ":ANTERIOR_CELULAR"),
 )
+_LIMITES = {
+    "monto_max_transaccion": "el límite por operación",
+    "cupo_diario": "el límite diario",
+    "cupo_mensual": "el límite mensual",
+    "max_transacciones_dia": "el número de operaciones al día",
+}
 
 
 def movimiento(conn: Connection, id_movimiento: int) -> None:
@@ -265,6 +272,57 @@ def autorizado(conn: Connection, id_titular: int, id_aut: int, alta: bool) -> No
             f"{_cuenta(numero)}."
         ),
         id_cliente=id_titular,
+        que="este cambio",
+    )
+
+
+def cupo_cambiado(
+    conn: Connection,
+    id_cuenta: int,
+    id_canal: int,
+    antes: CupoEfectivo,
+    despues: CupoEfectivo,
+) -> None:
+    """Compara lo que regía con lo que rige; si nada cambió para el cliente, no avisa.
+    Se llama después de escribir el historial: su identificador más alto es la clave."""
+    cambios = [
+        f"{nombre} de {_limite(previo)} a {_limite(nuevo)}"
+        for campo, nombre in _LIMITES.items()
+        if (previo := getattr(antes, campo)) != (nuevo := getattr(despues, campo))
+    ]
+    if not cambios and antes.fecha_vigencia == despues.fecha_vigencia:
+        return
+    if not cambios:
+        cambio = "se cambió la vigencia de los límites"
+    elif len(cambios) == 1:
+        cambio = f"se cambió {cambios[0]}"
+    else:
+        cambio = f"se cambiaron {', '.join(cambios[:-1])} y {cambios[-1]}"
+    hasta = despues.fecha_vigencia
+    vigencia = f" Vigente hasta el {hasta:%d/%m/%Y}." if hasta else ""
+    fila = conn.execute(
+        text("""
+        SELECT c.IdCliente, c.NumeroCuenta, ca.NombreCanal,
+               (SELECT MAX(h.IdCupoModHis) FROM Canal.CuposModHis h
+                WHERE h.IdCanalCupoCliente = cc.IdCanalCupo) AS IdHistorial
+        FROM Canal.CanalCupoClienteCustom cc
+        JOIN Cuentas.Cuenta c ON c.IdCuenta = cc.IdCuenta
+        JOIN Canal.Canal ca ON ca.IdCanal = cc.IdCanal
+        WHERE cc.IdCuenta = :cuenta AND cc.IdCanal = :canal
+    """),
+        {"cuenta": id_cuenta, "canal": id_canal},
+    ).one()
+    _guardar(
+        conn,
+        clave=f"CUPO:{fila.IdHistorial}",
+        evento="CUPO_CAMBIADO",
+        categoria="SEGURIDAD",
+        asunto="Cambio en los límites de su cuenta",
+        hecho=(
+            f"{_ahora(conn)} {cambio} para {en_una_linea(fila.NombreCanal)} en su cuenta "
+            f"{_cuenta(fila.NumeroCuenta)}.{vigencia}"
+        ),
+        id_cliente=fila.IdCliente,
         que="este cambio",
     )
 
@@ -524,3 +582,7 @@ def _tipo(nombre: str | None, codigo: str) -> str:
 
 def _dinero(monto: Decimal) -> str:
     return f"${monto:,.2f}"
+
+
+def _limite(valor: Decimal | int) -> str:
+    return _dinero(valor) if isinstance(valor, Decimal) else str(valor)
