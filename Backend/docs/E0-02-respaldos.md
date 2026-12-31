@@ -21,6 +21,9 @@
    en `<Base>/<Base>_<AAAAMMDDTHHMMSSZ>.bacpac.gz.enc`. El bucket oculta cada respaldo a los **14 días** y lo borra al día
    siguiente (regla de ciclo de vida).
 
+El cifrado en reposo de las bases se comprueba con `scripts/sql/seg_i07/verificar_cifrado_reposo.sql` (solo lectura);
+qué evidencia guardar está en `SEG-I07-claves.md`.
+
 ## Restauración
 
 *Actions → Restaurar respaldo de base de datos → Run workflow*:

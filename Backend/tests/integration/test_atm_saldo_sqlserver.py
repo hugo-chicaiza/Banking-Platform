@@ -379,7 +379,9 @@ def lab(engines, catalogos, monkeypatch, request):
     offset, pvk = hsm.generar_offset(bloque, referencia, pan)
     with seg.begin() as c:
         cifrado, ref = hsm.cifrar_pan(pan, tarjeta)
-        tarjetas_repo.guardar_pan_ficticio(c, tarjeta, cifrado, ref, "LAB-" + uid)
+        tarjetas_repo.guardar_pan_ficticio(
+            c, tarjeta, cifrado, ref, "LAB-" + uid, hsm.version_pan
+        )
         tarjetas_repo.guardar_pin_generado(c, tarjeta, offset, pvk, False)
         version = version_desde_fecha(
             c.scalar(
