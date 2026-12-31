@@ -348,7 +348,8 @@ def test_incompatibles_configurados_y_comite_duplicado(una):
     assert una.comites()["comites"][0]["incompatibles"] == ["Empleado"]
     assert una.integra(comite, 409, idUsuario=101)["code"] == "INCOMPATIBLE"
     assert una.comite("Cumplimiento", 409)["code"] == "COMITE_DUPLICADO"
-    assert una.comite("Especial") != una.comite("Especial")
+    primera, segunda = una.comite("Especial"), una.comite("Especial")
+    assert primera != segunda
 
 
 def test_suplentes_y_anulacion_con_dependientes(una):

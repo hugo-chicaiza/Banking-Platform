@@ -12,7 +12,7 @@ from typing import Any
 
 from app.modules.organizacion import gobierno_reglas as gobierno
 
-PRESIDENTE, SECRETARIO = "Presidente", "Secretario"
+PRESIDENTE = "Presidente"
 TITULAR, SUPLENTE, DELEGADO = "Titular", "Suplente", "Delegado"
 VOCAL_ADMINISTRACION, VOCAL_VIGILANCIA = "VocalAdministracion", "VocalVigilancia"
 VOCAL, GERENTE, REPRESENTANTE, EMPLEADO = (
@@ -602,7 +602,7 @@ def exigir_secretaria(
 
     def secretario(i: Integrante) -> bool:
         return comites[i.id_comite].tipo == "Cumplimiento" and (
-            i.funcion == "Secretaria" or i.puesto == SECRETARIO
+            i.funcion == "Secretaria" or i.puesto == "Secretario"
         )
 
     def oficial(i: Integrante) -> bool:
