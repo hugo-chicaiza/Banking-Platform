@@ -1,8 +1,15 @@
+import json
 import logging
+import time
 
 from fastapi.testclient import TestClient
 
-from app.core.config.logs import _AgregarTraceId, _Formato, trace_id_actual
+from app.core.config.logs import (
+    _AgregarTraceId,
+    _Formato,
+    _FormatoJson,
+    trace_id_actual,
+)
 from app.core.database.db import cooperativa
 from app.main import app
 from app.modules.catalogos import repository
@@ -27,6 +34,22 @@ def test_formato_lleva_hora_nivel_modulo_y_trace_id():
 
     assert linea.endswith(" INFO app.prueba trace=abc-123 hola")
     assert linea[:4].isdigit()
+
+
+def test_la_hora_sale_en_utc_aunque_el_equipo_use_otra_zona(monkeypatch):
+    registro = _registro("hola")
+    registro.created = 0.0
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        texto = _Formato().format(registro)
+        en_json = json.loads(_FormatoJson().format(registro))["hora"]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+    assert texto.startswith("1970-01-01T00:00:00.000+00:00 ")
+    assert en_json == "1970-01-01T00:00:00.000+00:00"
 
 
 def test_salto_de_linea_no_crea_entradas_falsas():
