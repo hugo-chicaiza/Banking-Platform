@@ -61,7 +61,7 @@ from app.modules.catalogos.schemas import (
 from app.modules.catalogos.subproductos import TipoTarjeta
 from app.modules.clientes.aprobacion_documentos import CAT as CODIGO_CATALOGO_DOCUMENTOS
 from app.modules.clientes.documentos_identidad import listar_tipos
-from app.modules.clientes.relaciones import relacion_vigente
+from app.modules.clientes.relaciones import relacion_vigente, tipos_para_alta
 from app.modules.clientes.schemas import (
     TipoDocumentoEscritura,
     TipoDocumentoIdentidad,
@@ -91,6 +91,11 @@ router.include_router(geografia_ec.router)
 @router.get("/paises", response_model=list[Pais])
 def listar_paises(conn: Db) -> Any:
     return repository.listar_paises(conn)
+
+
+@router.get("/tipos-relacion-cliente", response_model=list[str])
+def listar_tipos_relacion(conn: Db) -> list[str]:
+    return tipos_para_alta(conn, hoy())
 
 
 @router.get("/tipos-documento", response_model=list[TipoDocumentoIdentidad])
