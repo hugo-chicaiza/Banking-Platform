@@ -11,6 +11,9 @@ POST /api/v1/atm/retiros
 POST /api/v1/atm/reversos
 POST /api/v1/atm/transferencias
 
+# El cuerpo genérico no crea la absorción en la base simulada; scripts/probar_absorcion.py
+# la ejerce contra SQL Server.
+POST /api/v1/sistema/absorciones
 # El cuerpo genérico no forma una definición válida; scripts/probar_lotes.py la ejerce
 POST /api/v1/sistema/lotes/definiciones
 POST /api/v1/sistema/lotes/programaciones

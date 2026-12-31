@@ -119,6 +119,10 @@ class TipoDocumentoIdentidad(CamelModel):
     accion_al_vencer: Literal["Avisar", "Suspender"]
     activo: bool
     version: str
+    admite_vigencia: bool = False
+    vigente: bool = True
+    vigencia_desde: date | None = None
+    vigencia_hasta: date | None = None
 
 
 MotivoDocumento = Annotated[
@@ -170,6 +174,8 @@ class TipoDocumentoEscritura(CamelModel):
     permite_principal: bool
     accion_al_vencer: Literal["Avisar", "Suspender"]
     activo: bool
+    vigencia_desde: date | None = None
+    vigencia_hasta: date | None = None
     motivo: MotivoDocumento
     version: VersionDocumento | None = None
 
