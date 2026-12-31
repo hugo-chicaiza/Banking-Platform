@@ -31,8 +31,8 @@ BASE = (
 )
 HOY = date(2026, 12, 31)
 MIGRACIONES = (
-    "202612310900_bpm_i01_niveles_configuracion",
-    "202612310910_bpm_i01_voto_motivos",
+    "202612311000_bpm_i01_niveles_configuracion",
+    "202612311010_bpm_i01_voto_motivos",
 )
 NIVELES = [
     {"montoDesde": "0", "montoHasta": "5000", "nivelJerarquiaMinimo": 1},

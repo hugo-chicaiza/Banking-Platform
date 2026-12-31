@@ -21,7 +21,11 @@ siempre. `alcance` es el tipo de crédito; 0 es el general y rige para los tipos
 - **Ponderación:** una operación se aprueba con las dos condiciones a la vez: `aprobacionesRequeridas` personas
   distintas y una suma de ponderaciones de al menos `ponderacionRequerida`. Una ponderación alta nunca reemplaza a otra
   persona. Sin `ponderacionRequerida` bastan las firmas. No puede ser menor que `aprobacionesRequeridas`.
-- `organo` es `ConsejoAdministracion` o `Gerencia`. La Gerencia exige tope y sustento.
+  Ejemplo: con 2 firmas y ponderación 3, una sola persona de ponderación 3 no aprueba; dos que suman 3, sí.
+  *Interpretación del equipo: la HU pide ponderar, pero no define la fórmula. Queda sujeta a la validación funcional de
+  la persona responsable de la HU.*
+- `organo` es `ConsejoAdministracion` o `Gerencia`. La Gerencia exige tope y sustento. Se declara en esta lista; aún no
+  se contrasta con el registro de órganos de gobierno (GOB-I01).
 
 ## Reglas
 
@@ -53,8 +57,8 @@ registre. Quien lo cree debe llamar a `niveles.exigir` con su `operacion`.
 
 | Orden | Migración | Clasificación |
 |---|---|---|
-| 1 | `202612310900_bpm_i01_niveles_configuracion` | una-vez: amplía las clases y añade dos tipos de vínculo comunes |
-| 2 | `202612310910_bpm_i01_voto_motivos` | una-vez: columnas `Organo`, `Ponderacion` y `Motivos` en los votos, admiten NULL |
+| 1 | `202612311000_bpm_i01_niveles_configuracion` | una-vez: amplía las clases y añade dos tipos de vínculo comunes |
+| 2 | `202612311010_bpm_i01_voto_motivos` | una-vez: columnas `Organo`, `Ponderacion` y `Motivos` en los votos, admiten NULL |
 
 Repetibles; no crean tablas ni modifican filas de ninguna entidad. `IdEntidad`, RLS y permisos quedan como están. Cada
 `.down.sql` se niega si alguna entidad ya usa lo que quitaría. Antes de aplicarlas, ejecutar

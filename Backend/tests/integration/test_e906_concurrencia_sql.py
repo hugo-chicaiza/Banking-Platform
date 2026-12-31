@@ -109,7 +109,7 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
             )
             for migracion in (
                 "202612291400_par_i06_voto_delegado",
-                "202612310910_bpm_i01_voto_motivos",
+                "202612311010_bpm_i01_voto_motivos",
             ):
                 conn.exec_driver_sql(
                     (

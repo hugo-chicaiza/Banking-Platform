@@ -88,10 +88,10 @@ WHERE (p.class = 3 AND SCHEMA_NAME(p.major_id) IN (N'Credito', N'Clientes', N'Ca
        OBJECT_ID(N'Credito.CreditoRevisionVoto'), OBJECT_ID(N'Catalogo.TipoRelacionCliente')))
 ORDER BY Beneficiario, Objeto, Permiso;
 
--- 11. Clasificacion de datos de los votos y version del motor.
+-- 11 y 12. Clasificacion de datos de los votos; servidor, base y version del motor.
 SELECT CONCAT(OBJECT_NAME(sc.major_id), N'.', COL_NAME(sc.major_id, sc.minor_id)) AS Columna, CONVERT(nvarchar(128), sc.label) AS Etiqueta,
        CONVERT(nvarchar(128), sc.information_type) AS TipoInformacion
 FROM sys.sensitivity_classifications sc
 WHERE sc.major_id IN (OBJECT_ID(N'Credito.CreditoAprobacion'), OBJECT_ID(N'Credito.CreditoRevisionVoto'));
-SELECT DB_NAME() AS Base, CONVERT(int, SERVERPROPERTY('EngineEdition')) AS Edicion, d.compatibility_level AS Compatibilidad
+SELECT CONVERT(nvarchar(128), @@SERVERNAME) AS Servidor, DB_NAME() AS Base, CONVERT(int, SERVERPROPERTY('EngineEdition')) AS Edicion, d.compatibility_level AS Compatibilidad
 FROM sys.databases d WHERE d.database_id = DB_ID();

@@ -2,7 +2,11 @@
 
 Reglas y configuración: [BPM-I01-niveles.md](BPM-I01-niveles.md). Guiones en `scripts/sql/bpm_i01/`, para SSMS.
 
-**Fusionar en `develop` despliega solo en `backend-dev`.** Las migraciones van antes de fusionar.
+**El ambiente vigente es `backend-dev2`.** Todo este procedimiento se hace en las bases que usa ese App Service.
+
+**Fusionar en `develop` lo despliega solo** (`develop_backend-dev2.yml`), así que las migraciones van antes. Mientras
+`develop_backend-dev.yml` siga activo, la misma fusión despliega también en `backend-dev`: si alguien lo usa y tiene
+bases distintas, necesita las mismas migraciones; si está retirado, conviene desactivar ese workflow.
 
 ## Qué cambia en cada momento
 
@@ -16,12 +20,23 @@ Reglas y configuración: [BPM-I01-niveles.md](BPM-I01-niveles.md). Guiones en `s
 La espera dura lo que se tarde en aprobar `aprobadores`. Por eso todo se prepara antes y se configura en la misma
 ventana. No se omite la exigencia mientras falta configurar: aprobaría sin el órgano que corresponde.
 
+## Precondiciones para fusionar
+
+- [ ] CI completo en verde y ponderación validada por la persona responsable de la HU.
+- [ ] Servidor y base de `backend-dev2` identificados (resultado 12 de `verificar_catalogo.sql`).
+- [ ] Catálogo contrastado sin diferencias, antes y después de las migraciones.
+- [ ] Respaldo confirmado y migraciones aplicadas y registradas.
+- [ ] Listas de aprobadores acordadas en cada cooperativa, con una segunda persona disponible para aprobarlas.
+- [ ] `RevisionesDeHoy = 0` en todas las entidades.
+
 ## 1. Días antes
 
 1. Ejecutar `verificar_catalogo.sql` y contrastar el resultado con la línea base. Ante una diferencia, detenerse.
 2. Ejecutar `diagnosticar_operaciones.sql`. Usar el resultado 4 para armar la lista de aprobadores.
 3. Acordar por escrito, en cada cooperativa: personas, nivel, ponderación, órgano, y tope y sustento de la Gerencia.
    - Al menos tantas personas del Consejo como firmas se pidan (`FirmasSobreMaximo` para lo que supera la última banda).
+   - Quien se declare del Consejo o de la Gerencia debe constar vigente en el registro de órganos de gobierno
+     (GOB-I01). El sistema todavía no lo contrasta: se comprueba a mano y se anota en el motivo del cambio.
    - Cada persona necesita usuario activo y el rol que permite aprobar créditos. Figurar en la lista no concede el rol.
 4. Dejar listos los cuerpos de `aprobadores` y, si cambian, de `niveles` y `escalamientos`. Revisarlos entre dos
    personas: **una versión que rige desde hoy no se corrige hasta mañana** (`VIGENCIA_SOLAPADA`).
@@ -31,8 +46,8 @@ ventana. No se omite la exigencia mientras falta configurar: aprobaría sin el �
 1. Respaldo o punto de restauración confirmado.
 2. En una ventana nueva de SSMS sobre CooperativaDB:
    `EXEC sys.sp_set_session_context N'migration_database', N'CooperativaDB';`
-3. En esa misma ventana, completas y en orden: `202612310900_bpm_i01_niveles_configuracion.up.sql` y
-   `202612310910_bpm_i01_voto_motivos.up.sql`. Cada una es una transacción y se puede repetir.
+3. En esa misma ventana, completas y en orden: `202612311000_bpm_i01_niveles_configuracion.up.sql` y
+   `202612311010_bpm_i01_voto_motivos.up.sql`. Cada una es una transacción y se puede repetir.
 4. Repetir `verificar_catalogo.sql`: diez clases, tres columnas nuevas en ambas tablas de votos, dos tipos de vínculo,
    los mismos permisos y predicados activos.
 5. Registrarlas en la bitácora según [E0-01](E0-01-migraciones.md).
