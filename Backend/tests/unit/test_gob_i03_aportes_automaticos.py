@@ -760,6 +760,39 @@ def test_la_solicitud_de_credito_se_rechaza_con_el_motivo(monkeypatch):
     assert de_producto.call_args.args[1:3] == (CLIENTE, 13)
 
 
+@pytest.mark.parametrize("cargo", ["Vocal", "Representante"])
+def test_un_cargo_exige_el_aporte_minimo_y_dice_cuanto_falta(monkeypatch, cargo):
+    monkeypatch.setattr(requisitos.general, "valor", lambda *_: Decimal(100))
+    total = Mock(return_value=(Decimal("99.99"), HOY))
+    monkeypatch.setattr(requisitos, "_aportes", total)
+    with pytest.raises(HTTPException) as error:
+        requisitos.exigir_para_cargo(MagicMock(), CLIENTE, cargo, HOY)
+    assert error.value.status_code == 422
+    assert _codigo(error.value) == "REQUISITO_APORTES_NO_CUMPLIDO"
+    assert cast(Any, error.value.detail)["bloqueos"] == [
+        "Requiere USD 100.00 en aportes y tiene USD 99.99."
+    ]
+    total.return_value = (Decimal(100), HOY)
+    requisitos.exigir_para_cargo(MagicMock(), CLIENTE, cargo, HOY)
+
+
+@pytest.mark.parametrize("cargo", ["Gerente", "GerenteSubrogante", "Secretario"])
+def test_los_cargos_que_no_son_de_socios_no_exigen_aportes(monkeypatch, cargo):
+    valor = Mock()
+    monkeypatch.setattr(requisitos.general, "valor", valor)
+    requisitos.exigir_para_cargo(MagicMock(), CLIENTE, cargo, HOY)
+    valor.assert_not_called()
+
+
+def test_sin_minimo_vigente_no_se_exige_pero_un_valor_danado_si_detiene(monkeypatch):
+    valor = Mock(side_effect=HTTPException(404))
+    monkeypatch.setattr(requisitos.general, "valor", valor)
+    requisitos.exigir_para_cargo(MagicMock(), CLIENTE, "Vocal", HOY)
+    valor.side_effect = HTTPException(422)
+    with pytest.raises(HTTPException):
+        requisitos.exigir_para_cargo(MagicMock(), CLIENTE, "Vocal", HOY)
+
+
 def test_sqlite_acepta_las_fechas_de_los_modelos(motor):
     """Evita un falso verde: las fechas se comparan como fechas y no como texto suelto."""
     id_ = _activa(motor)

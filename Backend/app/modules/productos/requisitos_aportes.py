@@ -1,26 +1,32 @@
-"""GOB-I03 · Aportación mínima y antigüedad para pedir un producto (#1028).
+"""GOB-I03 · Aportación mínima y antigüedad para productos y cargos (#1028).
 
 Los requisitos son restricciones del subproducto (`ProductoRestriccion`), con su vigencia y
-su aprobación. `faltantes` no depende del producto: sirve también para los cargos cuando
-existan los consejos (GOB-I01); todavía nadie la llama con ese fin.
+su aprobación. El mínimo para ocupar un cargo es un parámetro de la entidad, también con
+vigencia y aprobación; sin valor vigente no se exige.
 """
 
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Final
 
+from fastapi import HTTPException
 from sqlalchemy import Connection, Date, DateTime, Numeric, column, func, or_, select
 from sqlalchemy.sql.expression import TableClause
 
+from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.database.entidad import id_actual
 from app.modules.clientes.habilitacion import dia_ecuador
+from app.modules.parametros import general
 from app.modules.productos import repository as repo
 
 APORTE_MINIMO: Final = "APORTE_MINIMO"
 ANTIGUEDAD: Final = "ANTIGUEDAD_APORTES_DIAS"
 TIPOS: Final = frozenset({APORTE_MINIMO, ANTIGUEDAD})
 CERTIFICADOS: Final = "APO001-STD"
+MINIMO_CARGOS: Final = "GOB_APORTE_MINIMO_CARGOS"
+# Los que se eligen entre socios. El gerente y el secretario pueden no serlo
+CARGOS_DE_SOCIOS: Final = frozenset({"Representante", "Vocal"})
 
 _CUENTA = TableClause(
     "Cuenta",
@@ -143,6 +149,29 @@ def de_producto(
         repo.restricciones_vigentes(conn, id_subproducto, fecha, "ELEGIBILIDAD")
     )
     return faltantes(conn, id_cliente, fecha, minimo=minimo, dias=dias)
+
+
+def exigir_para_cargo(
+    conn: Connection, id_cliente: int, cargo: str, fecha: date
+) -> None:
+    """422 si el cliente no llega hoy al aporte mínimo del cargo. La antigüedad la
+    comprueba cada órgano (GOB-I01)."""
+    if cargo not in CARGOS_DE_SOCIOS:
+        return
+    try:
+        minimo = general.valor(conn, MINIMO_CARGOS, fecha)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        return
+    motivos = faltantes(conn, id_cliente, fecha, minimo=Decimal(str(minimo)), dias=None)
+    if motivos:
+        raise problema(
+            422,
+            "REQUISITO_APORTES_NO_CUMPLIDO",
+            "El cliente no cumple los aportes que exige el cargo.",
+            bloqueos=[m.detalle for m in motivos],
+        )
 
 
 def productos_restringidos(

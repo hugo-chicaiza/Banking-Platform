@@ -35,6 +35,7 @@ __all__ = ["_EN_CI", "pytestmark"]
 
 _ORGANOS = "cooperativa/202612310900_gob_i01_organos"
 _EVENTOS = "seguridad/202612310910_gob_i01_eventos"
+_APORTE_CARGOS = "cooperativa/202612311603_gob_i03_aporte_minimo_cargos"
 _TABLAS = ("DignidadGobierno", "MiembroGobierno", "OrganoGobierno")
 HOY = date(2026, 12, 30)
 API = "/api/v1/organizacion/gobierno"
@@ -51,6 +52,7 @@ _PERMISOS_AJENOS = """
     GRANT SELECT ON SCHEMA::Clientes TO multientidad_aplicacion;
     GRANT SELECT ON SCHEMA::Cuentas TO multientidad_aplicacion;
     GRANT SELECT ON SCHEMA::ProductosFinancieros TO multientidad_aplicacion;
+    GRANT SELECT ON SCHEMA::Parametros TO multientidad_aplicacion;
     GRANT INSERT ON Auditoria.EventoPendiente TO multientidad_aplicacion;
 """
 _ENT = (
@@ -64,7 +66,18 @@ _ESQUEMA = f"""
         Apellidos varchar(250), RazonSocial varchar(250), Identificacion varchar(20),
         PRIMARY KEY (IdCliente, IdEntidad));
     CREATE TABLE Cuentas.Cuenta({_ENT}, IdCuenta int IDENTITY PRIMARY KEY, IdCliente int,
-        IdSubProducto int, Estado varchar(18), FechaActivacion datetime2 NULL);
+        IdSubProducto int, Estado varchar(18), FechaActivacion datetime2 NULL,
+        Saldo decimal(18,2) NOT NULL DEFAULT 0);
+    CREATE TABLE Parametros.Parametro(IdParametro int IDENTITY PRIMARY KEY,
+        Clave varchar(60) COLLATE Latin1_General_100_BIN2 UNIQUE, Modulo varchar(30),
+        Descripcion nvarchar(250), TipoDato varchar(10), Unidad varchar(15),
+        ValorMinimo decimal(18,4), ValorMaximo decimal(18,4), ValoresPermitidos nvarchar(2000),
+        EsSensible bit NOT NULL, AdmiteAgencia bit NOT NULL DEFAULT 0,
+        Estado char(1) NOT NULL DEFAULT 'A');
+    CREATE TABLE Parametros.ParametroValor({_ENT}, IdParametroValor int IDENTITY PRIMARY KEY,
+        IdParametro int REFERENCES Parametros.Parametro(IdParametro), IdAgencia char(3),
+        Valor nvarchar(500), VigenciaDesde date, VigenciaHasta date,
+        Estado char(1) NOT NULL DEFAULT 'A');
     CREATE TABLE Cuentas.RedencionAportes({_ENT}, IdCuenta int, MontoNeto decimal(18,2),
         MontoPagado decimal(18,2));
     CREATE TABLE ProductosFinancieros.SubProducto(IdSubProducto int, IdProducto int,
@@ -122,6 +135,7 @@ def motor():
                     "ProductosFinancieros",
                     "Organizacion",
                     "Auditoria",
+                    "Parametros",
                 ):
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(_ROL)
@@ -140,6 +154,7 @@ def motor():
                     "Clientes": ("Cliente",),
                     "Cuentas": ("Cuenta", "RedencionAportes"),
                     "Organizacion": ("Agencia",),
+                    "Parametros": ("ParametroValor",),
                 }
                 archivos = rls.politicas(
                     {"esquema": e, "tabla": t, "grupo": "Propia", "tipo": "smallint"}
@@ -153,7 +168,7 @@ def motor():
                 _sql(motor, _SIEMBRA.format(e=numero, n=_CLIENTES), numero)
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
-                for ruta in (_ORGANOS, _EVENTOS):
+                for ruta in (_ORGANOS, _EVENTOS, _APORTE_CARGOS):
                     _migrar(motor, ruta, paso)
                 assert _existentes(motor) == (set(_TABLAS) if paso == "up" else set())
             yield motor
@@ -175,7 +190,8 @@ def _limpio(motor, monkeypatch):
             "IdMiembroOrigen = NULL, IdMiembroCierre = NULL, CompletaPeriodo = 1, "
             "FechaRegistro = '20200101', FechaEleccion = NULL, VigenteDesde = '20200101', FechaFin = '20200101', "
             "FechaCese = '20200101'; DELETE Organizacion.MiembroGobierno; "
-            "DELETE Organizacion.OrganoGobierno; DELETE Auditoria.EventoPendiente",
+            "DELETE Organizacion.OrganoGobierno; DELETE Auditoria.EventoPendiente; "
+            "DELETE Parametros.ParametroValor; UPDATE Cuentas.Cuenta SET Saldo = 0",
             numero,
         )
     yield
@@ -305,6 +321,60 @@ def test_la_consulta_a_una_fecha_devuelve_los_vigentes_de_esa_entidad(motor, una
     }
     [ajeno] = otra.ver()["miembros"]
     assert ajeno["nombre"] == "Persona2 Entidad2"
+
+
+def _exigir_aporte(motor, desde: str, numero: int = 1) -> None:
+    _sql(
+        motor,
+        "INSERT Parametros.ParametroValor (IdParametro, Valor, VigenciaDesde) "
+        f"SELECT IdParametro, '100.00', '{desde}' FROM Parametros.Parametro "
+        "WHERE Clave = 'GOB_APORTE_MINIMO_CARGOS'",
+        numero,
+    )
+
+
+def _aportar(motor, cliente: int, saldo: str) -> None:
+    _sql(
+        motor, f"UPDATE Cuentas.Cuenta SET Saldo = {saldo} WHERE IdCliente = {cliente}"
+    )
+
+
+def test_sin_el_aporte_minimo_no_recibe_el_cargo_y_ve_el_motivo(motor):
+    # Con los permisos de la aplicación, no con los del administrador
+    una = Cooperativa(motor, como=APLICACION)
+    adm = una.organo()
+    una.miembro(adm, 1, "2026-03-10")  # sin mínimo programado no se exige
+    _exigir_aporte(motor, "2026-01-01")
+    _aportar(motor, 2, "99.99")
+    error = una.miembro(adm, 2, "2026-03-10", 422)
+    assert error["code"] == "REQUISITO_APORTES_NO_CUMPLIDO"
+    assert error["bloqueos"] == ["Requiere USD 100.00 en aportes y tiene USD 99.99."]
+    assert _vigentes(una.ver()) == {(1, "Vigente")}
+    _aportar(motor, 2, "100.00")
+    una.miembro(adm, 2, "2026-03-10")
+    # Un período anterior es un hecho ocurrido, y el mínimo es solo de esa cooperativa
+    una.anterior(adm, 3, 2018)
+    otra = Cooperativa(motor, 2, como=APLICACION)
+    otra.miembro(otra.organo(), 3, "2026-03-10")
+
+
+def test_el_aporte_se_vuelve_a_comprobar_al_anotar_el_registro(motor, una):
+    adm = una.organo()
+    _exigir_aporte(motor, "2026-01-01")
+    _aportar(motor, 1, "100.00")
+    m = una.miembro(adm, 1, "2026-03-10", fechaRegistro=None)["miembro"]
+    _aportar(motor, 1, "50.00")
+    ruta = f"/miembros/{m['idMiembro']}/registro"
+    cuerpo = {"fechaRegistro": "2026-03-20", "version": m["version"]}
+    error = una.post(ruta, 422, **cuerpo)
+    assert error["code"] == "REQUISITO_APORTES_NO_CUMPLIDO"
+    _aportar(motor, 1, "100.00")
+    assert una.pedir("POST", ruta, json=cuerpo).status_code == 200
+
+
+def test_un_minimo_futuro_todavia_no_se_exige(motor, una):
+    _exigir_aporte(motor, "2027-01-01")
+    una.miembro(una.organo(), 1, "2026-03-10")
 
 
 # --- Aislamiento, permisos y auditoría -------------------------------------------------

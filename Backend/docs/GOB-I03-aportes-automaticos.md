@@ -31,7 +31,14 @@ El reverso es la operación `CTA-REVERSAR-APORTE` de la cola de aprobaciones: de
 
 `APORTE_MINIMO` (monto) y `ANTIGUEDAD_APORTES_DIAS` (días) son tipos de `ProductoRestriccion`: se programan y aprueban como los demás. Se exigen al abrir una cuenta y al registrar una solicitud de crédito (422 `REQUISITO_APORTES_NO_CUMPLIDO`, con el detalle en `bloqueos`). La antigüedad se cuenta desde la primera cuenta de certificados que siga abierta.
 
-Pendiente: los cargos. `requisitos_aportes.faltantes` ya los evalúa, pero nadie la llama hasta que existan los consejos (GOB-I01).
+## Requisito por cargo
+
+`GOB_APORTE_MINIMO_CARGOS` (parámetro sensible, en USD) es el aporte que debe tener quien sea representante o vocal, principal o suplente. Es el mismo para todos y nace sin valor: no se exige hasta que la entidad programe el suyo.
+
+- Se comprueba con los aportes de hoy al dar de alta y otra vez al anotar el registro. Si no alcanza, responde 422 `REQUISITO_APORTES_NO_CUMPLIDO` con el detalle en `bloqueos`.
+- No se exige a gerentes ni al secretario que no es vocal, ni a un período anterior.
+- El suplente que asume por un cese no se vuelve a comprobar, y retirar aportes no quita el cargo.
+- La antigüedad de los cargos la comprueba GOB-I01.
 
 ## Despliegue
 
@@ -39,6 +46,7 @@ Va después de GOB-I02. Aplique las migraciones antes que el código:
 
 1. `cooperativa/202612311600_gob_i03_aportes_automaticos`
 2. `cooperativa/202612311601_gob_i03_requisitos_aportes`
-3. `seguridad/202612311602_gob_i03_tarea_eventos`
+3. `cooperativa/202612311603_gob_i03_aporte_minimo_cargos`
+4. `seguridad/202612311602_gob_i03_tarea_eventos`
 
 La tarea nace inactiva. Para encenderla, apruebe antes la plantilla `APORTE_DESDE_AHORRO` en cada entidad y ponga `Sistema.Tarea.Estado = 'A'`.
