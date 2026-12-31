@@ -64,6 +64,7 @@ from app.modules.sistema.lotes.router import router as lotes_router
 from app.modules.sistema.router import router as sistema_router
 from app.modules.tarjetas.router import router as tarjetas_router
 from app.modules.transacciones.router import router as transacciones_router
+from app.modules.verificacion.router import router as verificacion_router
 
 settings = get_settings()
 is_prod = settings.app_env == "production"
@@ -165,6 +166,7 @@ app.include_router(organizacion_router, prefix=API_V1)
 app.include_router(organigrama_router, prefix=API_V1)
 app.include_router(gobierno_router, prefix=API_V1)
 app.include_router(institucion_router, prefix=API_V1)
+app.include_router(verificacion_router, prefix=API_V1)
 app.include_router(parametros_router, prefix=API_V1)
 app.include_router(plataforma_router, prefix=API_V1)
 app.include_router(modulos_router, prefix=API_V1)

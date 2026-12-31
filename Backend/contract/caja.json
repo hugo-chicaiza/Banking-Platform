@@ -49,6 +49,123 @@
         "title": "AplicacionPago",
         "type": "object"
       },
+      "AporteVentanilla": {
+        "additionalProperties": false,
+        "description": "GOB-I02: el servidor decide el motivo; si el cajero lo envía, debe coincidir.",
+        "properties": {
+          "declaracionOrigenFondos": {
+            "anyOf": [
+              {
+                "maxLength": 250,
+                "minLength": 5,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declaracionorigenfondos"
+          },
+          "depositante": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DepositanteVentanilla"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desglose": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/app__modules__caja__schemas__Desglose"
+                },
+                "maxItems": 30,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desglose"
+          },
+          "idCuenta": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Idcuenta",
+            "type": "integer"
+          },
+          "monto": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
+              }
+            ],
+            "title": "Monto"
+          },
+          "motivo": {
+            "anyOf": [
+              {
+                "enum": [
+                  "NS",
+                  "CA"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tabla 33 de la SEPS: NS primer aporte del cliente, CA aumento.",
+            "title": "Motivo"
+          },
+          "observacion": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observacion"
+          },
+          "piezas": {
+            "description": "Series de los billetes cuya denominación exige registrarlas según CAJ_SERIES_DENOMINACIONES (ver denominacionesConSerie de la prevalidación). Se validan y registran en la misma transacción.",
+            "items": {
+              "$ref": "#/components/schemas/SeriesBilletesRequest"
+            },
+            "maxItems": 30,
+            "title": "Piezas",
+            "type": "array"
+          },
+          "registroUnico": {
+            "maxLength": 12,
+            "minLength": 12,
+            "pattern": "^[A-Za-z0-9]{12}$",
+            "title": "Registrounico",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idCuenta",
+          "monto",
+          "registroUnico"
+        ],
+        "title": "AporteVentanilla",
+        "type": "object"
+      },
       "Atencion": {
         "additionalProperties": false,
         "properties": {
@@ -401,6 +518,24 @@
         "title": "CampoFicha",
         "type": "object"
       },
+      "CertificadoComprobante": {
+        "properties": {
+          "idCertificado": {
+            "title": "Idcertificado",
+            "type": "integer"
+          },
+          "numero": {
+            "title": "Numero",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idCertificado",
+          "numero"
+        ],
+        "title": "CertificadoComprobante",
+        "type": "object"
+      },
       "CertificadosVentanilla": {
         "description": "E7-10: lo que el cajero necesita del resumen E6-09, sin la liquidación ni deudas.",
         "properties": {
@@ -425,6 +560,10 @@
             "description": "Tope individual menos el saldo de aportes. Nulo si el capital social contable cierre no está disponible: el aporte se rechazará con CAPITAL_SOCIAL_NO_DISPONIBLE.",
             "title": "Montoadicionalpermitido"
           },
+          "motivo": {
+            "$ref": "#/components/schemas/MotivoAporteVentanilla",
+            "description": "Motivo que corresponde al próximo aporte (tabla 33 de la SEPS)."
+          },
           "redencionPorPagar": {
             "anyOf": [
               {
@@ -441,13 +580,25 @@
           "estado",
           "minimoPrimerAporte",
           "montoAdicionalPermitido",
-          "redencionPorPagar"
+          "redencionPorPagar",
+          "motivo"
         ],
         "title": "CertificadosVentanilla",
         "type": "object"
       },
       "Comprobante": {
         "properties": {
+          "certificado": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CertificadoComprobante"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Certificado emitido por el aporte (GOB-I02)."
+          },
           "codigoRespuesta": {
             "title": "Codigorespuesta",
             "type": "string"
@@ -1806,6 +1957,28 @@
         "title": "JornadaOpen",
         "type": "object"
       },
+      "MotivoAporteVentanilla": {
+        "properties": {
+          "codigo": {
+            "enum": [
+              "NS",
+              "CA"
+            ],
+            "title": "Codigo",
+            "type": "string"
+          },
+          "nombre": {
+            "title": "Nombre",
+            "type": "string"
+          }
+        },
+        "required": [
+          "codigo",
+          "nombre"
+        ],
+        "title": "MotivoAporteVentanilla",
+        "type": "object"
+      },
       "MovimientoCaja": {
         "properties": {
           "codigoTipoMovimiento": {
@@ -2950,6 +3123,16 @@
             ],
             "title": "Comentario"
           },
+          "delegante": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Responsable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "despues": {
             "additionalProperties": true,
             "title": "Despues",
@@ -2992,6 +3175,17 @@
               }
             ],
             "title": "Idagencia"
+          },
+          "idEncargo": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idencargo"
           },
           "idObjetivo": {
             "title": "Idobjetivo",
@@ -12649,7 +12843,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DepositoVentanilla"
+                "$ref": "#/components/schemas/AporteVentanilla"
               }
             }
           },

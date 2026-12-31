@@ -597,6 +597,15 @@ class DepositoVentanilla(OperacionVentanilla):
         return self
 
 
+class AporteVentanilla(DepositoVentanilla):
+    """GOB-I02: el servidor decide el motivo; si el cajero lo envía, debe coincidir."""
+
+    motivo: Literal["NS", "CA"] | None = Field(
+        default=None,
+        description="Tabla 33 de la SEPS: NS primer aporte del cliente, CA aumento.",
+    )
+
+
 class RetiroVentanilla(OperacionVentanilla):
     id_cliente_presentante: IdInt | None = None
     tipo_documento_verificado: CodigoTipoDocumento | None = Field(
@@ -713,6 +722,11 @@ class RedencionPorPagar(CamelModel):
     )
 
 
+class MotivoAporteVentanilla(CamelModel):
+    codigo: Literal["NS", "CA"]
+    nombre: str
+
+
 class CertificadosVentanilla(CamelModel):
     """E7-10: lo que el cajero necesita del resumen E6-09, sin la liquidación ni deudas."""
 
@@ -728,6 +742,9 @@ class CertificadosVentanilla(CamelModel):
     )
     redencion_por_pagar: RedencionPorPagar | None = Field(
         description="Redención aprobada con importe autorizado por pagar en efectivo."
+    )
+    motivo: MotivoAporteVentanilla = Field(
+        description="Motivo que corresponde al próximo aporte (tabla 33 de la SEPS)."
     )
 
 
@@ -782,6 +799,7 @@ CAMPOS_OPCIONALES_HUELLA = (
     "declaracion_origen_fondos",
     "tipo_documento_verificado",
     "numero_documento_verificado",
+    "motivo",
 )
 
 
@@ -797,6 +815,11 @@ def peticion_estable(datos: OperacionVentanilla) -> dict:
 class SeriesRegistradas(CamelModel):
     id_denominacion: int
     cantidad: int = Field(description="Series registradas de esa denominación.")
+
+
+class CertificadoComprobante(CamelModel):
+    id_certificado: int
+    numero: str
 
 
 class Comprobante(CamelModel):
@@ -849,4 +872,9 @@ class Comprobante(CamelModel):
             "Depósito aceptado que deja la ventanilla sobre su límite: "
             "monto a devolver a la bóveda."
         ),
+    )
+    certificado: CertificadoComprobante | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description="Certificado emitido por el aporte (GOB-I02).",
     )

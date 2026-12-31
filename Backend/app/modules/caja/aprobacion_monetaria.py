@@ -14,6 +14,7 @@ from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.caja.schemas import (
+    AporteVentanilla,
     DepositoVentanilla,
     OperacionVentanilla,
     RetiroVentanilla,
@@ -273,7 +274,7 @@ class Monetaria:
                 usuario,
                 actor.id_interno,
                 jornada,
-                DepositoVentanilla.model_validate(contenido["peticion"]),
+                AporteVentanilla.model_validate(contenido["peticion"]),
                 contenido["ip"],
                 dependencias_aporte(DependenciasNoConfiguradas()),
                 id_solicitud_aprobada=id_solicitud,

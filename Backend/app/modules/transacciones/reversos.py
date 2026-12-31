@@ -26,6 +26,7 @@ from app.modules.caja.transferencias import ENVIO as TRANSFERENCIA
 from app.modules.catalogos.motivos_reverso import nombre_vigente
 from app.modules.contabilidad.asientos import reversar_asientos_transaccion
 from app.modules.contabilidad.service import ahora_ecuador, fijar_fecha_contable
+from app.modules.cuentas import certificados_libro as libro
 from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones import service
@@ -653,6 +654,8 @@ class Reverso:
         _confirmar_estado_original(conn, original["IdTransaccion"])
         if cuenta_activada is not None:
             _restaurar_apertura(conn, cuenta_activada, actor.id_interno)
+        if original["TipoTransaccion"] == APORTE:
+            libro.anular(conn, original["IdTransaccion"], espejo)
         # TRX_REVERSO_APLICADO identifica a quien aprueba. La regla E8-09
         # REVERSOS_CAJERO_DIA cuenta este evento por el operador que lo pidió.
         encolar(

@@ -1,5 +1,6 @@
 """E6-09: topes, aprobación y reserva de redenciones de certificados."""
 
+import logging
 import re
 from calendar import monthrange
 from dataclasses import dataclass
@@ -15,20 +16,27 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.security import audit
 from app.core.security.auth import Usuario
+from app.core.trazabilidad import log_evento
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import repository as clientes_repo
 from app.modules.clientes import service as clientes_service
 from app.modules.contabilidad import libros
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.cuentas import aportes_repository as repo
+from app.modules.cuentas import certificados_libro as libro
 from app.modules.cuentas.certificados import SolicitudRedencion, asignar_tope_anual
 from app.modules.parametros import general
+
+logger = logging.getLogger(__name__)
 
 CODIGO = "CTA-LIQUIDAR-APORTES"
 TIPO = "Cuenta"
 ROLES = frozenset({"ASESOR", "ADMIN"})
 CENTAVO = Decimal("0.01")
 CERO = Decimal("0.00")
+# K-CTB-108: el tope individual configurado nunca vale más que esto
+TOPE_INDIVIDUAL_MAXIMO = Decimal(5)
+MotivoAporte = Literal["NS", "CA"]
 Causa = Literal["RetiroVoluntario", "Exclusion", "Fallecimiento", "PerdidaPersonalidad"]
 
 
@@ -82,6 +90,14 @@ class DistribucionAgencia(CamelModel):
     pagado: Decimal
 
 
+class CapitalSocial(CamelModel):
+    """K-SOC-03 y K-SOC-04: capital a la fecha contable frente al mínimo."""
+
+    capital: Decimal | None
+    minimo: Decimal
+    estado: Literal["SUFICIENTE", "BAJO_MINIMO", "EXENTO", "SIN_DATOS"]
+
+
 class ControlAnualRedenciones(CamelModel):
     anio: int
     fecha_contable: date
@@ -98,11 +114,18 @@ class ControlAnualRedenciones(CamelModel):
     saldo_por_asignar: Decimal | None
     distribucion_por_agencia: list[DistribucionAgencia]
     bloqueos: list[BloqueoRedencion]
+    capital_social: CapitalSocial | None = Field(
+        default=None,
+        description="Nulo si la entidad aún no tiene configurado el capital mínimo.",
+    )
 
 
 class ResumenCertificados(CamelModel):
     estado: str
     saldo_aportes: Decimal
+    total_aportes_cliente: Decimal = Field(
+        description="Aportes del cliente en todas sus cuentas; el tope se mide sobre este total."
+    )
     minimo_primer_aporte: Decimal
     tope_individual: Decimal | None
     monto_adicional_permitido: Decimal | None
@@ -168,7 +191,38 @@ def _tope(conn: Connection, fecha: date, *, anual: bool) -> Decimal | None:
     clave = (
         "CTA_REDENCION_TOPE_ANUAL_PORCENTAJE" if anual else "CTA_APORTE_TOPE_PORCENTAJE"
     )
-    return _calcular_tope(capital, _porcentaje(conn, clave, fecha))
+    porcentaje = _porcentaje(conn, clave, fecha)
+    if not anual:
+        porcentaje = min(porcentaje, TOPE_INDIVIDUAL_MAXIMO)
+    return _calcular_tope(capital, porcentaje)
+
+
+def capital_social(conn: Connection, fecha: date) -> CapitalSocial | None:
+    try:
+        minimo = general.valor(conn, "CTA_CAPITAL_SOCIAL_MINIMO", fecha)
+        exento = general.valor(conn, "CTA_CAPITAL_MINIMO_EXENTO", fecha)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return None
+    if not isinstance(minimo, Decimal) or type(exento) is not bool:
+        raise problema(
+            503, "PARAMETRO_INVALIDO", "La configuración del capital no es válida."
+        )
+    capital = _capital_referencia(conn, fecha, None)
+    if capital is None:
+        return CapitalSocial(capital=None, minimo=minimo, estado="SIN_DATOS")
+    if capital >= minimo:
+        return CapitalSocial(capital=capital, minimo=minimo, estado="SUFICIENTE")
+    if exento:
+        return CapitalSocial(capital=capital, minimo=minimo, estado="EXENTO")
+    log_evento(logger, "CTA_CAPITAL_BAJO_MINIMO", nivel=logging.WARNING)
+    return CapitalSocial(capital=capital, minimo=minimo, estado="BAJO_MINIMO")
+
+
+def motivo_aporte(total_cliente: Decimal) -> MotivoAporte:
+    """Tabla 33 de la SEPS: NS si el cliente aún no tiene aportes, CA si los aumenta."""
+    return "NS" if total_cliente <= CERO else "CA"
 
 
 def _deudas(conn: Connection, cliente: int) -> Decimal:
@@ -208,6 +262,7 @@ def resumen(conn: Connection, id_cuenta: int, agencia: str) -> ResumenCertificad
     cuenta = repo.cuenta(conn, id_cuenta, agencia)
     fecha = fecha_contable(conn)
     tope = _tope(conn, fecha, anual=False)
+    total = repo.total_aportes_cliente(conn, cuenta["IdCliente"])
     fila = repo.redencion(conn, id_cuenta)
     liquidacion = None
     bloqueos: list[BloqueoRedencion] = []
@@ -241,12 +296,13 @@ def resumen(conn: Connection, id_cuenta: int, agencia: str) -> ResumenCertificad
     return ResumenCertificados(
         estado=cuenta["Estado"],
         saldo_aportes=cuenta["Saldo"],
+        total_aportes_cliente=total,
         minimo_primer_aporte=cuenta["MontoAperturaAplicado"] or CERO,
         tope_individual=tope,
         monto_adicional_permitido=(
             None
             if tope is None
-            else max(CERO, tope - cuenta["Saldo"])
+            else max(CERO, tope - total)
             if fila is None and cuenta["Estado"] in {"Activa", "PendienteDeposito"}
             else CERO
         ),
@@ -256,14 +312,21 @@ def resumen(conn: Connection, id_cuenta: int, agencia: str) -> ResumenCertificad
     )
 
 
+@dataclass(frozen=True)
+class AporteValidado:
+    cliente: int
+    motivo: MotivoAporte
+
+
 def validar_aporte(
     conn: Connection,
     id_cuenta: int,
     agencia: str,
     monto: Decimal,
     fecha: date,
-) -> None:
-    """Bloquea la cuenta hasta que el consumidor confirme aporte, asiento y auditoría."""
+) -> AporteValidado:
+    """Bloquea al cliente y la cuenta hasta que el consumidor confirme aporte, asiento y
+    auditoría. El tope suma todas las cuentas de certificados del cliente."""
     cuenta = repo.cuenta(conn, id_cuenta, agencia, bloquear_titular=True)
     if (
         not isinstance(monto, Decimal)
@@ -290,7 +353,8 @@ def validar_aporte(
             "CAPITAL_SOCIAL_NO_DISPONIBLE",
             "No se puede verificar el capital social al cierre.",
         )
-    disponible = max(CERO, tope - cuenta["Saldo"])
+    total = repo.total_aportes_cliente(conn, cuenta["IdCliente"])
+    disponible = max(CERO, tope - total)
     if monto > disponible:
         raise problema(
             422,
@@ -305,6 +369,7 @@ def validar_aporte(
         raise problema(
             422, "MONTO_BAJO_APERTURA", "El primer aporte no alcanza el mínimo."
         )
+    return AporteValidado(cuenta["IdCliente"], motivo_aporte(total))
 
 
 def preparar_aporte(
@@ -317,14 +382,14 @@ def preparar_aporte(
     usuario: Usuario,
     actor: int,
     ip: str,
-) -> None:
+) -> AporteValidado:
     """Contrato de Cuentas para E7-10. El productor confirma el movimiento y el asiento."""
     if not conn.in_transaction():
         raise RuntimeError("El aporte requiere la transacción monetaria activa.")
     from app.modules.cuentas.service import activar_si_corresponde
 
     try:
-        validar_aporte(conn, id_cuenta, agencia, monto, fecha)
+        validado = validar_aporte(conn, id_cuenta, agencia, monto, fecha)
     except HTTPException as error:
         if (
             isinstance(error.detail, dict)
@@ -346,6 +411,7 @@ def preparar_aporte(
             )
         raise
     activar_si_corresponde(conn, id_cuenta, monto, actor)
+    return validado
 
 
 def _validar_redencion(
@@ -581,6 +647,7 @@ def control_anual(conn: Connection, fecha: date) -> ControlAnualRedenciones:
         saldo_por_asignar=max(CERO, tope - asignado) if tope is not None else None,
         distribucion_por_agencia=distribucion,
         bloqueos=bloqueos,
+        capital_social=capital_social(conn, fecha),
     )
 
 
@@ -712,6 +779,9 @@ def confirmar_pago(conn: Connection, pago: PagoRedencion, id_transaccion: int) -
         pago.anio,
         sujeto_a_tope=pago.sujeto_a_tope,
     )
+    fila = repo.redencion(conn, pago.cuenta)
+    if fila is not None and fila["MontoPagado"] >= fila["MontoNeto"]:
+        libro.redimir(conn, pago.cuenta, fila["Causa"], id_transaccion)
 
 
 OPERACION = Operacion(
