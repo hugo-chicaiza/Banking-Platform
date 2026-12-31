@@ -4,15 +4,17 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, StringConstraints, ValidationError
+from pydantic import ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import Connection, Engine, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.database.db import get_engine
+from app.core.database.entidad import actual
 from app.core.pdf import DocumentoPdf, institucion_actual
 from app.core.security.cuentas import enmascarar_cuenta
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.catalogos import propios
 from app.modules.clientes import service as clientes_service
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.cuentas import intereses, repository
@@ -21,6 +23,7 @@ CODIGO = "CTA-CERRAR"
 TIPO = "Cuenta"
 PERMISO_APROBACION = "cuentas:aprobar"
 ROLES = frozenset({"ASESOR", "ADMIN"})
+CATALOGO_MOTIVOS = "motivos-cierre"
 _TERMINALES_TARJETA = ("Anulada", "Cancelada", "Cerrada", "Vencida")
 
 
@@ -29,6 +32,13 @@ class SolicitarCierre(CamelModel):
     motivo: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
     ]
+
+
+class SolicitarCierreCatalogado(SolicitarCierre):
+    codigo_motivo: (
+        Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")]
+        | None
+    ) = None
 
 
 class VerificacionCierre(CamelModel):
@@ -42,6 +52,18 @@ class ListaCierre(CamelModel):
     puede_cerrar: bool
     puede_liquidar_intereses: bool = False
     verificaciones: list[VerificacionCierre]
+    motivos: list[propios.OpcionPropia] = Field(default_factory=list)
+
+
+def motivos_disponibles(conn: Connection, fecha: date) -> list[propios.OpcionPropia]:
+    if actual() is None or not conn.scalar(
+        text("""
+        SELECT CASE WHEN OBJECT_ID(N'Catalogo.DefinicionEntidad', N'U') IS NOT NULL
+            AND OBJECT_ID(N'Catalogo.ValorEntidad', N'U') IS NOT NULL THEN 1 ELSE 0 END
+    """)
+    ):
+        return []
+    return propios.opciones_vigentes(conn, CATALOGO_MOTIVOS, fecha)
 
 
 def _verificacion(codigo: str, cumple: bool | None, detalle: str) -> VerificacionCierre:
@@ -283,7 +305,7 @@ class Cierre:
         self, conn: Connection, objetivo: Objetivo, contenido: dict, hoy: date
     ) -> Plan:
         try:
-            datos = SolicitarCierre.model_validate(contenido)
+            datos = SolicitarCierreCatalogado.model_validate(contenido)
         except ValidationError:
             raise problema(
                 422, "CONTENIDO_INVALIDO", "Indique el motivo del cierre."
@@ -302,8 +324,20 @@ class Cierre:
                 bloqueos=_impedimentos(lista),
             )
         cuenta = _cuenta(conn, int(objetivo.id), _agencia(objetivo))
+        if datos.codigo_motivo is not None:
+            opciones = propios.opciones_vigentes(
+                conn, CATALOGO_MOTIVOS, hoy, codigo=datos.codigo_motivo
+            )
+            if len(opciones) != 1:
+                raise problema(
+                    409,
+                    "MOTIVO_CIERRE_NO_VIGENTE",
+                    "Selecciona un motivo de cierre vigente.",
+                )
+            datos.motivo = opciones[0].nombre
+            datos.codigo_motivo = opciones[0].codigo
         return Plan(
-            datos.model_dump(mode="json", by_alias=True),
+            datos.model_dump(mode="json", by_alias=True, exclude_none=True),
             {"estado": cuenta["Estado"]},
             {"estado": "Cerrada"},
             _version(cuenta),
@@ -318,17 +352,23 @@ class Cierre:
         id_solicitud: int,
     ) -> None:
         try:
-            SolicitarCierre.model_validate(contenido)
+            datos = SolicitarCierreCatalogado.model_validate(contenido)
         except ValidationError:
             raise problema(
                 422, "CONTENIDO_INVALIDO", "Indique el motivo del cierre."
             ) from None
+        catalogado = (
+            {"motivo_catalogado": datos.motivo}
+            if datos.codigo_motivo is not None
+            else {}
+        )
         cerrar(
             conn,
             int(objetivo.id),
             _agencia(objetivo),
             aprobador(objetivo, id_solicitud, CODIGO),
             id_solicitud,
+            **catalogado,
         )
 
 
@@ -369,6 +409,8 @@ def cerrar(
     agencia: str,
     aprobador: int,
     id_solicitud: int,
+    *,
+    motivo_catalogado: str | None = None,
 ) -> None:
     contabilidad.bloquear_contabilizacion(conn)
     cuenta = _cuenta(conn, id_cuenta, agencia, bloquear=True)
@@ -391,13 +433,15 @@ def cerrar(
     conn.execute(
         text("""
             INSERT Cuentas.CuentaEvento
-                (IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,Detalle,RealizadoPor,IdAgencia)
-            VALUES (:cuenta,'Cierre',:anterior,'Cerrada',:detalle,:aprobador,:agencia)
+                (IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,Detalle,IdSolicitud,RealizadoPor,IdAgencia)
+            VALUES (:cuenta,'Cierre',:anterior,'Cerrada',:detalle,:solicitud,:aprobador,:agencia)
         """),
         {
             "cuenta": id_cuenta,
             "anterior": cuenta["Estado"],
-            "detalle": f"Cierre aprobado (solicitud {id_solicitud})",
+            "detalle": motivo_catalogado
+            or f"Cierre aprobado (solicitud {id_solicitud})",
+            "solicitud": id_solicitud,
             "aprobador": aprobador,
             "agencia": agencia,
         },

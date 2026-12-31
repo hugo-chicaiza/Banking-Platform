@@ -334,9 +334,59 @@ def test_aplicacion_cierra_bajo_bloqueo_y_audita_al_aprobador(monkeypatch):
         "cuenta": 501,
         "anterior": "Activa",
         "detalle": "Cierre aprobado (solicitud 15)",
+        "solicitud": 15,
         "aprobador": 88,
         "agencia": "001",
     }
+
+
+def test_motivo_propio_congela_etiqueta_oficial_y_rechaza_codigo_no_vigente(
+    monkeypatch,
+):
+    conn = Mock(spec=Connection)
+    objetivo = Objetivo("Cuenta", "501", "001")
+    fecha = date(2026, 12, 31)
+    datos = {"motivo": "Texto de entrada", "codigoMotivo": "TRASLADO"}
+    monkeypatch.setattr(cierre, "get_engine", Mock())
+    monkeypatch.setattr(cierre, "_cuenta", Mock(return_value=_cuenta()))
+    monkeypatch.setattr(
+        cierre,
+        "lista_cierre",
+        Mock(
+            return_value=cierre.ListaCierre(
+                id_cuenta=501,
+                puede_cerrar=True,
+                verificaciones=[],
+            )
+        ),
+    )
+    opciones = Mock(
+        return_value=[
+            cierre.propios.OpcionPropia(codigo="TRASLADO", nombre="Traslado de cuenta")
+        ]
+    )
+    monkeypatch.setattr(cierre.propios, "opciones_vigentes", opciones)
+
+    plan = cierre.Cierre().preparar(conn, objetivo, datos, fecha)
+    assert plan.contenido == {
+        "codigoMotivo": "TRASLADO",
+        "motivo": "Traslado de cuenta",
+    }
+    opciones.assert_called_once_with(conn, "motivos-cierre", fecha, codigo="TRASLADO")
+
+    opciones.return_value = []
+    with pytest.raises(HTTPException) as error:
+        cierre.Cierre().preparar(conn, objetivo, datos, fecha)
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == "MOTIVO_CIERRE_NO_VIGENTE"
+
+    monkeypatch.setattr(cierre, "aprobador", Mock(return_value=88))
+    ejecutar = Mock()
+    monkeypatch.setattr(cierre, "cerrar", ejecutar)
+    cierre.Cierre().aplicar(conn, objetivo, plan.contenido, "asesor", 15)
+    ejecutar.assert_called_once_with(
+        conn, 501, "001", 88, 15, motivo_catalogado="Traslado de cuenta"
+    )
 
 
 def test_aplicacion_acredita_aprobacion_de_la_misma_agencia(monkeypatch):
