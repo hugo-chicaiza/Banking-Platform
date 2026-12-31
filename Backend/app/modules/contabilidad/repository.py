@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
 
-from app.core.database.entidad import declarar_recurso
+from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
 from app.core.database.procedimientos import ejecutar_con_salidas
 
 
@@ -926,16 +926,26 @@ def periodo_abierto(conn: Connection, fecha: date) -> bool:
 def dia_cerrado(conn: Connection, id_fecha_contable: int) -> bool:
     """¿El día contable está CERRADO o EN_CIERRE?
 
-    Se llama con el applock (bloquear_contabilizacion) tomado. HOLDLOCK, como
-    periodo_abierto: un cierre que empieza espera a esta transacción. Los asientos del
-    propio cierre (Origen = 'CIERRE') los decidirá el proceso de cierre (PR 2).
+    Si ya se tomó el applock exclusivo de contabilización, el cierre también debe
+    esperar ese bloqueo de la entidad. Basta leer la clave exacta sin bloquear el
+    hueco entre cooperativas. Las consultas sin ese applock conservan HOLDLOCK.
     Mientras la migración 202611302100 no esté aplicada, no hay días cerrados.
     """
     fila = _one(
         conn,
-        """
+        f"""
+        {declarar_recurso("N'Contabilidad.ContabilizarAsiento'")}
+        DECLARE @entidad smallint = {ENTIDAD_SQL};
         IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NULL
             SELECT CAST(0 AS bit) AS cerrado;
+        ELSE IF COL_LENGTH(N'Contabilidad.CierreDiario', N'IdEntidad') IS NOT NULL
+            AND APPLOCK_MODE(N'public', @recurso, N'Transaction') = N'Exclusive'
+            EXEC sys.sp_executesql N'
+                SELECT CAST(CASE WHEN EXISTS (
+                    SELECT 1 FROM Contabilidad.CierreDiario WITH (READCOMMITTEDLOCK, FORCESEEK)
+                    WHERE IdFechaContable = @id AND IdEntidad = @entidad
+                ) THEN 1 ELSE 0 END AS bit) AS cerrado;',
+                N'@id int, @entidad smallint', :id, @entidad;
         ELSE
             SELECT CAST(CASE WHEN EXISTS (
                 SELECT 1 FROM Contabilidad.CierreDiario WITH (HOLDLOCK)

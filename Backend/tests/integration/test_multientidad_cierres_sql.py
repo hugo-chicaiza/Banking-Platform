@@ -184,8 +184,11 @@ def test_la_caja_y_la_boveda_de_b_no_cuentan_en_el_cierre_de_a(motor):
         assert fin_de_dia.bovedas_descuadradas(b, "001") == [{"Id": 1}]
 
 
-def test_cerrar_el_dia_y_el_mes_de_a_no_cambia_nada_de_b(motor):
-    with _en(motor, 1) as a:
+@pytest.mark.parametrize(("entidad_cierra", "entidad_abierta"), [(1, 2), (2, 1)])
+def test_cerrar_el_dia_y_el_mes_de_a_no_cambia_nada_de_b(
+    motor, entidad_cierra, entidad_abierta
+):
+    with _en(motor, entidad_cierra) as a:
         contabilidad.bloquear_contabilizacion(a)
         diario.insertar_cierre(
             a,
@@ -197,18 +200,29 @@ def test_cerrar_el_dia_y_el_mes_de_a_no_cambia_nada_de_b(motor):
                 "total_creditos": 0,
             },
         )
+        # El cierre sigue excluyendo a otras transacciones de su cooperativa.
+        with _en(motor, entidad_cierra) as otra:
+            assert (
+                otra.exec_driver_sql("""
+                DECLARE @entidad smallint=CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad'));
+                DECLARE @recurso nvarchar(255)=CONCAT(N'Contabilidad.ContabilizarAsiento',
+                    CASE WHEN @entidad<>1 THEN CONCAT(N':',@entidad) END);
+                SELECT APPLOCK_TEST(N'public', @recurso, N'Exclusive', N'Transaction');
+            """).scalar_one()
+                == 0
+            )
         # Con el cierre de A sin confirmar, B toma su propio bloqueo sin esperar
-        with _en(motor, 2) as b:
+        with _en(motor, entidad_abierta) as b:
             b.exec_driver_sql("SET LOCK_TIMEOUT 2000")
             contabilidad.bloquear_contabilizacion(b)
             assert not contabilidad.dia_cerrado(b, 1)
             assert contabilidad.periodo_abierto(b, _DIA)
-    with _en(motor, 1) as a:
+    with _en(motor, entidad_cierra) as a:
         mensual.cerrar_periodo(a, 2026, 1, 7)
-    with _en(motor, 1) as a:
+    with _en(motor, entidad_cierra) as a:
         assert contabilidad.dia_cerrado(a, 1)
         assert not contabilidad.periodo_abierto(a, _DIA)
-    with _en(motor, 2) as b:
+    with _en(motor, entidad_abierta) as b:
         assert not contabilidad.dia_cerrado(b, 1)
         assert contabilidad.periodo_abierto(b, _DIA)
         assert diario.ultimo_cerrado(b) is None
