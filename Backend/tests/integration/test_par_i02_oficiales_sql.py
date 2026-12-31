@@ -114,7 +114,9 @@ def test_denominaciones_con_vigencia_preservan_aprobaciones_e_historico(
             conn, [1, 2, 3], solo_activas=True
         ) == {1: Decimal("10.00")}
         assert caja_repository.valores_denominaciones(conn, [2]) == {2: Decimal("5.00")}
-        assert atm_repository.denominacion(conn, 3)["estado"] == "I"
+        denominacion_programada = atm_repository.denominacion(conn, 3)
+        assert denominacion_programada is not None
+        assert denominacion_programada["estado"] == "I"
         assert boveda_repository.denominaciones(conn, [2])[2]["valor"] == Decimal(
             "5.00"
         )
