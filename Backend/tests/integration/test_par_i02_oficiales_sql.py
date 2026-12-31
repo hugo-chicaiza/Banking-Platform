@@ -6,6 +6,7 @@ from contextlib import closing, nullcontext
 from csv import DictReader
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from uuid import uuid4
@@ -21,13 +22,20 @@ from app.core.api.middleware import TraceIdMiddleware
 from app.core.database.db import cooperativa
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import audit, plataforma
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.atm import terminales_repository as atm_repository
+from app.modules.boveda import repository as boveda_repository
+from app.modules.caja import repository as caja_repository
 from app.modules.catalogos import (
     administracion,
+    aprobacion,
     clases_documento_cliente,
+    denominaciones,
     instituciones_financieras,
     motivos_operativos,
     oficiales,
     tipos_direccion,
+    tipos_retencion,
     vigencia_ubicaciones,
 )
 from app.modules.catalogos import (
@@ -37,6 +45,7 @@ from app.modules.catalogos.router import router as catalogos_router
 from app.modules.clientes import repository as clientes_repository
 from app.modules.cuentas import estado_operativo
 from app.modules.organizacion import repository as organizacion_repository
+from app.modules.parametros.denominaciones_serie import billetes_activos
 from app.modules.tarjetas import repository as tarjetas_repository
 from scripts.generar_aislamiento import _base, politicas
 from scripts.preparar_profesiones_par_i02 import FUENTE as FUENTE_CES
@@ -53,6 +62,154 @@ MIGRACION = (
     / "migrations/cooperativa/202612281750_par_i02_ediciones_oficiales"
 )
 _OPCIONES_DINAMICAS = administracion._opciones_dinamicas
+
+
+def test_denominaciones_con_vigencia_preservan_aprobaciones_e_historico(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    migracion = MIGRACION.with_name(
+        "202612302030_par_i02_vigencia_denominaciones.up.sql"
+    ).read_text(encoding="utf-8")
+    fecha = date(2026, 12, 30)
+    monkeypatch.setattr(denominaciones, "hoy", lambda: fecha)
+    aprobador = aprobacion.CatalogoConAprobacion("denominaciones")
+    existente = Objetivo("Denominacion", "2", None)
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.Denominacion (
+                IdDenominacion int IDENTITY PRIMARY KEY,
+                TipoPieza varchar(10) NOT NULL, Valor decimal(9,2) NOT NULL,
+                Descripcion nvarchar(50) NOT NULL, Estado char(1) NOT NULL DEFAULT 'A',
+                UNIQUE (TipoPieza,Valor)
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                N'SCHEMA', N'Catalogo', N'TABLE', N'Denominacion';
+            INSERT Catalogo.Denominacion(TipoPieza,Valor,Descripcion)
+            VALUES ('Billete',10,N'Vigente'),('Billete',5,N'Existente');
+            DECLARE @base sysname=DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+        """)
+        version_previa = aprobador.version(conn, existente)
+        conn.exec_driver_sql(migracion)
+        conn.exec_driver_sql(migracion)
+        assert aprobador.version(conn, existente) == version_previa
+
+        editar = {"accion": "editar", "cuerpo": {"vigenciaHasta": "2026-12-29"}}
+        aprobador.aplicar(conn, existente, editar, "qa", 1)
+        assert aprobador.version(conn, existente) != version_previa
+        alta = {
+            "accion": "crear",
+            "cuerpo": {
+                "tipoPieza": "Billete",
+                "valor": "20.00",
+                "descripcion": "Programado",
+                "vigenciaDesde": "2026-12-31",
+            },
+        }
+        nueva = Objetivo("Denominacion", "nuevo-Billete-20.00", None)
+        voto = aprobador.preparar(conn, nueva, alta, fecha)
+        assert voto.contenido["cuerpo"]["vigenciaDesde"] == "2026-12-31"
+        aprobador.aplicar(conn, nueva, voto.contenido, "qa", 2)
+
+        assert caja_repository.valores_denominaciones(
+            conn, [1, 2, 3], solo_activas=True
+        ) == {1: Decimal("10.00")}
+        assert caja_repository.valores_denominaciones(conn, [2]) == {2: Decimal("5.00")}
+        denominacion_programada = atm_repository.denominacion(conn, 3)
+        assert denominacion_programada is not None
+        assert denominacion_programada["estado"] == "I"
+        denominacion_existente = atm_repository.denominacion(
+            conn, 2, validar_vigencia=False
+        )
+        assert denominacion_existente is not None
+        assert denominacion_existente["estado"] == "A"
+        assert boveda_repository.denominaciones(conn, [2])[2]["valor"] == Decimal(
+            "5.00"
+        )
+        assert (
+            boveda_repository.denominaciones(conn, [2], validar_vigencia=False)[2][
+                "estado"
+            ]
+            == "A"
+        )
+        assert billetes_activos(conn, frozenset(map(Decimal, [5, 10, 20]))) == {
+            1: Decimal("10.00")
+        }
+
+    simular_sesion(app_catalogos_vigencia, usuario_con_roles("ASESOR"))
+    with TestClient(app_catalogos_vigencia) as http:
+        respuesta = http.get("/catalogos/denominaciones")
+        assert respuesta.status_code == 200, respuesta.json()
+        assert [fila["idDenominacion"] for fila in respuesta.json()] == [1]
+
+
+def test_retenciones_futuras_excluidas_en_http_y_en_operaciones(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    migracion = MIGRACION.with_name(
+        "202612302010_par_i02_vigencia_tipos_retencion.up.sql"
+    ).read_text(encoding="utf-8")
+    monkeypatch.setattr(tipos_retencion, "hoy", lambda: date(2026, 12, 30))
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.TipoRetencion (
+                Codigo varchar(20) NOT NULL PRIMARY KEY,
+                Nombre nvarchar(60) NOT NULL, Estado char(1) NOT NULL
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                N'SCHEMA', N'Catalogo', N'TABLE', N'TipoRetencion';
+            INSERT Catalogo.TipoRetencion VALUES
+                ('OrdenJudicial', N'Orden judicial', 'A'),
+                ('GarantiaCredito', N'Garantía de crédito', 'A'),
+                ('Administrativa', N'Administrativa', 'A');
+            DECLARE @base sysname=DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+        """)
+        assert len(tipos_retencion.listar(conn)) == 3
+        conn.exec_driver_sql(migracion)
+        conn.exec_driver_sql(migracion)
+
+    app = app_catalogos_vigencia
+    ruta = "/catalogos/administracion/tipos-retencion"
+    inicio = {"vigenciaDesde": "2026-12-31"}
+    admin = usuario_con_roles("ADMIN")
+    with TestClient(app) as cliente:
+        simular_sesion(app, replace(admin, id_interno=2))
+        assert cliente.patch(f"{ruta}/GarantiaCredito", json=inicio).status_code == 403
+
+        simular_sesion(app, replace(admin, id_interno=1))
+        futura = cliente.patch(f"{ruta}/GarantiaCredito", json=inicio)
+        vencida = cliente.patch(
+            f"{ruta}/Administrativa", json={"vigenciaHasta": "2026-12-29"}
+        )
+        assert futura.status_code == 200, futura.json()
+        assert vencida.status_code == 200, vencida.json()
+        trazas = {futura.headers["x-request-id"], vencida.headers["x-request-id"]}
+        assert futura.json()["vigenciaDesde"] == "2026-12-31"
+        assert vencida.json()["vigenciaHasta"] == "2026-12-29"
+
+        simular_sesion(app, usuario_con_roles("ASESOR"))
+        respuesta = cliente.get("/catalogos/tipos-retencion")
+        assert respuesta.status_code == 200, respuesta.json()
+        assert respuesta.json() == [
+            {"codigo": "OrdenJudicial", "nombre": "Orden judicial"}
+        ]
+
+    with motor_oficial.begin() as conn:
+        catalogo = administracion._catalogo("tipos-retencion", conn)
+        assert "vigenciaDesde" in catalogo.editables
+        assert len(administracion.listar(conn, "tipos-retencion")) == 3
+        tipos_retencion.exigir_seleccionable(conn, "OrdenJudicial")
+        for tipo in ("GarantiaCredito", "Administrativa"):
+            with pytest.raises(HTTPException) as error:
+                tipos_retencion.exigir_seleccionable(conn, tipo)
+            assert error.value.status_code == 422
+        eventos = conn.exec_driver_sql(
+            "SELECT Contenido FROM Auditoria.EventoPendiente"
+        )
+        assert {
+            json.loads(evento)["correlacion"] for evento in eventos.scalars()
+        } == trazas
 
 
 def test_amortizacion_con_vigencia_excluye_futuros_y_preserva_administracion(

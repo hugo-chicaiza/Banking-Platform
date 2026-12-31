@@ -84,7 +84,9 @@ def mundo(monkeypatch):
             estado.terminal.update(estado=e),
         ),
     )
-    monkeypatch.setattr(r, "denominacion", lambda c, i: estado.denominacion)
+    monkeypatch.setattr(
+        r, "denominacion", lambda c, i, *, validar_vigencia: estado.denominacion
+    )
     monkeypatch.setattr(r, "gaveta", lambda c, a, n: estado.gaveta)
     monkeypatch.setattr(
         r,

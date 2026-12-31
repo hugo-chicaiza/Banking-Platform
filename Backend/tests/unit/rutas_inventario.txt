@@ -193,6 +193,7 @@ entidad GET /api/v1/catalogos/tipos-documento
 plataforma POST /api/v1/catalogos/tipos-documento
 plataforma PATCH /api/v1/catalogos/tipos-documento/{codigo}
 entidad GET /api/v1/catalogos/tipos-movimiento-caja
+entidad GET /api/v1/catalogos/tipos-retencion
 entidad POST /api/v1/clientes
 entidad POST /api/v1/clientes/alta-temporal
 entidad GET /api/v1/clientes/alta-temporal/clases
