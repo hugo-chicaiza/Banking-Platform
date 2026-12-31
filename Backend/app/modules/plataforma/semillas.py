@@ -530,7 +530,8 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
     "cooperativa": {
         "Sistema": (
             "ArchivoDefinicion ArchivoProgramacion Lote LoteFila "
-            "Absorcion AbsorcionEquivalencia AbsorcionNumero AbsorcionCuadre"
+            "Absorcion AbsorcionEquivalencia AbsorcionNumero AbsorcionCuadre "
+            "AbsorcionCarga"
         ),
         "ATM": (
             "ATM CuadreATM Gaveta GavetaMovimiento LiquidacionRed PartidaRed "

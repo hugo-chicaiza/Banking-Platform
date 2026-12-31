@@ -193,6 +193,11 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
         "202612302200_par_i09_absorcion",
         "SELECT CASE WHEN OBJECT_ID(N'Sistema.Absorcion') IS NULL THEN 0 ELSE 1 END",
     ),
+    (
+        "cooperativa",
+        "202612302300_par_i09_carga",
+        "SELECT CASE WHEN OBJECT_ID(N'Sistema.AbsorcionCarga') IS NULL THEN 0 ELSE 1 END",
+    ),
 )
 
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles
@@ -1505,8 +1510,9 @@ class Ensayo:
         self._aparte("criterios AIS", "scripts.probar_criterios_ais")
 
     def lotes(self) -> None:
-        """Carga, rechazo, reproceso y no repetición (PAR-I08)."""
+        """Carga, rechazo, reproceso y no repetición (PAR-I08) y absorción (PAR-I09)."""
         self._aparte("lotes", "scripts.probar_lotes")
+        self._aparte("absorción", "scripts.probar_absorcion")
 
     def _aparte(self, que: str, modulo: str) -> None:
         """Proceso aparte: simula WorkOS en memoria. Solo se publican sus líneas
