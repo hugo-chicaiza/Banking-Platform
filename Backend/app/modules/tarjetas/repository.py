@@ -435,6 +435,30 @@ def motivo_estado(conn: Connection, codigo: str) -> dict[str, Any] | None:
     )
 
 
+def motivos_estado_vigentes(conn: Connection, fecha: date) -> list[str]:
+    if not vigencias.instalada(conn, "Catalogo.MotivoEstadoTarjeta"):
+        return list(
+            conn.execute(
+                text("""
+            SELECT Codigo FROM Catalogo.MotivoEstadoTarjeta
+            WHERE Estado='A' ORDER BY Codigo
+        """)
+            ).scalars()
+        )
+    return list(
+        conn.execute(
+            text("""
+        SELECT Codigo FROM Catalogo.MotivoEstadoTarjeta
+        WHERE Estado='A'
+          AND (VigenciaDesde IS NULL OR VigenciaDesde <= :fecha)
+          AND (VigenciaHasta IS NULL OR VigenciaHasta >= :fecha)
+        ORDER BY Codigo
+    """),
+            {"fecha": fecha},
+        ).scalars()
+    )
+
+
 def ultimo_bloqueo(conn: Connection, id_tarjeta: int) -> dict[str, Any] | None:
     return _one(
         conn,
