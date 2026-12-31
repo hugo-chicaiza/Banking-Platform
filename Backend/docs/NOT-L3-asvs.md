@@ -56,8 +56,8 @@ de archivos sin uso, que trabaja por lotes de 200. El despacho de avisos corre a
 | 5.4.1 | cumple | `unit/test_notificaciones_plantillas.py::test_el_nombre_del_adjunto_no_lleva_ruta_y_conserva_la_extension` |
 | 5.4.2 | cumple | `unit/test_pdf.py::test_nombre_de_archivo_seguro`<br>`unit/test_documentos.py::test_enlace_de_descarga` |
 | 5.4.3 | cumple | `unit/test_notificaciones_plantillas.py::test_un_adjunto_pasa_por_el_antivirus` |
-| 6.3.5 | pendiente | En curso en #2185 |
-| 6.3.7 | pendiente | En curso en #2185 |
+| 6.3.5 | pendiente | `unit/test_eventos_proveedor.py`, `integration/test_eventos_avisos_sql.py`. Falta la prueba en QA con WorkOS (#2185) |
+| 6.3.7 | pendiente | `unit/test_eventos_proveedor.py`, `integration/test_eventos_avisos_sql.py`. Falta la prueba en QA con WorkOS (#2185) |
 | 8.2.1 | cumple | `unit/test_autorizacion.py::test_tabla_de_roles_cubre_todas_las_rutas_protegidas`<br>`unit/test_autorizacion.py::test_rol_fuera_de_la_tarea_recibe_403` |
 | 8.2.2 | cumple | `unit/test_alertas_negocio.py::test_una_alerta_ajena_responde_igual_que_una_que_no_existe`<br>`unit/test_alertas_atencion.py::test_solo_su_responsable_la_atiende`<br>`unit/test_notificaciones.py::test_otra_agencia_no_ve_el_historial`<br>`unit/test_notificaciones_plantillas.py::test_otra_agencia_no_administra_plantillas`<br>`unit/test_notificaciones_plantillas.py::test_un_cliente_de_otra_entidad_no_existe` |
 | 8.2.3 | cumple | `unit/test_notificaciones.py::test_el_detalle_muestra_intentos_y_deja_constancia`<br>`unit/test_notificaciones.py::test_ninguna_escritura_del_modulo_admite_campos_de_mas` |
