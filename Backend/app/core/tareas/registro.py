@@ -101,6 +101,12 @@ def _debitar_cuota_credito() -> Conteo:
     return ejecutar()
 
 
+def _debitar_aportes() -> Conteo:
+    from app.modules.cuentas.aportes_debito import ejecutar
+
+    return ejecutar()
+
+
 def _devengar_mora_credito() -> Conteo:
     from sqlalchemy import text
 
@@ -189,6 +195,7 @@ TAREAS: dict[str, Tarea] = {
     "ATM06_RECUPERACION": Tarea("ATM06_RECUPERACION", _atm06_recuperacion),
     "SIS_VIGILANTE": Tarea("SIS_VIGILANTE", _vigilante),
     "CTA_LIBERAR_RETENCIONES": Tarea("CTA_LIBERAR_RETENCIONES", _liberar_retenciones),
+    "CTA_APORTE_AUTOMATICO": Tarea("CTA_APORTE_AUTOMATICO", _debitar_aportes),
     "CTA_INACTIVIDAD": Tarea("CTA_INACTIVIDAD", _inactividad_cuentas),
     "AUD_VERIFICAR_INTEGRIDAD": Tarea(
         "AUD_VERIFICAR_INTEGRIDAD", _verificar_integridad
@@ -240,6 +247,8 @@ CADENCIAS: dict[str, Cadencia] = {
     "CRE_DEBITO_AUTOMATICO": diaria("00:45"),
     "CRE_MORA": diaria("00:50"),
     "CRE_DEVENGO": diaria("00:55"),
+    # Despues del debito de la cuota: el aporte no le quita fondos al credito
+    "CTA_APORTE_AUTOMATICO": diaria("01:05"),
     # Despues de las de credito, que tambien contabilizan
     "CON_VERIFICAR_SALDOS": diaria("01:15"),
 }

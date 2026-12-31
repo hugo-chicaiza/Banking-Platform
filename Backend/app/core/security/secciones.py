@@ -136,6 +136,7 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", "/api/v1/clientes/{idCliente}/emails/{idEmail}/verificacion"),
         ("GET", "/api/v1/clientes/{idCliente}/evaluaciones-riesgo"),
         ("GET", "/api/v1/clientes/{idCliente}/habilitacion"),
+        ("GET", "/api/v1/clientes/{idCliente}/requisitos-aportes"),
         ("POST", "/api/v1/clientes/{idCliente}/evaluaciones-riesgo"),
         ("GET", "/api/v1/clientes/{idCliente}/evaluaciones-riesgo/estado"),
         ("POST", "/api/v1/clientes/{idCliente}/evaluaciones-riesgo/reevaluaciones"),
@@ -167,6 +168,21 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         (
             "POST",
             "/api/v1/cuentas/{idCuenta}/certificados-aportacion/{idCertificado}/copias",
+        ),
+        ("GET", "/api/v1/cuentas/{idCuenta}/aportes-automaticos"),
+        ("GET", "/api/v1/cuentas/{idCuenta}/aportes-automaticos/opciones"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/aportes-automaticos"),
+        (
+            "POST",
+            "/api/v1/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/verificacion",
+        ),
+        (
+            "POST",
+            "/api/v1/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/suspension",
+        ),
+        (
+            "POST",
+            "/api/v1/cuentas/{idCuenta}/aportes-automaticos/cobros/{idCobro}/reverso",
         ),
         ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"),
         ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes/pago-ahorro"),

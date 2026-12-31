@@ -38,6 +38,10 @@ on:
       - "Backend/app/modules/verificacion/**"
       - "Backend/tests/integration/test_gob_i02_certificados_sql.py"
       - "Backend/migrations/cooperativa/2026123012*_gob_i02_*"
+      - "Backend/app/modules/cuentas/aportes_automaticos.py"
+      - "Backend/app/modules/cuentas/aportes_debito.py"
+      - "Backend/tests/integration/test_gob_i03_aportes_sql.py"
+      - "Backend/migrations/*/2026123112*_gob_i03_*"
       - "Backend/scripts/sql/restaurar_objetos_e7_laboratorio.sql"
       - ".github/workflows/e6-concurrencia-sql.yml"
 
@@ -79,6 +83,7 @@ jobs:
           python -m pytest -q
           Backend/tests/integration/test_e6_concurrencia_sql.py
           Backend/tests/integration/test_gob_i02_certificados_sql.py
+          Backend/tests/integration/test_gob_i03_aportes_sql.py
           Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
           Backend/tests/integration/test_notificaciones_sql.py
           Backend/tests/integration/test_notificaciones_plantillas_sql.py

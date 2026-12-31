@@ -65,6 +65,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
     "cuenta": (
         "Cuenta",
         (
+            "Cuentas.AporteAutomatico",
             "Cuentas.Cuenta",
             "Cuentas.CuentaAutorizado",
             "Cuentas.CuentaEvento",

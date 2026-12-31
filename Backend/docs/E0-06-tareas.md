@@ -34,12 +34,13 @@ estuvo apagada a su hora: corren en el primer ciclo posterior (y una sola vez po
 | `APR_RESUMEN_ANTIGUAS` 00:01, `CTA_ANULAR_SIN_DEPOSITO` 00:02, `CTA_INACTIVIDAD` y `CTA_LIBERAR_RETENCIONES` 00:05 | diaria |
 | `TAR_VENCER` 00:10, `TAR_ANULAR_NO_RETIRADAS` 00:15, `CLI_*` 00:20-00:30 y 03:00 | diaria |
 | `CRE_VENCER_APROBACIONES` 00:35, `CRE_CUOTAS_VENCIDAS` 00:40, `CRE_DEBITO_AUTOMATICO` 00:45, `CRE_MORA` 00:50, `CRE_DEVENGO` 00:55 | diaria |
-| `AUD_VERIFICAR_INTEGRIDAD` 01:00, `CON_VERIFICAR_SALDOS` 01:15 | diaria |
+| `AUD_VERIFICAR_INTEGRIDAD` 01:00, `CTA_APORTE_AUTOMATICO` 01:05, `CON_VERIFICAR_SALDOS` 01:15 | diaria |
 | `AUD_ARCHIVAR` 1 de enero 02:00 | anual |
 
 Casos especiales: `ATM06_RECUPERACION` solo se planifica con `ATM_PIN_RECOVERY_ENABLED` encendido (`registro.CONDICIONES`).
 Las `CRE_*` nacen inactivas (`Estado = 'I'`); el planificador las corre cuando se activan. `CRE_MORA` exige antes
 `CRE_DEBITO_AUTOMATICO` sin errores si esta activa.
+`CTA_APORTE_AUTOMATICO` tambien nace inactiva y exige antes su plantilla contable ([GOB-I03](GOB-I03-aportes-automaticos.md)).
 `NOT_DESPACHAR` tambien nace inactiva. Sin ella cada aviso se envia al confirmar la operacion, con sus reintentos y canal
 alterno durante 20 s como maximo; lo que quede pendiente (rondas posteriores, cobranza fuera de horario o un reinicio a
 mitad del envio) espera a que se active.

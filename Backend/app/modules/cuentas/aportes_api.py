@@ -1,5 +1,6 @@
 """Rutas de certificados sujetas a las funciones existentes de Cuentas y Contabilidad."""
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Path, Request, Response
@@ -25,7 +26,13 @@ from app.core.security.operador import (
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.cuentas import aportes, aportes_pago, certificados_libro
+from app.modules.cuentas import (
+    aportes,
+    aportes_automaticos,
+    aportes_debito,
+    aportes_pago,
+    certificados_libro,
+)
 from app.modules.parametros.service import hoy
 
 router = APIRouter(
@@ -196,6 +203,162 @@ def pagar_en_ahorro(
             ip,
             auditoria,
         )
+
+
+IdAporte = Annotated[int, Path(gt=0, le=2**53 - 1)]
+_Verificadores = ("SUPERVISOR", "ADMIN")
+_Suspenden = ("ASESOR", "SUPERVISOR", "ADMIN")
+
+
+@router.get(
+    "/cuentas/{idCuenta}/aportes-automaticos",
+    operation_id="CTAAportesAutomaticos",
+    openapi_extra={"x-roles": list(_Lectores)},
+)
+def consultar_aportes_automaticos(
+    idCuenta: IdCuenta, usuario: Lector, conn: Db, response: Response
+) -> aportes_automaticos.AportesAutomaticos:
+    """Autorizaciones de la cuenta y sus últimos cobros, con el motivo de los no cobrados."""
+    response.headers["Cache-Control"] = "no-store"
+    return aportes_automaticos.consultar(
+        conn, idCuenta, exigir_agencia(usuario), usuario.interno(), hoy()
+    )
+
+
+@router.get(
+    "/cuentas/{idCuenta}/aportes-automaticos/opciones",
+    operation_id="CTAAporteAutomaticoOpciones",
+    openapi_extra={"x-roles": sorted(aportes.ROLES)},
+)
+def opciones_aporte_automatico(
+    idCuenta: IdCuenta, usuario: Solicitante, conn: Db, response: Response
+) -> aportes_automaticos.OpcionesAporte:
+    """Ahorros, créditos y documentos del cliente que admite una autorización nueva."""
+    response.headers["Cache-Control"] = "no-store"
+    return aportes_automaticos.opciones(conn, idCuenta, exigir_agencia(usuario))
+
+
+@router.post(
+    "/cuentas/{idCuenta}/aportes-automaticos",
+    operation_id="CTAAporteAutomaticoRegistrar",
+    status_code=201,
+    openapi_extra={"x-roles": sorted(aportes.ROLES)},
+)
+def registrar_aporte_automatico(
+    idCuenta: IdCuenta,
+    datos: aportes_automaticos.NuevaAutorizacion,
+    usuario: Solicitante,
+    conn: Db,
+    interno: IdInterno,
+    request: Request,
+) -> aportes_automaticos.AutorizacionCreada:
+    """Queda pendiente hasta que otra persona verifique el documento firmado."""
+    id_ = aportes_automaticos.registrar(
+        conn,
+        usuario,
+        exigir_id_interno(interno),
+        exigir_agencia(usuario),
+        idCuenta,
+        datos,
+        hoy(),
+        ip_cliente(request.scope),
+    )
+    return aportes_automaticos.AutorizacionCreada(id_aporte_automatico=id_)
+
+
+@router.post(
+    "/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/verificacion",
+    operation_id="CTAAporteAutomaticoVerificar",
+    status_code=204,
+    openapi_extra={"x-roles": list(_Verificadores)},
+)
+def verificar_aporte_automatico(
+    idCuenta: IdCuenta,
+    idAporte: IdAporte,
+    datos: aportes_automaticos.Verificacion,
+    usuario: Annotated[Usuario, Depends(require_roles(*_Verificadores))],
+    conn: Db,
+    interno: IdInterno,
+    request: Request,
+) -> Response:
+    aportes_automaticos.verificar(
+        conn,
+        usuario,
+        exigir_id_interno(interno),
+        exigir_agencia(usuario),
+        idCuenta,
+        idAporte,
+        datos,
+        hoy(),
+        datetime.now(UTC),
+        ip_cliente(request.scope),
+    )
+    return Response(status_code=204)
+
+
+@router.post(
+    "/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/suspension",
+    operation_id="CTAAporteAutomaticoSuspender",
+    status_code=204,
+    openapi_extra={"x-roles": list(_Suspenden)},
+)
+def suspender_aporte_automatico(
+    idCuenta: IdCuenta,
+    idAporte: IdAporte,
+    datos: aportes_automaticos.Suspension,
+    usuario: Annotated[Usuario, Depends(require_roles(*_Suspenden))],
+    conn: Db,
+    interno: IdInterno,
+    request: Request,
+) -> Response:
+    """Rige de inmediato. Para reanudar se registra otra autorización."""
+    aportes_automaticos.suspender(
+        conn,
+        usuario,
+        exigir_id_interno(interno),
+        exigir_agencia(usuario),
+        idCuenta,
+        idAporte,
+        datos,
+        datetime.now(UTC),
+        ip_cliente(request.scope),
+    )
+    return Response(status_code=204)
+
+
+@router.post(
+    "/cuentas/{idCuenta}/aportes-automaticos/cobros/{idCobro}/reverso",
+    operation_id="CTAAporteAutomaticoReversar",
+    status_code=202,
+    openapi_extra={"x-roles": sorted(aportes.ROLES)},
+)
+def solicitar_reverso_aporte(
+    idCuenta: IdCuenta,
+    idCobro: IdAporte,
+    datos: aportes_debito.SolicitarReverso,
+    usuario: Solicitante,
+    conn: Db,
+    request: Request,
+    actor: aprobaciones.Actual,
+    cola: aprobaciones.Cola,
+) -> SolicitudAceptada:
+    """Otra persona lo aprueba. Devuelve el dinero a ahorros y anula el certificado."""
+    agencia = exigir_agencia(usuario)
+    transaccion = aportes_debito.transaccion_de_cobro(conn, idCuenta, idCobro, agencia)
+    propuesta = aportes_debito.PropuestaReversoAporte(
+        motivo=datos.motivo,
+        organizacion=actor.organizacion,
+        ip=ip_cliente(request.scope) or "",
+    )
+    id_ = cola.solicitar(
+        actor,
+        aportes_debito.CODIGO_REVERSO,
+        Objetivo(aportes_debito.OBJETIVO, str(transaccion), agencia),
+        propuesta.model_dump(mode="json"),
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_)
 
 
 @router_contabilidad.post(

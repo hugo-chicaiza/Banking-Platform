@@ -243,6 +243,7 @@ entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo
 entidad GET /api/v1/clientes/{idCliente}/evaluaciones-riesgo/estado
 entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo/reevaluaciones
 entidad GET /api/v1/clientes/{idCliente}/habilitacion
+entidad GET /api/v1/clientes/{idCliente}/requisitos-aportes
 entidad GET /api/v1/clientes/{idCliente}/historial
 entidad GET /api/v1/clientes/{idCliente}/perfil
 entidad GET /api/v1/clientes/{idCliente}/relaciones/firmantes
@@ -382,6 +383,12 @@ entidad POST /api/v1/cuentas/busqueda
 entidad GET /api/v1/cuentas/catalogos/motivos-bloqueo
 entidad GET /api/v1/cuentas/{idCuenta}
 entidad POST /api/v1/cuentas/{idCuenta}/anulacion
+entidad GET /api/v1/cuentas/{idCuenta}/aportes-automaticos
+entidad POST /api/v1/cuentas/{idCuenta}/aportes-automaticos
+entidad POST /api/v1/cuentas/{idCuenta}/aportes-automaticos/cobros/{idCobro}/reverso
+entidad GET /api/v1/cuentas/{idCuenta}/aportes-automaticos/opciones
+entidad POST /api/v1/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/suspension
+entidad POST /api/v1/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/verificacion
 entidad GET /api/v1/cuentas/{idCuenta}/autorizados
 entidad POST /api/v1/cuentas/{idCuenta}/autorizados
 entidad POST /api/v1/cuentas/{idCuenta}/autorizados/{idAut}/fin

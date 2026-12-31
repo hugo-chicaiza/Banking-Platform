@@ -105,6 +105,7 @@ from app.modules.clientes.visibilidad import (
     puede_ver_direcciones,
 )
 from app.modules.parametros.service import hoy
+from app.modules.productos import requisitos_aportes
 
 
 def _sin_cache(response: Response) -> None:
@@ -1007,6 +1008,20 @@ def solicitar_reevaluacion_riesgo(
 )
 def consultar_habilitacion(idCliente: int, conn: Db) -> HabilitacionCliente:
     return cliente_habilitado(conn, idCliente, hoy())
+
+
+@_riesgo_router.get(
+    "/{idCliente}/requisitos-aportes",
+    operation_id="CLIRequisitosAportes",
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "AUDITOR", "ADMIN"))],
+    openapi_extra={"x-roles": ["ASESOR", "SUPERVISOR", "AUDITOR", "ADMIN"]},
+)
+def consultar_requisitos_aportes(
+    idCliente: int, conn: Db
+) -> list[requisitos_aportes.ProductoRestringido]:
+    """Productos que el cliente todavía no puede pedir por aportes o antigüedad."""
+    return requisitos_aportes.productos_restringidos(conn, idCliente, hoy())
 
 
 _edicion_router = APIRouter(
