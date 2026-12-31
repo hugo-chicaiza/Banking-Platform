@@ -336,6 +336,7 @@ entidad POST /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/person
 entidad POST /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion/desafio
 entidad PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales
 entidad PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales
+entidad GET /api/v1/creditos/niveles-aprobacion
 entidad GET /api/v1/creditos/parametros-politica
 entidad PUT /api/v1/creditos/parametros-politica/{clave}
 entidad GET /api/v1/creditos/refinanciaciones/pendientes

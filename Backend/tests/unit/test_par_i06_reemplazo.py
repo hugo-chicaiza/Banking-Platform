@@ -19,6 +19,7 @@ from app.modules.caja import dotaciones
 from app.modules.creditos import refinanciacion_api, solicitudes_api
 from app.modules.parametros import service as parametros
 from app.modules.seguridad import funciones, funciones_catalogo
+from tests.niveles_credito import fijar
 from tests.sesion import simular_sesion, usuario_con_roles
 from tests.unit.test_par_i06_encargos import (
     ACTORES,
@@ -269,12 +270,15 @@ def test_la_decision_de_refinanciacion_deja_el_delegante(monkeypatch):
     assert eventos[0]["cambios"]["encargos"] == [{"idEncargo": 1}]
 
 
+_DEL_JEFE = MagicMock(delegante=MagicMock(id_interno=JEFE))
+
+
 @pytest.mark.parametrize(
     "roles,delegaciones,esperado",
     [
         (("ASESOR",), [], (1, 0)),
-        (("ASESOR",), [object()], (1, 1)),  # suma lo del jefe sin perder lo suyo
-        (("CAJERO",), [object()], (0, 1)),
+        (("ASESOR",), [_DEL_JEFE], (1, 1)),  # suma lo del jefe sin perder lo suyo
+        (("CAJERO",), [_DEL_JEFE], (0, 1)),
     ],
 )
 def test_el_reemplazo_ve_las_solicitudes_de_credito(
@@ -292,6 +296,7 @@ def test_el_reemplazo_ve_las_solicitudes_de_credito(
         lambda: MagicMock(niveles={"APROBADOR_CREDITO": 3}),
     )
     monkeypatch.setattr(solicitudes_api.registro, "hoy", lambda: DESDE)
+    fijar(monkeypatch)
     conn = MagicMock()
     conn.execute.return_value.mappings.return_value = []
     solicitudes_api._buscar(conn, usuario(roles=roles), None, 1, 25)
