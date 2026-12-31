@@ -776,6 +776,32 @@ _CAMPOS_VIGENCIA = (
     Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
     Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
 )
+_DENOMINACIONES_VIGENCIA = replace(
+    CATALOGOS["denominaciones"],
+    campos=(*CATALOGOS["denominaciones"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT CAST(IdDenominacion AS varchar(10)) AS id, Estado AS estado,
+               TipoPieza AS tipoPieza, Valor AS valor, Descripcion AS descripcion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Denominacion
+        ORDER BY CASE TipoPieza WHEN 'Billete' THEN 0 ELSE 1 END, Valor DESC
+    """,
+    actualizar="""
+        UPDATE Catalogo.Denominacion SET
+            Descripcion = CASE WHEN :c_descripcion = 1 THEN :descripcion ELSE Descripcion END,
+            Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE IdDenominacion = TRY_CAST(:id AS int)
+    """,
+    bloquear_vigencia="""
+        SELECT CAST(IdDenominacion AS varchar(10)) AS id, Estado AS estado,
+               TipoPieza AS tipoPieza, Valor AS valor, Descripcion AS descripcion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Denominacion WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdDenominacion = TRY_CAST(:id AS int)
+    """,
+)
 _TIPOS_RETENCION_VIGENCIA = replace(
     CATALOGOS["tipos-retencion"],
     campos=(*CATALOGOS["tipos-retencion"].campos, *_CAMPOS_VIGENCIA),
@@ -1115,6 +1141,8 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        if clave == "denominaciones" and vigencias.instalada(conn, catalogo.tabla):
+            return _DENOMINACIONES_VIGENCIA
         if clave == "tipos-retencion" and vigencias.instalada(conn, catalogo.tabla):
             return _TIPOS_RETENCION_VIGENCIA
         if clave == "sistemas-amortizacion" and vigencias.instalada(
@@ -1844,6 +1872,12 @@ _DUPLICADO = re.compile(r"\((2627|2601)\)")
 _REFERENCIA = re.compile(r"\(547\)")
 
 _ALTA_CON_VIGENCIA = {
+    "denominaciones": """
+        INSERT INTO Catalogo.Denominacion
+          (TipoPieza, Valor, Descripcion, VigenciaDesde, VigenciaHasta)
+        OUTPUT CONVERT(varchar(10), inserted.IdDenominacion)
+        VALUES (:tipoPieza,:valor,:descripcion,:vigenciaDesde,:vigenciaHasta)
+    """,
     "sistemas-amortizacion": """
         INSERT INTO Catalogo.SistemaAmortizacion (Codigo,Nombre,Descripcion,VigenciaDesde,VigenciaHasta)
         OUTPUT inserted.Codigo

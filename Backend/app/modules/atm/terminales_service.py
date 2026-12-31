@@ -304,7 +304,13 @@ def configurar_gaveta(
         conn.begin(),
     ):
         _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
-        billete = repo.denominacion(conn, datos.id_denominacion)
+        existente = repo.gaveta(conn, id_atm, numero)
+        nueva_denominacion = (
+            existente is None or existente["id_denominacion"] != datos.id_denominacion
+        )
+        billete = repo.denominacion(
+            conn, datos.id_denominacion, validar_vigencia=nueva_denominacion
+        )
         if (
             billete is None
             or billete["estado"] != "A"
@@ -315,7 +321,6 @@ def configurar_gaveta(
                 "DENOMINACION_NO_VALIDA",
                 "La denominación no existe, no está activa o no es un billete.",
             )
-        existente = repo.gaveta(conn, id_atm, numero)
         config = {
             "denominacion": datos.id_denominacion,
             "capacidad": datos.capacidad,

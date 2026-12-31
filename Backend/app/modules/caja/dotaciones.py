@@ -6,7 +6,7 @@ from datetime import UTC
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario, normalizar_roles
@@ -115,12 +115,10 @@ def _boveda(conn: Connection, id_boveda: int, agencia: str) -> None:
 
 
 def _valores(conn: Connection, detalle: list[Desglose]) -> dict[str, str]:
-    consulta = text("""
-        SELECT IdDenominacion,Valor FROM Catalogo.Denominacion WITH(HOLDLOCK)
-        WHERE IdDenominacion IN :ids AND Estado='A'
-    """).bindparams(bindparam("ids", expanding=True))
-    filas = conn.execute(consulta, {"ids": [d.id_denominacion for d in detalle]})
-    valores = {str(i): format(Decimal(valor), ".2f") for i, valor in filas}
+    filas = repo.valores_denominaciones(
+        conn, [d.id_denominacion for d in detalle], solo_activas=True
+    )
+    valores = {str(i): format(Decimal(valor), ".2f") for i, valor in filas.items()}
     if len(valores) != len(detalle):
         raise problema(
             422,
