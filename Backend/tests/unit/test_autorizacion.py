@@ -1261,6 +1261,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ASESOR",
         "SUPERVISOR",
     ),
+    ("GET", "/api/v1/catalogos/canales/{id_canal}/operaciones"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
     ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/canales/{id_canal}/productos"): PERMISOS[
         "prd-consultar"
@@ -1857,6 +1862,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(motivos_reverso, "actual", lambda: Entidad(41))
     if ruta[1] in {
         "/api/v1/catalogos/canales/{id_canal}/horario",
+        "/api/v1/catalogos/canales/{id_canal}/operaciones",
         "/api/v1/catalogos/canales/{id_canal}/horario/{dia}",
         "/api/v1/catalogos/canales/{id_canal}/productos",
     }:

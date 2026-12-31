@@ -48,6 +48,7 @@ from app.modules.cuentas.schemas import (
     PageMovimientoCuenta,
     SaldoCuenta,
 )
+from app.modules.notificaciones import eventos
 from app.modules.organizacion import socios
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -928,6 +929,7 @@ def actualizar_cupo(
                 "El cupo supera el máximo del subproducto en ese canal.",
             )
         anterior = repository.bloquear_cupo_personalizado(conn, id_cuenta, id_canal)
+        previos = _cupos_efectivos(conn, id_cuenta, id_canal)
         repository.guardar_cupo_personalizado(
             conn,
             id_cuenta,
@@ -945,7 +947,7 @@ def actualizar_cupo(
             modificado_por,
         )
         efectivos = _cupos_efectivos(conn, id_cuenta, id_canal)
-        if len(efectivos) != 1:
+        if len(efectivos) != 1 or len(previos) != 1:
             raise problema(
                 503,
                 "CUPO_EFECTIVO_NO_VERIFICABLE",
@@ -973,6 +975,7 @@ def actualizar_cupo(
                 "cupoNuevo": payload.model_dump(mode="json", by_alias=True),
             },
         )
+        eventos.cupo_cambiado(conn, id_cuenta, id_canal, previos[0], resultado)
         conn.commit()
     except DBAPIError as exc:
         conn.rollback()
