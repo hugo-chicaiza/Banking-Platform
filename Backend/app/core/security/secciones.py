@@ -408,6 +408,7 @@ COMPARTIDAS = (
             "cantones/{canton}/parroquias",
             "denominaciones",
             "tipos-movimiento-caja",
+            "tipos-retencion",
             "canales",
             "redes",
             "sistemas-amortizacion",
