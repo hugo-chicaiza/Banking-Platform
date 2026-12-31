@@ -1,6 +1,6 @@
 """Campos adicionales de la ficha del cliente y revelación con MFA."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Request, Response
 from sqlalchemy import Connection, text
@@ -43,21 +43,27 @@ Lector = Annotated[Usuario, Depends(require_roles(*ROLES_LECTURA))]
 Editor = Annotated[Usuario, Depends(require_roles(*ROLES_EDICION))]
 ClienteId = Annotated[int, Path(gt=0, le=2_147_483_647)]
 Db = Annotated[Connection, Depends(cooperativa)]
+AmbitoFicha = Literal["CLIENTE", "EMPRESA"]
 _ACCION_PERSONAL = "clientes.campos_personales.revelar"
 
 
 _CONSULTAR = text("""
-    SELECT IdAgenciaRegistro, Estado FROM Clientes.Cliente
+    SELECT IdAgenciaRegistro, Estado, TipoCliente FROM Clientes.Cliente
     WHERE IdEntidad=:entidad AND IdCliente=:id
 """)
 _BLOQUEAR = text("""
-    SELECT IdAgenciaRegistro, Estado FROM Clientes.Cliente WITH (UPDLOCK,HOLDLOCK)
+    SELECT IdAgenciaRegistro, Estado, TipoCliente FROM Clientes.Cliente WITH (UPDLOCK,HOLDLOCK)
     WHERE IdEntidad=:entidad AND IdCliente=:id
 """)
 
 
 def _contexto(
-    conn: Connection, id_cliente: int, usuario: Usuario, *, bloquear: bool
+    conn: Connection,
+    id_cliente: int,
+    usuario: Usuario,
+    *,
+    bloquear: bool,
+    ambito: AmbitoFicha,
 ) -> tuple[dict[str, int | str], str]:
     roles = frozenset(usuario.roles)
     if roles.isdisjoint(ROLES_EDICION if bloquear else ROLES_LECTURA):
@@ -73,6 +79,7 @@ def _contexto(
     if (
         fila is None
         or fila.Estado == "Eliminado"
+        or (ambito == "EMPRESA" and fila.TipoCliente != "Juridico")
         or (
             not admin_global
             and fila.IdAgenciaRegistro not in usuario.agencias_permitidas()
@@ -82,7 +89,7 @@ def _contexto(
     exigir_esquema(conn)
     return {
         "entidad": entidad,
-        "ambito": "CLIENTE",
+        "ambito": ambito,
         "recurso": str(id_cliente),
     }, fila.Estado
 
@@ -105,9 +112,13 @@ def _exigir_funcion_personal(usuario: Usuario, *, editar: bool = False) -> None:
 
 @router.get("", openapi_extra={"x-roles": list(ROLES_LECTURA)})
 def consultar(
-    idCliente: ClienteId, usuario: Lector, conn: Db, response: Response
+    idCliente: ClienteId,
+    usuario: Lector,
+    conn: Db,
+    response: Response,
+    ambito: AmbitoFicha = "CLIENTE",
 ) -> list[CampoVista]:
-    datos, estado = _contexto(conn, idCliente, usuario, bloquear=False)
+    datos, estado = _contexto(conn, idCliente, usuario, bloquear=False, ambito=ambito)
     roles = frozenset(usuario.roles)
     puede_editar = estado != "Bloqueado" and not roles.isdisjoint(ROLES_EDICION)
     if puede_editar and funciones.activa():
@@ -125,6 +136,7 @@ def guardar(
     request: Request,
     usuario: Editor,
     conn: Db,
+    ambito: AmbitoFicha = "CLIENTE",
 ) -> Response:
     with (
         auditar(
@@ -137,7 +149,9 @@ def guardar(
         ) as auditado,
         conn.begin(),
     ):
-        datos, estado = _contexto(conn, idCliente, usuario, bloquear=True)
+        datos, estado = _contexto(
+            conn, idCliente, usuario, bloquear=True, ambito=ambito
+        )
         validar_estado_editable(estado)
         claves = guardar_valores(
             conn,
@@ -146,16 +160,20 @@ def guardar(
             frozenset(usuario.roles),
             entrada.valores,
         )
-        auditado.confirmar(conn, cambios={"ambito": "CLIENTE", "claves": claves})
+        auditado.confirmar(conn, cambios={"ambito": ambito, "claves": claves})
     return Response(status_code=204, headers=_SIN_CACHE)
 
 
 @router.get("/personales", openapi_extra={"x-roles": list(ROLES_LECTURA)})
 def consultar_personales(
-    idCliente: ClienteId, usuario: Lector, conn: Db, response: Response
+    idCliente: ClienteId,
+    usuario: Lector,
+    conn: Db,
+    response: Response,
+    ambito: AmbitoFicha = "CLIENTE",
 ) -> list[CampoVista]:
     _exigir_funcion_personal(usuario)
-    datos, estado = _contexto(conn, idCliente, usuario, bloquear=False)
+    datos, estado = _contexto(conn, idCliente, usuario, bloquear=False, ambito=ambito)
     roles = frozenset(usuario.roles)
     puede_editar = (
         estado != "Bloqueado"
@@ -179,6 +197,7 @@ def guardar_personales(
     request: Request,
     usuario: Editor,
     conn: Db,
+    ambito: AmbitoFicha = "CLIENTE",
 ) -> Response:
     _exigir_funcion_personal(usuario, editar=True)
     with (
@@ -193,10 +212,12 @@ def guardar_personales(
         ) as auditado,
         conn.begin(),
     ):
-        datos, estado = _contexto(conn, idCliente, usuario, bloquear=True)
+        datos, estado = _contexto(
+            conn, idCliente, usuario, bloquear=True, ambito=ambito
+        )
         validar_estado_editable(estado)
         claves = campos_personales.guardar(conn, datos, usuario, entrada)
-        auditado.confirmar(conn, cambios={"ambito": "CLIENTE", "claves": claves})
+        auditado.confirmar(conn, cambios={"ambito": ambito, "claves": claves})
     return Response(status_code=204, headers=_SIN_CACHE)
 
 
@@ -209,10 +230,11 @@ def desafiar_personal(
     usuario: Lector,
     conn: Db,
     response: Response,
+    ambito: AmbitoFicha = "CLIENTE",
 ) -> DesafioRevelacion:
     _exigir_funcion_personal(usuario)
     exigir_id_interno(usuario.interno())
-    datos, _ = _contexto(conn, idCliente, usuario, bloquear=False)
+    datos, _ = _contexto(conn, idCliente, usuario, bloquear=False, ambito=ambito)
     campo = campos_personales.seleccionar(
         conn, datos, usuario, solicitud.clave, leer_valor=False
     )
@@ -235,6 +257,7 @@ def revelar_personal(
     usuario: Lector,
     conn: Db,
     response: Response,
+    ambito: AmbitoFicha = "CLIENTE",
 ) -> ValorPersonal:
     _exigir_funcion_personal(usuario)
     exigir_id_interno(usuario.interno())
@@ -250,7 +273,7 @@ def revelar_personal(
         ) as auditado,
         conn.begin(),
     ):
-        datos, _ = _contexto(conn, idCliente, usuario, bloquear=False)
+        datos, _ = _contexto(conn, idCliente, usuario, bloquear=False, ambito=ambito)
         campo = campos_personales.verificar(
             conn, datos, usuario, _ACCION_PERSONAL, solicitud
         )
