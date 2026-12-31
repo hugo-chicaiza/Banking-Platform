@@ -48,6 +48,21 @@ class Intervalo(CamelModel):
         return self
 
 
+class OperacionCanal(CamelModel):
+    codigo: str
+    nombre: str
+    permitido: bool
+
+
+_OPERACIONES = text("""
+    SELECT x.CodigoTipo AS codigo, t.Nombre AS nombre, x.Permitido AS permitido
+    FROM Transacciones.TipoTransaccionCanal AS x
+    JOIN Transacciones.TipoTransaccion AS t ON t.CodigoTipo=x.CodigoTipo
+    WHERE x.IdCanal=:canal
+    ORDER BY t.Nombre,x.CodigoTipo
+""")
+
+
 class DiaHorario(Intervalo):
     dia_iso: DiaISO
 
@@ -152,6 +167,22 @@ def productos_del_canal(
         subproductos[-1].id_sub_producto if len(filas) > _TAMANO_PAGINA else None
     )
     return ProductosCanal(fecha=fecha, subproductos=subproductos, siguiente=siguiente)
+
+
+@router.get(
+    "/operaciones",
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-roles": list(ROLES_LECTURA)},
+)
+def operaciones_del_canal(
+    id_canal: Canal, _: Lector, conn: Db, response: Response
+) -> list[OperacionCanal]:
+    """Consulta las operaciones del catálogo común para un canal vigente."""
+    _entidad_sesion()
+    _exigir_canal(conn, id_canal)
+    filas = conn.execute(_OPERACIONES, {"canal": id_canal}).mappings()
+    response.headers["Cache-Control"] = "no-store"
+    return [OperacionCanal.model_validate(fila) for fila in filas]
 
 
 @router.get("/horario", openapi_extra={"x-roles": list(ROLES_LECTURA)})
