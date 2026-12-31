@@ -40,7 +40,7 @@ def consultar(conn: Connection, usuario: int, organizacion: str) -> EstadoExcepc
         ON a.IdEntidad=u.IdEntidad AND a.IdSolicitud=u.SolicitudMfa
         AND a.IdOrganizacion=:org AND a.IdObjetivo=CONVERT(varchar(60),u.UsuarioID)
         JOIN Seguridad.AprobacionAplicada p ON p.IdEntidad=a.IdEntidad AND p.IdSolicitud=a.IdSolicitud
-        AND p.IdOrganizacion=a.IdOrganizacion AND p.CodigoTransaccion=a.CodigoTransaccion
+        AND p.IdOrganizacion=a.IdOrganizacion AND p.CodigoTransaccion COLLATE Latin1_General_100_BIN2=a.CodigoTransaccion
         AND p.HashContenido=a.HashContenido
         WHERE u.IdEntidad=:e AND u.UsuarioID=:u AND a.Estado='Ejecutada'
         AND a.CodigoTransaccion='SEG-MFA-EXCEPCION'
