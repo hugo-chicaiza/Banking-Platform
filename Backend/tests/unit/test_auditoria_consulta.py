@@ -461,6 +461,22 @@ def test_nombre_desconocido_no_se_muestra_con_su_nombre_real():
     ]
 
 
+def test_los_organos_de_gobierno_tienen_su_propia_etiqueta():
+    from app.modules.auditoria import tipos_objetivo
+
+    tablas = [
+        "Organizacion.DignidadGobierno",
+        "Organizacion.MiembroGobierno",
+        "Organizacion.OrganoGobierno",
+    ]
+    assert tipos_objetivo.opciones(tablas) == [
+        {"codigo": "gobierno", "nombre": "Consejos y representantes"}
+    ]
+    assert tipos_objetivo.expandir("gobierno") == (1, tablas)
+    assert tipos_objetivo.etiqueta("Organizacion.Agencia") == "Agencia"
+    assert not set(tablas) & set(tipos_objetivo.expandir("agencia")[1])
+
+
 def test_agencias_del_supervisor_se_limitan_y_las_del_administrador_son_todas():
     consultas: list[dict] = []
 
