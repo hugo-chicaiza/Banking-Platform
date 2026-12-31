@@ -465,7 +465,9 @@ def test_los_organos_de_gobierno_tienen_su_propia_etiqueta():
     from app.modules.auditoria import tipos_objetivo
 
     tablas = [
+        "Organizacion.ComiteGobierno",
         "Organizacion.DignidadGobierno",
+        "Organizacion.IntegranteComite",
         "Organizacion.MiembroGobierno",
         "Organizacion.OrganoGobierno",
     ]

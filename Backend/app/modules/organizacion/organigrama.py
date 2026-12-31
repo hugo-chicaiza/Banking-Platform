@@ -479,9 +479,6 @@ def nombres_de(conn: Connection, usuarios: set[int], cargos: set[int]) -> Nombre
 
 def buscar_responsables(conn: Connection, q: str, limite: int) -> list[Any]:
     """Personas activas y cargos vigentes con alguien hoy, por nombre."""
-    patron = q
-    for comodin in ("\\", "%", "_", "["):
-        patron = patron.replace(comodin, "\\" + comodin)
     ocupados = _ocupaciones_vigentes(None).subquery()
     opciones = (
         _personas()
@@ -489,6 +486,21 @@ def buscar_responsables(conn: Connection, q: str, limite: int) -> list[Any]:
         .union_all(_puestos().where(_CARGO.c.IdCargo.in_(select(ocupados.c.IdCargo))))
         .subquery()
     )
+    return _por_nombre(conn, opciones, q, limite)
+
+
+def buscar_personas(
+    conn: Connection, q: str, limite: int, *condiciones: Any
+) -> list[Any]:
+    """Solo personas, por nombre; quién cuenta lo dicen las `condiciones`."""
+    opciones = _personas().where(_es_persona(), *condiciones).subquery()
+    return _por_nombre(conn, opciones, q, limite)
+
+
+def _por_nombre(conn: Connection, opciones: Any, q: str, limite: int) -> list[Any]:
+    patron = q
+    for comodin in ("\\", "%", "_", "["):
+        patron = patron.replace(comodin, "\\" + comodin)
     return list(
         conn.execute(
             select(opciones)
