@@ -37,7 +37,7 @@ def _documentos(conn: Connection, id_cliente: int, id_documento: int | None = No
                 t.Nombre AS nombre_tipo, d.Numero AS numero, d.CodigoPaisEmision AS codigo_pais_emision,
                 d.FechaEmision AS fecha_emision, d.FechaVencimiento AS fecha_vencimiento,
                 d.Principal AS principal, t.Activo AS tipo_activo, t.PermitePrincipal AS permite_principal,
-                d.Estado AS estado, CONVERT(varchar(16), d.Version, 2) AS version,
+                d.Estado AS estado, CONVERT(varchar(16), CONVERT(binary(8), d.Version), 2) AS version,
                 t.RequiereVencimiento AS requiere_vencimiento, t.RequierePais AS requiere_pais,
                 t.AplicaNatural AS aplica_natural, t.AplicaJuridico AS aplica_juridico
             FROM Clientes.ClienteDocumento d
@@ -122,7 +122,11 @@ def agregar(
     aplicable = (
         "AplicaNatural" if ficha["tipo_cliente"] == "Natural" else "AplicaJuridico"
     )
-    if not regla["Activo"] or not regla[aplicable]:
+    if not (
+        regla["Activo"]
+        and regla[aplicable]
+        and identidad.tipo_vigente(conn, datos.tipo_documento, fecha)
+    ):
         raise problema(
             422, "DOCUMENTO_INVALIDO", "El tipo no está habilitado para esta ficha."
         )
@@ -266,6 +270,7 @@ def validar_principal(
     if (
         not (fila["tipo_activo"] and fila["permite_principal"] and fila[aplicable])
         or _estado(fila, fecha) != "VIGENTE"
+        or not identidad.tipo_vigente(conn, fila["tipo_documento"], fecha)
     ):
         raise problema(
             409,
