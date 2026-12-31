@@ -59,6 +59,11 @@ class CatalogoPropio(NuevoCatalogoPropio):
     id_catalogo: int
 
 
+class OpcionPropia(CamelModel):
+    codigo: str
+    nombre: str
+
+
 class NuevoValorPropio(CamelModel):
     model_config = ConfigDict(extra="forbid")
     codigo: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")]
@@ -110,6 +115,15 @@ _CATALOGO_EXISTE = text("""
     SELECT 1 FROM Catalogo.DefinicionEntidad
     WHERE IdEntidad=:entidad AND IdCatalogo=:id_catalogo
 """)
+_OPCIONES = text("""
+    SELECT v.Codigo AS codigo, v.Nombre AS nombre
+    FROM Catalogo.DefinicionEntidad c
+    JOIN Catalogo.ValorEntidad v ON v.IdEntidad=c.IdEntidad AND v.IdCatalogo=c.IdCatalogo
+    WHERE c.IdEntidad=:entidad AND c.Codigo=:catalogo
+      AND v.VigenciaDesde<=:fecha AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta>=:fecha)
+      AND (:codigo IS NULL OR v.Codigo=:codigo)
+    ORDER BY v.Nombre, v.Codigo
+""")
 _VALORES = text("""
     SELECT Codigo AS codigo,Nombre AS nombre,
            VigenciaDesde AS vigencia_desde,VigenciaHasta AS vigencia_hasta
@@ -141,6 +155,16 @@ def _entidad() -> int:
             403, "ENTIDAD_NO_RESUELTA", "La sesión no tiene una entidad válida."
         )
     return entidad.id
+
+
+def opciones_vigentes(
+    conn: Connection, catalogo: str, fecha: date, *, codigo: str | None = None
+) -> list[OpcionPropia]:
+    filas = conn.execute(
+        _OPCIONES,
+        {"entidad": _entidad(), "catalogo": catalogo, "fecha": fecha, "codigo": codigo},
+    ).mappings()
+    return [OpcionPropia.model_validate(fila) for fila in filas]
 
 
 @router.get("", openapi_extra={"x-roles": list(_ROLES_LECTURA)})

@@ -26,6 +26,11 @@ def test_tres_tareas_y_repeticion(bd, monkeypatch):  # noqa: F811
                 ConsentimientoDatos bit, FechaConsentimiento datetime2, TipoDocumento varchar(10)
             """
         )
+        conn.exec_driver_sql("ALTER TABLE Cuentas.Cuenta ADD IdCliente int")
+        conn.exec_driver_sql("""
+            CREATE TABLE Cuentas.CuentaAutorizado(IdCuentaAutorizado int,IdCuenta int,
+                Rol varchar(20),FechaInicio date,FechaFin date,RevocadoEn datetime2)
+        """)
         conn.exec_driver_sql("""
             CREATE TABLE Clientes.ClientesHis(IdCliente int,TipoOperacion char(1),CampoModificado varchar(100),
                 ModificadoPor int,DireccionIP varchar(45),FechaModificacion datetime2,Observaciones varchar(500),

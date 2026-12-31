@@ -97,6 +97,7 @@ EVENTOS: dict[str, Evento] = {
         Evento("PIN_CAMBIADO", "Cambio de clave de la tarjeta", "SEGURIDAD"),
         Evento("AUTORIZADO_AGREGADO", "Persona autorizada agregada", "SEGURIDAD"),
         Evento("AUTORIZADO_RETIRADO", "Persona autorizada retirada", "SEGURIDAD"),
+        Evento("CUPO_CAMBIADO", "Cambio de límites de la cuenta", "SEGURIDAD"),
         Evento("DATOS_CAMBIADOS", "Cambio de datos del cliente", "SEGURIDAD"),
         Evento("CUOTA_VENCIDA", "Cuota vencida", "COBRANZA", _CUOTA),
         Evento("CUOTA_POR_VENCER", "Recordatorio de cuota", "INFORMATIVO", _CUOTA),

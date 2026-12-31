@@ -19,6 +19,7 @@ from app.modules.sistema.absorciones.schemas import (
     Cuadre,
     Filas,
     Hallazgo,
+    Repetido,
     Simulacion,
     SinEquivalencia,
 )
@@ -117,7 +118,8 @@ def simular(
         hallazgos.append(Hallazgo(anexo=anexo, numero_fila=numero, motivo=motivo))
 
     clientes: dict[str, str] = {}  # número anterior -> identificación
-    personas: dict[str, bool] = {}  # identificación -> ya existe en la entidad
+    personas: set[str] = set()  # identificaciones ya vistas en el archivo
+    repetidos: list[Repetido] = []
     for n, fila in enumerate(anexos.get("CLIENTES", []), start=1):
         numero = _texto(fila, "numeroAnterior")
         if not numero or len(numero) > 40:
@@ -130,11 +132,12 @@ def simular(
             identificacion = _texto(fila, "identificacion").upper()
             clientes[numero] = identificacion
             if identificacion in personas:
+                repetidos.append(Repetido(numero_fila=n, numero_anterior=numero))
                 continue
-            personas[identificacion] = False
+            personas.add(identificacion)
             try:
                 if identificacion and existe_cliente(identificacion):
-                    personas[identificacion] = True
+                    repetidos.append(Repetido(numero_fila=n, numero_anterior=numero))
                     continue
                 revisar_alta(cliente_de(fila))
                 revisar_riesgo(riesgo_de(fila))
@@ -225,11 +228,11 @@ def simular(
         SinEquivalencia(catalogo=c, codigo=v)  # type: ignore[arg-type]
         for c, v in sorted(faltan)
     ]
-    unidos = sum(personas.values())
     return Simulacion(
         clientes=len(clientes),
-        nuevos=len(personas) - unidos,
-        unidos=len(clientes) - (len(personas) - unidos),
+        nuevos=len(clientes) - len(repetidos),
+        unidos=len(repetidos),
+        repetidos=repetidos,
         cuentas=len(cuentas),
         total_cuentas=sum(saldos.values(), Decimal(0)),
         total_deudor=deudor,

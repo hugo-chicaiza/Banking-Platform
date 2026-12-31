@@ -5,6 +5,7 @@ on:
     branches: [develop]
     paths:
       - "Backend/app/modules/creditos/resolucion.py"
+      - "Backend/app/modules/creditos/niveles.py"
       - "Backend/tests/integration/test_e906_concurrencia_sql.py"
       - "Backend/tests/integration/test_e908_reconstruccion_sql.py"
       - "Backend/migrations/cooperativa/*e908*.up.sql"

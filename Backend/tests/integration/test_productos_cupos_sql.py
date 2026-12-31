@@ -200,7 +200,7 @@ def test_e602_cupo_efectivo_combina_capas_y_ambito(motores, caso):
             c.exec_driver_sql("IF XACT_STATE()<>0 ROLLBACK TRANSACTION;")
 
 
-def test_e603_ajuste_inmediato_persiste_pedido_y_documento(motores, caso):
+def test_e603_ajuste_inmediato_persiste_pedido_y_documento(motores, caso, monkeypatch):
     from app.modules.cuentas import service as cuentas
     from app.modules.cuentas.schemas import CupoSolicitado
 
@@ -215,6 +215,8 @@ def test_e603_ajuste_inmediato_persiste_pedido_y_documento(motores, caso):
             "documentoVerificado": "P",
         }
     )
+    # Este laboratorio no tiene los avisos: se prueban en test_eventos_avisos_sql.py
+    monkeypatch.setattr(cuentas.eventos, "cupo_cambiado", lambda *_: None)
     with motores["cooperativa"].connect() as conn:
         vigente = cuentas.actualizar_cupo(conn, cuenta, 1, payload, MAKER.id_interno)
         assert vigente.cupo_diario == 600

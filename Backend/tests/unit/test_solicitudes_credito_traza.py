@@ -9,6 +9,7 @@ from app.core.config.logs import trace_id_actual
 from app.core.database.db import cooperativa
 from app.modules.creditos import solicitudes_api
 from app.modules.creditos.solicitudes_api import router
+from tests.niveles_credito import fijar
 from tests.sesion import simular_sesion, usuario_con_roles
 
 
@@ -268,6 +269,7 @@ def test_expediente_requiere_rol_y_enlaza_auditoria_con_traza(monkeypatch):
         )
     )
     monkeypatch.setattr(solicitudes_api.expediente, "consultar", consulta)
+    fijar(monkeypatch)
     url = "/api/v1/creditos/solicitudes/7/expediente-aprobacion"
     simular_sesion(app, usuario_con_roles("ASESOR"))
     with TestClient(app) as api:

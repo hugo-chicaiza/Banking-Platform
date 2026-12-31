@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from app.modules.creditos import refinanciacion_aplicacion as aplicacion
 from app.modules.creditos.schemas import Simulacion
+from tests.niveles_credito import fijar
 
 FECHA = date(2026, 12, 9)
 MONTO = Decimal(100)
@@ -34,6 +35,16 @@ PLAN = Simulacion.model_validate(
         ],
     }
 )
+
+
+def _voto(nivel: int) -> SimpleNamespace:
+    return SimpleNamespace(
+        Decision="APROBAR",
+        NivelJerarquia=nivel,
+        Organo=None,
+        Ponderacion=1,
+        PonderacionRequerida=None,
+    )
 
 
 def _fila(**cambios):
@@ -77,7 +88,7 @@ def entorno(monkeypatch):
         Mock(return_value=SimpleNamespace(VersionPlan=2)),
     )
     monkeypatch.setattr(aplicacion.resolucion, "_excluir_participantes", Mock())
-    monkeypatch.setattr(aplicacion.resolucion, "regla", Mock(return_value=(3, 2)))
+    fijar(monkeypatch, 3, 2)
     monkeypatch.setattr(
         aplicacion,
         "fijar_fecha_contable_actual",
@@ -110,7 +121,8 @@ def entorno(monkeypatch):
     monkeypatch.setattr(aplicacion, "trasladar_provision", Mock())
     monkeypatch.setattr(aplicacion, "trasladar_interes", Mock())
     conn.execute.return_value.one_or_none.return_value = _fila()
-    conn.execute.return_value.scalar_one.side_effect = [2, 3]
+    conn.execute.return_value.scalar_one.side_effect = [3]
+    conn.execute.return_value.all.return_value = [_voto(3)] * 2
     conn.execute.return_value.rowcount = 5
     return conn, documento, asiento
 
@@ -173,7 +185,10 @@ def test_rechaza_sin_efectos_contables_ni_documentales(entorno, cambios, codigo)
 
 def test_revalida_quorum_antes_de_generar_el_asiento(entorno):
     conn, documento, asiento = entorno
-    conn.execute.return_value.scalar_one.side_effect = [1]
+    conn.execute.return_value.all.return_value = [
+        _voto(3),
+        _voto(2),
+    ]
     with pytest.raises(HTTPException, match="QUORUM_REVISION_DESACTUALIZADO"):
         _aplicar(conn)
     documento.assert_not_called()

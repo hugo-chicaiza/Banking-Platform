@@ -202,6 +202,23 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
     ),
     (
         "cooperativa",
+        "202612311000_bpm_i01_niveles_configuracion",
+        (
+            "SELECT CASE WHEN COUNT(*) = 2 THEN 1 ELSE 0 END "
+            "FROM Catalogo.TipoRelacionCliente "
+            "WHERE Codigo IN ('SujetoCupo', 'Vinculado')"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612311010_bpm_i01_voto_motivos",
+        (
+            "SELECT CASE WHEN COL_LENGTH(N'Credito.CreditoAprobacion', N'Motivos') "
+            "IS NULL THEN 0 ELSE 1 END"
+        ),
+    ),
+    (
+        "cooperativa",
         "202612302200_par_i09_absorcion",
         "SELECT CASE WHEN OBJECT_ID(N'Sistema.Absorcion') IS NULL THEN 0 ELSE 1 END",
     ),
@@ -1560,6 +1577,7 @@ class Ensayo:
         """Carga, rechazo, reproceso y no repetición (PAR-I08) y absorción (PAR-I09)."""
         self._aparte("lotes", "scripts.probar_lotes")
         self._aparte("absorción", "scripts.probar_absorcion")
+        self._aparte("menores", "scripts.probar_menores")
 
     def _aparte(self, que: str, modulo: str) -> None:
         """Proceso aparte: simula WorkOS en memoria. Solo se publican sus líneas
