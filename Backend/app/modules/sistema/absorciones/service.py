@@ -7,8 +7,8 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.modules.clientes import documentos_identidad
 from app.modules.clientes import repository as clientes_repository
+from app.modules.clientes import service as clientes
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
 from app.modules.clientes.schemas import DatosAltaCliente
 from app.modules.parametros.service import hoy
@@ -253,7 +253,7 @@ def calcular(conn: Connection, id_absorcion: int, *, soltar: bool = True) -> Sim
                 "Las empresas y los menores se registran antes en Clientes: "
                 "necesitan representante o tutor.",
             )
-        documentos_identidad.preparar_alta(conn, payload, fecha)
+        clientes.revisar_alta(conn, payload, fecha)
 
     def existe(identificacion: str) -> bool:
         encontrado = clientes_repository.obtener_cliente_por_identificacion(

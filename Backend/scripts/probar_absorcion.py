@@ -58,6 +58,8 @@ def _cliente(n: int, identificacion: str) -> dict[str, Any]:
         "tipoCliente": "Natural",
         "nombres": "Persona",
         "apellidos": "Sintetica",
+        "genero": "F",
+        "estadoCivil": "Soltero",
         "fechaNacimiento": "1990-01-01",
         "codigoPaisNacionalidad": "ECU",
         "telefonoCelular": "0990000000",

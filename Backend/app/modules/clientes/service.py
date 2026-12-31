@@ -1046,6 +1046,18 @@ def validar_identificacion(
 # ---------------------------------------------------------------------------
 
 
+def revisar_alta(conn: Connection, payload: DatosAltaCliente, fecha: date) -> None:
+    """Lo que el alta rechazaría por los datos, sin escribir nada (PAR-I09.2)."""
+    from app.modules.clientes import documentos_identidad
+
+    _validar_datos_alta(payload, validar_documento=False)
+    documentos_identidad.preparar_alta(conn, payload, fecha)
+    _validar_persona_y_catalogos(conn, payload)
+    if payload.email is None:
+        raise _problema(400, "CORREO_REQUERIDO", "Ingresa el correo (email).")
+    correo_principal.validar_dominio(conn, payload.email, fecha)
+
+
 def registrar_cliente(
     conn: Connection,
     payload: ClienteCreate | tutores.ClienteAlta | tutores.ClienteAltaEmpresarial,
