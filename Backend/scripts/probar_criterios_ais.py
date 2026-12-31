@@ -275,7 +275,12 @@ def reportes(pedir: Pedir, informe: Informe) -> None:
             if cuadra and Decimal(str(totales["debitos"])) > 0:
                 informe.ok(996, f"el balance de {quien} cuadra")
             elif de == B:
-                informe.fallo(996, "el balance de B no cuadra o está vacío")
+                informe.fallo(
+                    996,
+                    "el balance de B no cuadra o está vacío "
+                    f"(cuadra {totales['cuadra']}, débitos {totales['debitos']}, "
+                    f"créditos {totales['creditos']})",
+                )
             else:
                 informe.aviso(996, "el balance de A no cuadra en la copia")
         if lista.status_code == 200 and de == A:
