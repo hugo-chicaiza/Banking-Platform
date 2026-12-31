@@ -135,13 +135,21 @@ def bloqueo_del_callback() -> Iterator[BloqueoLogin]:
         _bloqueo_login.reset(token)
 
 
+def anotar_bloqueo(u: Usuario, inicio: int) -> None:
+    """Solo dentro del callback y con la identidad ya acreditada."""
+    from app.modules.auth.acceso_personal import bloqueo_temporal
+
+    bloqueo = _bloqueo_login.get()
+    if bloqueo is not None:
+        bloqueo.hasta = bloqueo_temporal(u, inicio)
+
+
 def acreditar(u: Usuario, inicio: int) -> None:
     """Solo tras validar firma, emisor, sesión, usuario, organización y auth_time."""
     with get_engine("seguridad").begin() as conn:
-        hasta = conn.scalar(
+        conn.execute(
             text("""
             UPDATE Organizacion.Usuarios SET IdentidadPersonalUTC=:inicio
-            OUTPUT INSERTED.BloqueoPersonalHasta
             WHERE IdEntidad=:e AND KeyUsuario COLLATE Latin1_General_100_BIN2=:k AND Estado='Activo' AND BajaPersonalUTC IS NULL
               AND BloqueoPersonalHasta>SYSUTCDATETIME() AND CortePersonalUTC<:inicio
               AND :inicio BETWEEN DATEADD(minute,-5,SYSUTCDATETIME()) AND SYSUTCDATETIME()
@@ -153,10 +161,6 @@ def acreditar(u: Usuario, inicio: int) -> None:
                 "inicio": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
             },
         )
-
-    bloqueo = _bloqueo_login.get()
-    if bloqueo is not None:
-        bloqueo.hasta = _utc(hasta)
 
 
 def desbloquear(

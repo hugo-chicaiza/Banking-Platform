@@ -183,6 +183,66 @@ def lab(monkeypatch, request):
             c.exec_driver_sql("DROP DATABASE " + nombre)
 
 
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        "BajaPersonalUTC=SYSUTCDATETIME()",
+        "Estado='Inactivo'",
+        "RolesWorkOS='ADMIN'",
+        "RolesWorkOS=NULL",
+        "CortePersonalUTC=DATEADD(second,5,SYSUTCDATETIME())",
+        "VigenteHastaUTC=DATEADD(day,-1,SYSUTCDATETIME())",
+        "VigenteDesdeUTC=DATEADD(day,1,SYSUTCDATETIME())",
+        "SoporteTemporal=1",
+        "UltimoAcceso=DATEADD(day,-91,GETDATE())",
+        "BloqueoPersonalHasta=DATEADD(second,-1,SYSUTCDATETIME())",
+    ],
+)
+def test_bloqueo_temporal_solo_si_es_la_unica_causa(lab, cambio):
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.auth import control_personal as control
+
+    def persona(clave="user_1"):
+        return Usuario(clave, "sesion", "org_1", "", "", ("CAJERO",), ())
+
+    u = persona()
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+        assert acceso.bloqueo_temporal(u, int(time.time())) is None
+        with lab.begin() as c:
+            for i in range(3):
+                assert acceso.procesar(c, str(i), "user_1", True)
+            # El ingreso comprobado es posterior al corte que dejó el bloqueo.
+            c.exec_driver_sql(
+                "UPDATE Organizacion.Usuarios SET CortePersonalUTC=DATEADD(minute,-1,SYSUTCDATETIME())"
+            )
+        inicio = int(time.time())
+        assert not acceso.vigente(u, inicio)
+        hasta = acceso.bloqueo_temporal(u, inicio)
+        assert hasta is not None and hasta.tzinfo is UTC
+        restante = hasta - datetime.now(UTC)
+        assert timedelta(minutes=29) < restante <= timedelta(minutes=30, seconds=5)
+        with control.bloqueo_del_callback() as aviso:
+            control.anotar_bloqueo(u, inicio)
+        assert aviso.hasta == hasta
+        # Consultar el aviso no levanta ni modifica el bloqueo.
+        assert not acceso.registrar_ingreso(u)
+        assert acceso.bloqueo_temporal(u, inicio) == hasta
+        assert acceso.bloqueo_temporal(persona("user_2"), inicio) is None
+    with entidad.en_entidad(entidad.Entidad(2)):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+        assert acceso.bloqueo_temporal(u, inicio) is None
+        assert acceso.vigente(u, inicio)
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET " + cambio)
+        assert acceso.bloqueo_temporal(u, inicio) is None
+
+
 # REQ asvs 6.3.1
 # REQ asvs 7.4.2
 def test_tres_fallos_y_aislamiento(lab):

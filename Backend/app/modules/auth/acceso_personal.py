@@ -23,17 +23,19 @@ from app.modules.parametros import personal as politica
 _logger = logging.getLogger(__name__)
 
 
-def vigente(u: Usuario, inicio: int) -> bool:
+def _acceso(u: Usuario, inicio: int) -> tuple[bool, datetime | None]:
+    """Si cumple todo salvo el bloqueo por intentos, y hasta cuándo dura este."""
     with get_engine("seguridad").connect() as conn:
-        roles = conn.scalar(
+        fila = conn.execute(
             text(
                 """
-            SELECT RolesWorkOS FROM Organizacion.Usuarios WHERE IdEntidad=:e
+            SELECT RolesWorkOS,CASE WHEN BloqueoPersonalHasta>SYSUTCDATETIME()
+                THEN BloqueoPersonalHasta END AS BloqueadoHasta
+            FROM Organizacion.Usuarios WHERE IdEntidad=:e
               AND ((KeyUsuario=:k AND Estado='Activo') OR
                    (KeyUsuario IS NULL AND Email=:correo AND Estado IN ('Activo','Invitado')))
               AND (CortePersonalUTC IS NULL OR CortePersonalUTC<:inicio)
               AND BajaPersonalUTC IS NULL
-              AND (BloqueoPersonalHasta IS NULL OR BloqueoPersonalHasta<=SYSUTCDATETIME())
               AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<=SYSUTCDATETIME())
               AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>SYSUTCDATETIME())
               AND (SoporteTemporal=0 OR (VigenteDesdeUTC IS NOT NULL AND VigenteHastaUTC IS NOT NULL))
@@ -47,8 +49,29 @@ def vigente(u: Usuario, inicio: int) -> bool:
                 "dias": politica.leer(politica.DESUSO)[0],
                 "inicio": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
             },
-        )
-        return bool(roles) and set(roles.split(",")) == set(u.roles)
+        ).first()
+    if fila is None or not fila.RolesWorkOS:
+        return False, None
+    hasta = fila.BloqueadoHasta
+    return (
+        set(fila.RolesWorkOS.split(",")) == set(u.roles),
+        hasta.replace(tzinfo=UTC) if hasta is not None else None,
+    )
+
+
+def vigente(u: Usuario, inicio: int) -> bool:
+    habilitado, bloqueado_hasta = _acceso(u, inicio)
+    return habilitado and bloqueado_hasta is None
+
+
+def bloqueo_temporal(u: Usuario, inicio: int) -> datetime | None:
+    """Fin UTC del bloqueo, solo si es la única causa que impide el ingreso.
+
+    Llamar con la identidad ya verificada: una baja, una vigencia terminada o un
+    cambio de roles no se anuncian como un bloqueo que se levanta solo.
+    """
+    habilitado, bloqueado_hasta = _acceso(u, inicio)
+    return bloqueado_hasta if habilitado else None
 
 
 def registrar_ingreso(u: Usuario, *, solicitud_mfa: int | None = None) -> bool:

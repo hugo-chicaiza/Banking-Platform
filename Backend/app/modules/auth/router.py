@@ -139,11 +139,15 @@ def _redireccion(url: str) -> RedirectResponse:
 def login(
     request: Request,
     return_to: Annotated[str | None, Query(max_length=512)] = None,
+    intento: Annotated[str | None, Query(max_length=64)] = None,
 ) -> RedirectResponse:
     """Redirige al Hosted UI de AuthKit. `return_to` es la ruta del FE a la que se
-    vuelve después; si no es una ruta interna se usa "/".
+    vuelve después; si no es una ruta interna se usa "/". `intento` es un valor
+    aleatorio del FE que vuelve solo con el aviso de bloqueo temporal.
     """
-    url, valor_state = service.iniciar_login(return_to, resolver_origen_front(request))
+    url, valor_state = service.iniciar_login(
+        return_to, resolver_origen_front(request), intento
+    )
     respuesta = _redireccion(url)
     # Lax: tiene que viajar en la navegación de vuelta desde WorkOS
     respuesta.set_cookie(

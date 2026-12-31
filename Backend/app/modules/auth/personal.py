@@ -143,9 +143,10 @@ def verificar(
         if vigente(u, inicio):
             return True
         if u.id_organizacion and time.time() - inicio <= 300:
-            from app.modules.auth.control_personal import acreditar
+            from app.modules.auth.control_personal import acreditar, anotar_bloqueo
 
             acreditar(u, inicio)
+            anotar_bloqueo(u, inicio)
         return False
     except (jwt.PyJWKClientConnectionError, SQLAlchemyError):
         raise problema(
