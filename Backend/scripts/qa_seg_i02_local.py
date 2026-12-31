@@ -175,6 +175,25 @@ def probar_limites():
                 raise AssertionError(
                     f"Se esperaba un solo retiro aceptado: {resultados}."
                 )
+        # Repetir con la misma cuenta, reiniciando solo las filas del laboratorio.
+        with db.begin() as conn:
+            entidad(conn, 2)
+            conn.execute(
+                text("DELETE FROM Transacciones.Transaccion WHERE IdEntidad=2")
+            )
+        barrera = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as hilos:
+            caja = hilos.submit(retiro, 2, 1, 5, sincronizar=barrera)
+            cajero = hilos.submit(retiro, 2, 2, 5, sincronizar=barrera)
+            resultados = sorted((caja.result(timeout=15), cajero.result(timeout=15)))
+            if resultados != [False, True]:
+                raise AssertionError(
+                    f"Se esperaba un solo retiro aceptado: {resultados}."
+                )
+        with db.begin() as conn:
+            entidad(conn, 2)
+            if limites_retiro.acumulado(conn, 5, 31, 7) != (MONTO, MONTO):
+                raise AssertionError("Se esperaba un único d?bito en la misma cuenta.")
         print(
             f"SQL {nombre}: migración arriba/abajo, límite entre canales y dos entidades verificados."
         )

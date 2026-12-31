@@ -160,7 +160,22 @@ def _rol(rol: Rol) -> RolVista:
     return vista
 
 
+def _evitar_cambio_directo(rol: Rol) -> None:
+    from app.core.database.db import get_engine
+    from app.modules.seguridad import revision, segregacion
+
+    if segregacion.activa():
+        with get_engine("seguridad").connect() as conn:
+            if rol in revision.criticos(conn):
+                raise problema(
+                    409,
+                    "ROL_CRITICO",
+                    "Edite el rol crítico desde la matriz de funciones para solicitar firmas.",
+                )
+
+
 def agregar_permiso(rol: Rol, permiso: str, usuario: Usuario, ip: str) -> RolVista:
+    _evitar_cambio_directo(rol)
     with auditar(
         "ASIGNAR_PERMISO_ROL",
         _TABLA_ROLES,
@@ -181,6 +196,7 @@ def agregar_permiso(rol: Rol, permiso: str, usuario: Usuario, ip: str) -> RolVis
 
 
 def quitar_permiso(rol: Rol, permiso: str, usuario: Usuario, ip: str) -> RolVista:
+    _evitar_cambio_directo(rol)
     with auditar(
         "QUITAR_PERMISO_ROL",
         _TABLA_ROLES,
@@ -203,6 +219,7 @@ def quitar_permiso(rol: Rol, permiso: str, usuario: Usuario, ip: str) -> RolVist
 def reemplazar_permisos(
     rol: Rol, permisos: list[str], usuario: Usuario, ip: str
 ) -> RolVista:
+    _evitar_cambio_directo(rol)
     nuevos = sorted(set(permisos))
     with auditar(
         "REEMPLAZAR_PERMISOS_ROL",

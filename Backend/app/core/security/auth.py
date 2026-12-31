@@ -784,6 +784,12 @@ def require_auth(request: Request, usuario: UsuarioActual) -> Usuario:
 
 def _exigir_encargo(error: HTTPException, request: Request, usuario: Usuario) -> None:
     """Relanza el rechazo salvo que un encargo vigente cubra la ruta (PAR-I06)."""
+    detalle = error.detail
+    if isinstance(detalle, dict) and detalle.get("code") in {
+        "FUERA_HORARIO",
+        "CAMPO_RESTRINGIDO",
+    }:
+        raise error
     if error.status_code == 403 and request is not _SIN_PETICION:
         from app.modules.aprobaciones import reemplazo
 

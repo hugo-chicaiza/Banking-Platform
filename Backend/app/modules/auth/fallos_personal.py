@@ -200,7 +200,9 @@ def _recibir(datos: dict[str, Any], total: Conteo, descartes: Counter[str]) -> N
                 resultado="Fallido",
                 usuario=None,
                 ip=None,
-                descripcion="SEG-011",
+                descripcion="SEG-011 password"
+                if evento.event == "authentication.password_failed"
+                else "SEG-011",
                 correlacion=trace_id(),
             ),
         )
