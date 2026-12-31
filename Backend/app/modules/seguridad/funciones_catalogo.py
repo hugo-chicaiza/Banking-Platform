@@ -59,8 +59,23 @@ def _f(
 C = "/api/v1/clientes"
 Q = "/api/v1/cuentas"
 T = "/api/v1/tarjetas"
+
+
+def _lecturas_personales(ruta: str) -> tuple[tuple[str, str], ...]:
+    return (
+        ("GET", ruta),
+        ("POST", ruta + "/revelacion/desafio"),
+        ("POST", ruta + "/revelacion"),
+    )
+
+
+_CAMPOS_OFICINA = (
+    "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales"
+)
 P = "/api/v1/productos"
 G = "/api/v1/catalogos"
+_CAMPOS_PRODUCTO = P + "/{id_producto}/campos-adicionales/personales"
+_CAMPOS_CANAL = G + "/canales/{id_canal}/campos-adicionales/personales"
 B = "/api/v1/contabilidad"
 U = "/api/v1/usuarios"
 
@@ -621,6 +636,7 @@ FUNCIONES = (
             ("GET", "/api/v1/organizacion/agencias"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
+            *_lecturas_personales(_CAMPOS_OFICINA),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"),
             ("GET", "/api/v1/organizacion/actividades-oficina"),
@@ -653,6 +669,7 @@ FUNCIONES = (
             ("PATCH", "/api/v1/agencias/{id_agencia}"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
             ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
+            ("PUT", _CAMPOS_OFICINA),
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"),
             ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"),
@@ -704,7 +721,9 @@ FUNCIONES = (
                 "/subproductos/{id_sub}/regla-calendario",
                 "/subproductos/{id_sub}/condiciones",
             )
-        ),
+        )
+        + (("GET", G + "/canales/{id_canal}/productos"),)
+        + _lecturas_personales(_CAMPOS_PRODUCTO),
         "/productos",
     ),
     _f(
@@ -716,6 +735,7 @@ FUNCIONES = (
             ("POST", P),
             ("PATCH", P + "/{id_producto}"),
             ("PUT", P + "/{id_producto}/campos-adicionales"),
+            ("PUT", _CAMPOS_PRODUCTO),
             ("POST", P + "/{id_producto}/subproductos"),
             ("PATCH", P + "/subproductos/{id_sub_producto}"),
         ),
@@ -815,7 +835,9 @@ FUNCIONES = (
             ("GET", G + "/administracion"),
             ("GET", G + "/administracion/{clave}"),
             ("GET", G + "/canales/{id_canal}/horario"),
+            ("GET", G + "/canales/{id_canal}/operaciones"),
             ("GET", G + "/canales/{id_canal}/campos-adicionales"),
+            *_lecturas_personales(_CAMPOS_CANAL),
             ("GET", G + "/ciiu/homologaciones/{actividad}"),
             ("GET", G + "/propios"),
             ("GET", G + "/oficiales"),
@@ -857,6 +879,7 @@ FUNCIONES = (
             ("PATCH", G + "/administracion/{clave}/{id_registro}"),
             ("PUT", G + "/canales/{id_canal}/horario/{dia}"),
             ("PUT", G + "/canales/{id_canal}/campos-adicionales"),
+            ("PUT", _CAMPOS_CANAL),
             ("PATCH", G + "/tipos-documento/{codigo}"),
         ),
         "/catalogos",
@@ -1163,6 +1186,8 @@ FUNCIONES = (
             ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
             ("PUT", U + "/{idUsuario}/roles"),
             ("POST", U + "/directorio/movimientos"),
+            ("GET", U + "/{idUsuario}/excepcion-mfa"),
+            ("POST", U + "/{idUsuario}/excepcion-mfa"),
             ("GET", U + "/acceso/politica"),
             ("GET", U + "/{idUsuario}/acceso"),
             ("POST", U + "/{idUsuario}/acceso/desbloquear"),

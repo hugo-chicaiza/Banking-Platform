@@ -26,7 +26,12 @@ on:
       - "Backend/app/modules/caja/transferencias.py"
       - "Backend/app/modules/cuentas/retenciones.py"
       - "Backend/migrations/*/2026122916*_trx_operacion_inusual*"
+      - "Backend/migrations/*/2026123112*_trx_operacion_inusual*"
       - "Backend/tests/integration/test_alertas_negocio_sql.py"
+      - "Backend/app/modules/organizacion/gobierno*.py"
+      - "Backend/app/modules/organizacion/socios.py"
+      - "Backend/tests/integration/test_gobierno_sql.py"
+      - "Backend/migrations/*/2026123109*_gob_i01_*"
       - "Backend/migrations/*/20261229210*_not_i04_alertas_negocio.*"
       - "Backend/app/core/database/tras_confirmar.py"
       - "Backend/app/modules/transacciones/repository.py"
@@ -90,3 +95,4 @@ jobs:
           Backend/tests/integration/test_eventos_avisos_sql.py
           Backend/tests/integration/test_operacion_inusual_sql.py
           Backend/tests/integration/test_alertas_negocio_sql.py
+          Backend/tests/integration/test_gobierno_sql.py

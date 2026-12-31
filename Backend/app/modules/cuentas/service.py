@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -48,6 +48,7 @@ from app.modules.cuentas.schemas import (
     PageMovimientoCuenta,
     SaldoCuenta,
 )
+from app.modules.notificaciones import eventos
 from app.modules.organizacion import socios
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -234,6 +235,10 @@ def cuenta_operable(
     if es_debito and datos["TipoCliente"] == "Natural" and nacimiento is not None:
         fecha = hoy()
         if edad_en(nacimiento, fecha) < edad_mayoria(conn, fecha):
+            # CLI-I01: solo la ventanilla comprueba quién presenta; SIS son procesos
+            # del sistema. Cualquier otro canal queda cerrado para el menor.
+            if canal not in ("VENT", "SIS"):
+                motivos.append("MENOR_REQUIERE_REPRESENTANTE")
             tutor = relacion_vigente(conn, datos["IdCliente"], "Tutor", fecha)
             if (
                 tutor is None
@@ -382,6 +387,15 @@ def listar_movimientos(
     )
 
 
+# Sin las tablas de la absorción no hay cuentas preparadas que proteger
+_EN_ABSORCION = text(
+    "IF OBJECT_ID(N'Sistema.AbsorcionNumero') IS NULL SELECT CAST(NULL AS int) "
+    "ELSE SELECT TOP (1) 1 FROM Sistema.AbsorcionNumero AS n "
+    "JOIN Sistema.Absorcion AS a ON a.IdAbsorcion = n.IdAbsorcion "
+    "WHERE n.IdCuenta = :id AND a.Estado <> 'CONFIRMADA'"
+)
+
+
 def activar_si_corresponde(
     conn: Connection, id_cuenta: int, monto: Decimal, realizado_por: int
 ) -> bool:
@@ -425,6 +439,12 @@ def activar_si_corresponde(
             "El titular perdió la habilitación para activar la cuenta.",
             bloqueos=habilitacion.motivos,
         )
+    if conn.execute(_EN_ABSORCION, {"id": id_cuenta}).scalar() is not None:
+        raise problema(
+            409,
+            "CUENTA_EN_ABSORCION",
+            "La cuenta se activa con el corte de la absorción.",
+        )
     conn.execute(
         text("""
             DECLARE @Fecha datetime2 = SYSUTCDATETIME();
@@ -462,8 +482,10 @@ def abrir_cuenta_pendiente(
     actor: int,
     *,
     registro: RegistroAuditado | None = None,
+    al_confirmar: Callable[[int], None] | None = None,
 ) -> Cuenta:
-    """Apertura E6-01, sin contabilización ni depósito inicial."""
+    """Apertura E6-01, sin contabilización ni depósito inicial. `al_confirmar` escribe en
+    la misma transacción, antes de confirmarla (PAR-I08: marca la fila del lote)."""
     fecha = hoy()
     try:
         # Una apertura por cliente a la vez. El máximo incluye otras pendientes.
@@ -617,6 +639,8 @@ def abrir_cuenta_pendiente(
                 despues["idVersionRepresentacion"] = version
                 despues["idFirmante"] = acreditacion.id_firmante
             registro.confirmar(conn, cambios={"despues": despues})
+        if al_confirmar is not None:
+            al_confirmar(cuenta_id)
         conn.commit()
         return cuenta
     except Exception:
@@ -905,6 +929,7 @@ def actualizar_cupo(
                 "El cupo supera el máximo del subproducto en ese canal.",
             )
         anterior = repository.bloquear_cupo_personalizado(conn, id_cuenta, id_canal)
+        previos = _cupos_efectivos(conn, id_cuenta, id_canal)
         repository.guardar_cupo_personalizado(
             conn,
             id_cuenta,
@@ -922,7 +947,7 @@ def actualizar_cupo(
             modificado_por,
         )
         efectivos = _cupos_efectivos(conn, id_cuenta, id_canal)
-        if len(efectivos) != 1:
+        if len(efectivos) != 1 or len(previos) != 1:
             raise problema(
                 503,
                 "CUPO_EFECTIVO_NO_VERIFICABLE",
@@ -950,6 +975,7 @@ def actualizar_cupo(
                 "cupoNuevo": payload.model_dump(mode="json", by_alias=True),
             },
         )
+        eventos.cupo_cambiado(conn, id_cuenta, id_canal, previos[0], resultado)
         conn.commit()
     except DBAPIError as exc:
         conn.rollback()

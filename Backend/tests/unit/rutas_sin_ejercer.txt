@@ -11,10 +11,18 @@ POST /api/v1/atm/retiros
 POST /api/v1/atm/reversos
 POST /api/v1/atm/transferencias
 
+# El cuerpo genérico no crea la absorción en la base simulada; scripts/probar_absorcion.py
+# la ejerce contra SQL Server.
+POST /api/v1/sistema/absorciones
+# El cuerpo genérico no forma una definición válida; scripts/probar_lotes.py la ejerce
+POST /api/v1/sistema/lotes/definiciones
+POST /api/v1/sistema/lotes/programaciones
+
 # La petición genérica no llega a SQL
 GET /api/v1/organizacion/encargos/mios-vigentes
 POST /api/v1/organizacion/cargos
 POST /api/v1/organizacion/encargos
+POST /api/v1/organizacion/gobierno/organos
 POST /api/v1/organizacion/unidades
 PUT /api/v1/organizacion/cargos/{id_cargo}
 DELETE /api/v1/catalogos/administracion/{clave}/{id_registro}
@@ -184,6 +192,7 @@ GET /api/v1/contabilidad/cierres-diarios/pendiente
 GET /api/v1/contabilidad/cortes-e201/contexto
 GET /api/v1/contabilidad/fechas-contables/actual
 GET /api/v1/contabilidad/redenciones-aportes/control-anual
+GET /api/v1/creditos/niveles-aprobacion
 GET /api/v1/creditos/parametros-politica
 GET /api/v1/creditos/refinanciaciones/pendientes
 GET /api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion
@@ -206,3 +215,4 @@ GET /api/v1/seguridad/certificaciones/campanas
 GET /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos
 PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion
 PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/retiro
+POST /api/v1/sistema/absorciones/{idAbsorcion}/corte

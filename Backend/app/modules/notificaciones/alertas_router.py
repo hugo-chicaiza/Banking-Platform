@@ -8,7 +8,11 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Path, Query, Request
 from sqlalchemy import Connection
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.api.trazas import trazar
@@ -22,6 +26,7 @@ from app.modules.aprobaciones.router import Cola, contexto
 from app.modules.notificaciones import alertas_atencion as atencion
 from app.modules.notificaciones import alertas_negocio as alertas
 from app.modules.notificaciones import reglas_negocio as reglas
+from app.modules.notificaciones import ritmo
 from app.modules.notificaciones.router import _sin_cache
 from app.modules.organizacion import organigrama
 
@@ -66,7 +71,10 @@ Alcance = Annotated[alertas.Alcance, Depends(_alcance)]
     "/reglas-negocio",
     operation_id="NOTReglasNegocioListar",
     response_model=list[reglas.ReglaNegocioItem],
-    dependencies=[Depends(require_roles(*_CONSULTA_TODAS))],
+    dependencies=[
+        Depends(require_roles(*_CONSULTA_TODAS)),
+        Depends(solo_parametros()),
+    ],
     openapi_extra={"x-roles": list(_CONSULTA_TODAS)},
 )
 def listar_reglas(conn: Coop) -> list[reglas.ReglaNegocioItem]:
@@ -79,7 +87,7 @@ def listar_reglas(conn: Coop) -> list[reglas.ReglaNegocioItem]:
     operation_id="NOTReglaNegocioSolicitar",
     status_code=202,
     response_model=SolicitudAceptada,
-    dependencies=[Depends(require_roles("ADMIN"))],
+    dependencies=[Depends(require_roles("ADMIN")), Depends(ritmo.acciones)],
     openapi_extra={"x-roles": ["ADMIN"]},
 )
 def solicitar_cambio_regla(
@@ -106,9 +114,27 @@ def solicitar_cambio_regla(
     "/alertas-negocio",
     operation_id="NOTAlertasNegocioListar",
     response_model=alertas.PageAlertasNegocio,
+    dependencies=[Depends(ritmo.consultas)],
 )
 def listar_alertas(
     alcance: Alcance,
+    # Después del alcance: primero se comprueba quién consulta
+    _: Annotated[
+        None,
+        Depends(
+            solo_parametros(
+                "regla",
+                "estado",
+                "abiertas",
+                "antiguedadDias",
+                "mias",
+                "idUsuarioResponsable",
+                "idCargoResponsable",
+                "page",
+                "pageSize",
+            )
+        ),
+    ],
     conn: Coop,
     regla: Annotated[reglas.CodigoRegla | None, Query()] = None,
     estado: Annotated[alertas.EstadoAlerta | None, Query()] = None,
@@ -147,7 +173,9 @@ def listar_alertas(
     operation_id="NOTAlertasNegocioPendientes",
     response_model=alertas.TotalPendientes,
 )
-def contar_pendientes(alcance: Alcance, conn: Coop) -> alertas.TotalPendientes:
+def contar_pendientes(
+    alcance: Alcance, _: Annotated[None, Depends(solo_parametros())], conn: Coop
+) -> alertas.TotalPendientes:
     """Cuántas esperan a quien consulta, también si es ADMIN o SUPERVISOR."""
     return alertas.contar_pendientes(conn, alcance)
 
@@ -156,7 +184,10 @@ def contar_pendientes(alcance: Alcance, conn: Coop) -> alertas.TotalPendientes:
     "/alertas-negocio/responsables",
     operation_id="NOTAlertasNegocioResponsables",
     response_model=list[ResponsableItem],
-    dependencies=[Depends(require_roles(*_CONSULTA_TODAS))],
+    dependencies=[
+        Depends(require_roles(*_CONSULTA_TODAS)),
+        Depends(solo_parametros("q")),
+    ],
     openapi_extra={"x-roles": list(_CONSULTA_TODAS)},
 )
 def buscar_responsables(
@@ -174,6 +205,7 @@ def buscar_responsables(
     "/alertas-negocio/{idAlerta}",
     operation_id="NOTAlertaNegocioObtener",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.consultas)],
 )
 def obtener_alerta(
     id_alerta: IdAlerta, alcance: Alcance, conn: Coop
@@ -186,6 +218,7 @@ def obtener_alerta(
     "/alertas-negocio/{idAlerta}/tomar",
     operation_id="NOTAlertaNegocioTomar",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.acciones)],
 )
 def tomar_alerta(
     id_alerta: IdAlerta,
@@ -205,6 +238,7 @@ def tomar_alerta(
     "/alertas-negocio/{idAlerta}/atender",
     operation_id="NOTAlertaNegocioAtender",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.acciones)],
 )
 def atender_alerta(
     id_alerta: IdAlerta,
@@ -224,6 +258,7 @@ def atender_alerta(
     "/alertas-negocio/{idAlerta}/reasignar",
     operation_id="NOTAlertaNegocioReasignar",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.acciones)],
 )
 def reasignar_alerta(
     id_alerta: IdAlerta,

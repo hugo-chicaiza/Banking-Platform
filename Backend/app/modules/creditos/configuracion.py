@@ -10,19 +10,22 @@ from typing import Any, cast
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
+from app.core.database.db import get_engine
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.creditos.configuracion_schemas import (
     MODELOS,
     POR_SUBPRODUCTO,
+    Aprobador,
     Banda,
     CambioConfiguracion,
     Categoria,
     Clase,
     Condiciones,
+    Escalamiento,
     Fila,
     Nivel,
     Recargo,
@@ -43,6 +46,10 @@ def fecha_contable(conn: Connection) -> date:
 
 
 def alcance(conn: Connection, clase: Clase, id_: int) -> dict[str, Any]:
+    if clase == "aprobadores" and id_ != 0:
+        raise problema(
+            422, "ALCANCE_INVALIDO", "Los aprobadores rigen para toda la cooperativa."
+        )
     if clase in POR_SUBPRODUCTO:
         fila = (
             conn.execute(
@@ -141,6 +148,21 @@ def _rangos(
             )
 
 
+def _sin_huecos(niveles: list[Nivel]) -> None:
+    """Un monto sin banda dejaría solicitudes que nadie puede resolver."""
+    siguiente: Decimal | None = Decimal(0)
+    for fila in sorted(niveles, key=lambda n: n.monto_desde):
+        if siguiente is None or fila.monto_desde > siguiente:
+            raise problema(
+                422,
+                "HUECO_EN_NIVELES",
+                "Los niveles deben cubrir todos los montos desde cero.",
+            )
+        siguiente = (
+            None if fila.monto_hasta is None else fila.monto_hasta + Decimal("0.01")
+        )
+
+
 def validar_filas(clase: Clase, entradas: list[dict[str, object]]) -> list[Fila]:
     try:
         filas = [MODELOS[clase].model_validate(fila) for fila in entradas]
@@ -185,6 +207,17 @@ def validar_filas(clase: Clase, entradas: list[dict[str, object]]) -> list[Fila]
             )
     elif clase == "niveles":
         _rangos(cast(list[Nivel], filas), lambda f: (f.monto_desde, f.monto_hasta))
+        _sin_huecos(cast(list[Nivel], filas))
+    elif clase == "escalamientos":
+        criterios = [
+            (f.criterio, f.id_agencia) for f in cast(list[Escalamiento], filas)
+        ]
+        if len(set(criterios)) != len(criterios):
+            raise problema(422, "CRITERIO_DUPLICADO", "No repita un criterio.")
+    elif clase == "aprobadores":
+        personas = [f.id_usuario for f in cast(list[Aprobador], filas)]
+        if len(set(personas)) != len(personas):
+            raise problema(422, "APROBADOR_DUPLICADO", "No repita una persona.")
     elif clase in {"categorias", "recargos", "bandas"}:
         dias = cast(list[Categoria | Recargo | Banda], filas)
         _rangos(
@@ -273,6 +306,42 @@ def _validar_cuentas(conn: Connection, filas: list[Rubro]) -> None:
             )
 
 
+def _validar_aprobadores(filas: list[Aprobador]) -> None:
+    usuarios = [f.id_usuario for f in filas]
+    if not usuarios:
+        return
+    with get_engine("seguridad").connect() as seguridad:
+        activos = set(
+            seguridad.execute(
+                text("""
+                    SELECT UsuarioID FROM Organizacion.Usuarios
+                    WHERE Estado='Activo' AND UsuarioID IN :usuarios
+                """).bindparams(bindparam("usuarios", expanding=True)),
+                {"usuarios": usuarios},
+            ).scalars()
+        )
+    if activos != set(usuarios):
+        raise problema(
+            422, "APROBADOR_NO_VALIDO", "Hay una persona que no existe o está inactiva."
+        )
+
+
+def _validar_agencias(conn: Connection, filas: list[Escalamiento]) -> None:
+    agencias = {f.id_agencia for f in filas if f.id_agencia is not None}
+    if not agencias:
+        return
+    existentes = set(
+        conn.execute(
+            text("""
+                SELECT IdAgencia FROM Organizacion.Agencia WHERE IdAgencia IN :agencias
+            """).bindparams(bindparam("agencias", expanding=True)),
+            {"agencias": sorted(agencias)},
+        ).scalars()
+    )
+    if existentes != agencias:
+        raise problema(422, "AGENCIA_NO_ENCONTRADA", "La agencia no existe.")
+
+
 def _objetivo(objetivo: Objetivo) -> tuple[Clase, int]:
     clase, _, id_ = objetivo.id.partition(":")
     if (
@@ -334,6 +403,10 @@ class Programador:
             validar_tasas(conn, tipo, cast(list[Tasa], filas), datos.vigencia_desde)
         if clase in {"seguros", "impuestos"}:
             _validar_cuentas(conn, cast(list[Rubro], filas))
+        if clase == "aprobadores":
+            _validar_aprobadores(cast(list[Aprobador], filas))
+        if clase == "escalamientos":
+            _validar_agencias(conn, cast(list[Escalamiento], filas))
         cambio = {
             **datos.model_dump(mode="json", by_alias=True, exclude={"filas"}),
             "filas": [f.model_dump(mode="json", by_alias=True) for f in filas],

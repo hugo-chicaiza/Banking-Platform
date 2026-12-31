@@ -716,6 +716,181 @@ def test_rechaza_periodo_vencido_no_restrictivo(entorno, caso):
     assert d._motivo(error.value) == "VIGENCIA_AGOTADA"
 
 
+@pytest.mark.parametrize(
+    "caso", ["matriz", "segregacion", "incompatibles", "nivel", "jornada"]
+)
+def test_expirar_no_exige_una_asignacion_coherente(entorno, monkeypatch, caso):
+    from app.modules.auth.politica_roles import PoliticaRoles
+
+    _, conn = entorno
+    roles = ["CAJERO", "ASESOR"]
+    datos = EXPIRAR | {"roles": roles}
+    foto = ("user_7", "Activo", "CAJERO,ASESOR", 2, None, None, False)
+    politica = PoliticaRoles.model_construct(
+        niveles={"ADMIN": 1 if caso == "nivel" else 9, "CAJERO": 2, "ASESOR": 2},
+        privilegiados=set(),
+        incompatibles=[("CAJERO", "ASESOR")] if caso == "incompatibles" else [],
+    )
+    monkeypatch.setattr(d.politica_roles, "vigente", lambda: politica)
+    monkeypatch.setattr(
+        d.service,
+        "_cargar",
+        lambda *a, **kw: {
+            "Estado": "Activo",
+            "RolesWorkOS": "CAJERO,ASESOR",
+            "AgenciaID": 2,
+            "KeyUsuario": "user_7",
+        },
+    )
+    monkeypatch.setattr(d.service, "_validar_ultimo_admin", Mock())
+    if caso == "matriz":
+        # La agencia principal no figura en las asignaciones: PRINCIPAL_NO_ASIGNADA.
+        monkeypatch.setattr(d.agencias_repository, "asignaciones", lambda *_: ["003"])
+    if caso == "segregacion":
+        monkeypatch.setattr(
+            d.segregacion,
+            "validar_asignacion",
+            Mock(side_effect=d.problema(422, "PERMISOS_INCOMPATIBLES", "x")),
+        )
+    if caso == "jornada":
+        monkeypatch.setattr(d, "jornada_abierta_de_usuario", lambda *a, **kw: True)
+    lectura = conn.execute.return_value.one_or_none
+    lectura.return_value = foto
+    conn.execute.return_value.rowcount = 1
+
+    def decidir(cambio):
+        lectura.side_effect = None
+        destino = d.Movimiento.model_validate(cambio).objetivo()
+        plan = d.Directorio().preparar(conn, destino, cambio, date.today())
+        prueba = congelar(
+            {
+                "cambio": cambio,
+                "version": plan.version,
+                "antes": plan.antes,
+                "despues": plan.despues,
+            }
+        )
+        lectura.side_effect = [
+            SimpleNamespace(
+                Contenido=prueba.texto,
+                HashContenido=prueba.huella,
+                SolicitadoPor="1",
+                ResueltoPor="2",
+                IdObjetivo=destino.id,
+                IdInternoSolicitante=1,
+                IdInternoResolutor=2,
+                IdEncargo=None,
+            ),
+            foto,
+        ]
+
+    decidir(datos)
+    if caso in ("nivel", "jornada"):
+        with pytest.raises(HTTPException) as error:
+            d._sincronizar(20)
+        assert d._motivo(error.value) == (
+            "NIVEL_INSUFICIENTE" if caso == "nivel" else "CAMBIO_NO_DISPONIBLE"
+        )
+        cast(Mock, d.acceso_personal.evento).assert_not_called()
+        return
+    assert d._sincronizar(20)
+    if caso == "segregacion":
+        return
+    # Un cambio ordinario de acceso conserva todas las validaciones.
+    decidir(datos | {"hasta": "2099-01-01T00:00:00Z"})
+    with pytest.raises(HTTPException) as error:
+        d._sincronizar(21)
+    assert d._motivo(error.value) == (
+        "PRINCIPAL_NO_ASIGNADA" if caso == "matriz" else "ROLES_INCOMPATIBLES"
+    )
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        {"roles": ["ADMIN"]},
+        {"roles": ["CAJERO", "ADMIN"]},
+        {"roles": ["ADMIN"], "hasta": "2099-01-01T00:00:00Z"},
+        {"hasta": "2099-01-01T00:00:00Z"},
+        {"hasta": "2001-01-03T00:00:00Z"},
+        {"desde": "1999-01-01T00:00:00Z"},
+        {"desde": "1999-01-01T00:00:00Z", "soporte": True},
+    ],
+)
+def test_marca_de_expiracion_no_concede_acceso(entorno, monkeypatch, cambio):
+    """Una marca congelada no evita validaciones si el cambio no solo retira acceso."""
+    from datetime import datetime
+
+    _, conn = entorno
+    datos = EXPIRAR | cambio
+    destino = d.Movimiento.model_validate(datos).objetivo()
+    foto = ("user_7", "Activo", "CAJERO", 2, None, datetime(2001, 1, 2, 14), False)
+    lectura = conn.execute.return_value.one_or_none
+    lectura.return_value = foto
+    antes, version = d.Directorio()._foto(conn, destino)
+    despues = d._despues(d.Movimiento.model_validate(datos), antes)
+    prueba = congelar(
+        {
+            "cambio": datos,
+            "version": version,
+            "antes": antes,
+            "despues": {**despues, "expiracionRetroactiva": True},
+        }
+    )
+    lectura.side_effect = [
+        SimpleNamespace(
+            Contenido=prueba.texto,
+            HashContenido=prueba.huella,
+            SolicitadoPor="1",
+            ResueltoPor="2",
+            IdObjetivo=destino.id,
+            IdInternoSolicitante=1,
+            IdInternoResolutor=2,
+            IdEncargo=None,
+        ),
+        foto,
+    ]
+    roles, expirar = Mock(), Mock()
+    monkeypatch.setattr(d.repository, "actualizar_rol", roles)
+    monkeypatch.setattr(d, "_expirar", expirar)
+    with pytest.raises(HTTPException) as error:
+        d._sincronizar(20)
+    assert d._motivo(error.value) == "VIGENCIA_AGOTADA"
+    roles.assert_not_called()
+    expirar.assert_not_called()
+    cast(Mock, d.service._aplicar_rol_en_workos).assert_not_called()
+    cast(Mock, d.acceso_personal.evento).assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("codigo", "definitivo"),
+    [
+        ("VIGENCIA_AGOTADA", True),
+        ("SOLICITUD_DESACTUALIZADA", True),
+        ("DECISION_NO_DIRECTA", True),
+        ("PRINCIPAL_NO_ASIGNADA", False),
+        ("SIN_PERMISO", False),
+        ("WORKOS_NO_DISPONIBLE", False),
+        ("CODIGO_AJENO", False),
+    ],
+)
+def test_fallo_indica_codigo_y_si_es_definitivo(
+    entorno, monkeypatch, codigo, definitivo
+):
+    registro = Mock()
+    monkeypatch.setattr(d.audit, "registrar", registro)
+    monkeypatch.setattr(d, "_pendientes", lambda: [20])
+    monkeypatch.setattr(
+        d, "_sincronizar", Mock(side_effect=d.problema(409, codigo, "privado"))
+    )
+    assert d.sincronizar().errores == 1
+    evento = registro.call_args.args[0]
+    esperado = "OPERACION_RECHAZADA" if codigo == "CODIGO_AJENO" else codigo
+    assert evento.descripcion == esperado
+    assert evento.cambios["definitivo"] is definitivo
+    assert evento.cambios["entidad"] == 1
+
+
 @pytest.mark.parametrize("fase", ["lectura", "movimiento", "despacho"])
 def test_fallo_de_lote_conserva_traza_y_entidad(entorno, monkeypatch, caplog, fase):
     from app.core.trazabilidad import en_traza

@@ -84,3 +84,27 @@ def test_edicion_audita_anterior_y_nuevo_solo_una_vez(monkeypatch):
             "despues": {"diaIso": 1, **_CUERPO},
         },
     )
+
+
+def test_operaciones_por_canal_solo_lectura_y_permiso(monkeypatch):
+    conn = MagicMock(spec=Connection)
+    existe, filas = MagicMock(), MagicMock()
+    existe.scalar.return_value = 17
+    filas.mappings.return_value = [
+        {"codigo": "Deposito", "nombre": "Depósito", "permitido": True},
+        {"codigo": "Retiro", "nombre": "Retiro", "permitido": False},
+    ]
+    conn.execute.side_effect = [existe, filas]
+    ruta = _RUTA.replace("/horario", "/operaciones")
+    respuesta = _cliente(conn, "ASESOR", monkeypatch).get(ruta)
+    assert respuesta.status_code == 200
+    assert respuesta.headers["Cache-Control"] == "no-store"
+    assert respuesta.json() == [
+        {"codigo": "Deposito", "nombre": "Depósito", "permitido": True},
+        {"codigo": "Retiro", "nombre": "Retiro", "permitido": False},
+    ]
+    assert conn.execute.call_args.args[1] == {"canal": 17}
+    assert funcion_api("GET", ruta) == "catalogos.consultar"
+    assert _cliente(conn, "CAJERO", monkeypatch).get(ruta).status_code == 403
+    assert _cliente(conn, "ADMIN", monkeypatch).post(ruta, json={}).status_code == 405
+    assert conn.execute.call_count == 2

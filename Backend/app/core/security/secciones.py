@@ -228,6 +228,22 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
         ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
+        (
+            "GET",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales",
+        ),
+        (
+            "PUT",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales",
+        ),
+        (
+            "POST",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales/revelacion/desafio",
+        ),
+        (
+            "POST",
+            "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales/personales/revelacion",
+        ),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
         ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"),
@@ -251,6 +267,16 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "productos.consultar": (
         ("GET", "/api/v1/productos/{id_producto}/campos-adicionales"),
         ("PUT", "/api/v1/productos/{id_producto}/campos-adicionales"),
+        ("GET", "/api/v1/productos/{id_producto}/campos-adicionales/personales"),
+        ("PUT", "/api/v1/productos/{id_producto}/campos-adicionales/personales"),
+        (
+            "POST",
+            "/api/v1/productos/{id_producto}/campos-adicionales/personales/revelacion/desafio",
+        ),
+        (
+            "POST",
+            "/api/v1/productos/{id_producto}/campos-adicionales/personales/revelacion",
+        ),
         ("GET", "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}"),
         ("GET", "/api/v1/productos/subproductos/{id_sub}/vigencias"),
         ("GET", "/api/v1/productos/subproductos/{id_sub}/activacion"),
@@ -324,9 +350,21 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/catalogos/administracion"),
         ("GET", "/api/v1/catalogos/administracion/{clave}"),
         ("GET", "/api/v1/catalogos/canales/{id_canal}/horario"),
+        ("GET", "/api/v1/catalogos/canales/{id_canal}/productos"),
+        ("GET", "/api/v1/catalogos/canales/{id_canal}/operaciones"),
         ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"),
         ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"),
         ("PUT", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"),
+        ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales"),
+        ("PUT", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales"),
+        (
+            "POST",
+            "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales/revelacion/desafio",
+        ),
+        (
+            "POST",
+            "/api/v1/catalogos/canales/{id_canal}/campos-adicionales/personales/revelacion",
+        ),
         ("GET", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"),
         ("POST", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"),
         ("POST", "/api/v1/catalogos/administracion/{clave}"),
@@ -404,6 +442,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PUT", "/api/v1/usuarios/{idUsuario}/roles"),
         ("POST", "/api/v1/usuarios/directorio/sincronizar"),
         ("POST", "/api/v1/usuarios/directorio/movimientos"),
+        ("GET", "/api/v1/usuarios/{idUsuario}/excepcion-mfa"),
+        ("POST", "/api/v1/usuarios/{idUsuario}/excepcion-mfa"),
         ("GET", "/api/v1/usuarios/acceso/politica"),
         ("GET", "/api/v1/usuarios/{idUsuario}/acceso"),
         ("POST", "/api/v1/usuarios/{idUsuario}/acceso/desbloquear"),
@@ -427,6 +467,8 @@ COMPARTIDAS = (
             "cantones/{canton}/parroquias",
             "denominaciones",
             "tipos-movimiento-caja",
+            "tipos-retencion",
+            "motivos-estado-tarjeta/vigentes",
             "canales",
             "redes",
             "sistemas-amortizacion",
@@ -439,6 +481,7 @@ COMPARTIDAS = (
             "tipos-antecedente",
             "tipos-direccion",
             "tipos-documento",
+            "tipos-relacion-cliente",
             "productos",
         )
     ),
@@ -492,6 +535,15 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"),
     ("GET", "/api/v1/organizacion/encargos/avisos"),
     ("GET", "/api/v1/organizacion/encargos/mios-vigentes"),
+    # GOB-I01: órganos de gobierno; se controlan por rol
+    ("GET", "/api/v1/organizacion/gobierno"),
+    ("POST", "/api/v1/organizacion/gobierno/organos"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/registro"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/cese"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/anulacion"),
+    ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/dignidades"),
+    ("POST", "/api/v1/organizacion/gobierno/dignidades/{id_dignidad}/cese"),
 )
 
 AMBITOS = (

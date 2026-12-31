@@ -74,6 +74,11 @@ class PinDebil(ErrorHsm):
 
 
 class HsmClient(Protocol):
+    @property
+    def version_pan(self) -> int:
+        """Versión de la clave con que `cifrar_pan` cifra; se guarda con el PAN."""
+        ...
+
     def huella_pan(self, pan: str) -> bytes:
         """Devuelve una huella HMAC-SHA-256 de PAN; nunca una SHA simple."""
         ...
@@ -194,6 +199,8 @@ class HsmSimulado:
     claves_pin_block: dict[str, bytes] = field(repr=False)
     referencia_pin_block: str
     clave_hmac_pan: bytes = field(default=b"", repr=False)
+    version_pan: int = VERSION_PAN
+    claves_pan_anteriores: dict[int, bytes] = field(default_factory=dict, repr=False)
 
     def huella_pan(self, pan: str) -> bytes:
         if not pan.isascii() or not pan.isdigit() or not self.clave_hmac_pan:
@@ -216,10 +223,15 @@ class HsmSimulado:
         id_tarjeta: int,
         version: int = VERSION_PAN,
     ) -> str:
-        if referencia != REFERENCIA_PAN or version != VERSION_PAN:
+        clave = (
+            self.clave_pan
+            if version == self.version_pan
+            else self.claves_pan_anteriores.get(version)
+        )
+        if referencia != REFERENCIA_PAN or clave is None:
             raise HsmNoDisponible("Referencia de clave de PAN desconocida")
         try:
-            claro = AESGCM(self.clave_pan).decrypt(
+            claro = AESGCM(clave).decrypt(
                 cifrado[:_NONCE_GCM], cifrado[_NONCE_GCM:], _dato_asociado(id_tarjeta)
             )
         except InvalidTag:
@@ -373,9 +385,19 @@ def obtener_hsm() -> HsmClient:
                 getattr(s, "hsm_sim_clave_hmac_pan", SecretStr("")).get_secret_value(),
                 (32,),
             ),
+            version_pan=getattr(s, "hsm_sim_version_pan", VERSION_PAN),
+            claves_pan_anteriores={
+                version: _clave(clave.get_secret_value(), (32,))
+                for version, clave in getattr(
+                    s, "hsm_sim_claves_pan_anteriores", {}
+                ).items()
+            },
         )
+        if any(v >= hsm.version_pan or v < 1 for v in hsm.claves_pan_anteriores):
+            raise ValueError("Versión anterior posterior a la vigente")
         claves = [
             hsm.clave_pan,
+            *hsm.claves_pan_anteriores.values(),
             hsm.clave_hmac_pan,
             hsm.clave_pvk,
             *hsm.claves_pin_block.values(),

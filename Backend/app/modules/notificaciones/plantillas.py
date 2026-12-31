@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import pairwise
 from typing import Literal, get_args
 
 from app.modules.notificaciones.modelos import (
@@ -17,6 +18,7 @@ from app.modules.notificaciones.modelos import (
     Categoria,
     en_una_linea,
     ocultar_tarjetas,
+    unidades,
 )
 
 Segmento = Literal["TODOS", "NATURAL", "JURIDICO"]
@@ -95,6 +97,7 @@ EVENTOS: dict[str, Evento] = {
         Evento("PIN_CAMBIADO", "Cambio de clave de la tarjeta", "SEGURIDAD"),
         Evento("AUTORIZADO_AGREGADO", "Persona autorizada agregada", "SEGURIDAD"),
         Evento("AUTORIZADO_RETIRADO", "Persona autorizada retirada", "SEGURIDAD"),
+        Evento("CUPO_CAMBIADO", "Cambio de límites de la cuenta", "SEGURIDAD"),
         Evento("DATOS_CAMBIADOS", "Cambio de datos del cliente", "SEGURIDAD"),
         Evento("CUOTA_VENCIDA", "Cuota vencida", "COBRANZA", _CUOTA),
         Evento("CUOTA_POR_VENCER", "Recordatorio de cuota", "INFORMATIVO", _CUOTA),
@@ -115,18 +118,23 @@ def admite_preferencias(evento: str, categoria: str) -> bool:
 
 # --- Reglas del texto --------------------------------------------------------------
 
-_ENLACE = re.compile(
-    r"https?://|www\.|(?<![@\w.-])[\w-]+(?:\.[\w-]+)*"
-    r"\.(?:com|net|org|ec|info|link|ly|io|app|me|co)\b",
-    re.IGNORECASE,
+_ENLACE = re.compile(r"://|www\.", re.IGNORECASE)
+_CORREO = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_CON_PUNTOS = re.compile(r"[\w.-]+")
+_TERMINACION = re.compile(
+    r"[\w-]\.(?:com|net|org|ec|info|link|ly|io|app|me|co)\b", re.IGNORECASE
 )
+_ABREVIADAS = frozenset({"p.ej", "cta.cte", "ee.uu", "ff.aa", "rr.hh"})
+_UNION = "\u200d"
 _PIDE = re.compile(
-    r"(?P<antes>\b\w+\s+)?(?:nos\s+)?"
-    r"\b(?:ingres|envi|compart|digit|escrib|respond|confirm|proporcion|entreg|indiqu"
-    r"|digan|mand|facilit|revel|remit|reenvi|introduzc|valid|actualic|inform)\w*\b"
+    r"(?P<antes>\b\w+\s+)?(?:(?:nos|les?|te|me)\s+){0,2}"
+    r"\b(?:(?:ingres|envi|compart|digit|escrib|respond|confirm|proporcion|entreg|indiqu"
+    r"|digan|mand|facilit|revel|remit|reenvi|introduzc|valid|actualic|inform|dict[ae])\w*"
+    r"|d[ae]me|denme|denn?os|dime|dinos|digame|pasen?os|paseme"
+    r"|cuent[ae]nos|cuent[ae]me|(?:necesit|solicit)amos(?!\s+que\b))\b"
     r"[^.!?\n]*?\b(?:clave|contrasena|pin|codigo|cvv|token|otp)s?\b"
 )
-_NIEGA = frozenset({"no", "nunca", "jamas"})
+_NIEGA = frozenset({"no", "ni", "nunca", "jamas"})
 _SIMBOLO = re.compile(r"[$#%&*+=<>|~^@/\\€]")
 _SIGLA = re.compile(r"\b[A-ZÁÉÍÓÚÑ]{2,}\b")
 _ABREVIATURA = re.compile(
@@ -145,10 +153,59 @@ def _sin_tildes(texto: str) -> str:
     return "".join(c for c in base if not unicodedata.combining(c))
 
 
+def _es_dominio(palabra: str) -> bool:
+    """Una palabra pegada a otra tras un punto: «coop.fin.ec», «Premios.Shop».
+
+    «S.A.», «a.m.», «28.12.2026», «EE.UU.» y «tarifas.pdf» no. «cuota.Gracias» sí: no se
+    distingue de un dominio, y basta un espacio para corregirlo.
+    """
+    if _TERMINACION.search(palabra):
+        return True
+    limpia = palabra.strip(".-").lower()
+    partes = limpia.split(".")
+    if limpia in _ABREVIADAS or (len(partes) == 2 and partes[1] == "pdf"):
+        return False
+    return any(
+        anterior and len(parte) > 1 and parte[:2].isalpha()
+        for anterior, parte in pairwise(partes)
+    )
+
+
+def _lleva_enlace(texto: str) -> bool:
+    # NFKC: un punto o una letra de ancho completo también forman un enlace
+    texto = _CORREO.sub(" ", unicodedata.normalize("NFKC", texto))
+    return _ENLACE.search(texto) is not None or any(
+        _es_dominio(p) for p in _CON_PUNTOS.findall(texto)
+    )
+
+
+def _lleva_invisibles(texto: str) -> bool:
+    """Caracteres de formato (Cf). El de unión se admite solo entre dos emojis."""
+
+    def emoji(c: str) -> bool:
+        # Símbolo, tono de piel o selector de presentación
+        return unicodedata.category(c) in ("So", "Sk", "Sm") or c == "\ufe0f"
+
+    return any(
+        unicodedata.category(c) == "Cf"
+        and not (
+            c == _UNION
+            and 0 < n < len(texto) - 1
+            and emoji(texto[n - 1])
+            and emoji(texto[n + 1])
+        )
+        for n, c in enumerate(texto)
+    )
+
+
 def _pide_secreto(texto: str) -> bool:
+    texto_nfc = unicodedata.normalize("NFC", texto)
     return any(
         (m["antes"] or "").strip() not in _NIEGA
-        for m in _PIDE.finditer(_sin_tildes(texto))
+        # «dé» pide; sin la tilde se confundiría con la preposición
+        for m in _PIDE.finditer(
+            _sin_tildes(re.sub(r"\bdé\b", "deme", texto_nfc, flags=re.IGNORECASE))
+        )
     )
 
 
@@ -161,8 +218,14 @@ def revisar(evento: Evento, canal: Canal, asunto: str, cuerpo: str) -> list[str]
     fijo = _VARIABLE.sub(" ", todo)
     if usadas - evento.variables.keys() or "{" in fijo or "}" in fijo:
         faltas.append("Use solo las variables de este evento, entre llaves dobles.")
-    if _ENLACE.search(fijo):
-        faltas.append("El texto no puede llevar enlaces ni páginas web.")
+    if _lleva_invisibles(todo):
+        faltas.append("El texto tiene caracteres invisibles; escríbalo de nuevo.")
+    # Una variable cuenta como una palabra: «{{institucion}}.shop» también es un enlace
+    if _lleva_enlace(_VARIABLE.sub("x", todo)):
+        faltas.append(
+            "El texto no puede llevar enlaces ni páginas web. Si no lo es, deje un "
+            "espacio después del punto."
+        )
     if ocultar_tarjetas(fijo) != fijo:
         faltas.append("El texto no puede llevar un número de tarjeta completo.")
     if _pide_secreto(fijo):
@@ -175,6 +238,13 @@ def revisar(evento: Evento, canal: Canal, asunto: str, cuerpo: str) -> list[str]
     if faltan := [v for v in evento.exigidas if v not in en_cuerpo]:
         lista = ", ".join(f"{{{{{v}}}}}" for v in faltan)
         faltas.append(f"Incluya los datos del movimiento: {lista}.")
+    # {{detalle}} ya trae la frase (K-CAN-27)
+    if (
+        evento.codigo.startswith("MOVIMIENTO_")
+        and "detalle" not in en_cuerpo
+        and "transaccion exitosa" not in " ".join(_sin_tildes(cuerpo).split())
+    ):
+        faltas.append("Incluya la frase «transacción exitosa» o {{detalle}}.")
     if evento.categoria == "SEGURIDAD" and "proteccion" not in en_cuerpo:
         faltas.append("Incluya {{proteccion}}: nunca se piden claves.")
     if evento.categoria not in OBLIGATORIAS and "baja" not in en_cuerpo:
@@ -191,6 +261,11 @@ def revisar(evento: Evento, canal: Canal, asunto: str, cuerpo: str) -> list[str]
 
 
 # --- Composición -------------------------------------------------------------------
+
+
+# Por qué no se usó una plantilla vigente (EnvioComposicion.MotivoSinPlantilla)
+Fallo = Literal["DATOS_INCOMPLETOS", "SMS_DEMASIADO_LARGO"]
+FALLOS: tuple[Fallo, ...] = get_args(Fallo)
 
 
 @dataclass(frozen=True)
@@ -218,7 +293,7 @@ def texto_del_sistema(aviso: Aviso) -> str:
     if aviso.categoria != "SEGURIDAD":
         return aviso.texto
     completo = f"{aviso.texto.rstrip()} {PROTECCION}"
-    return completo if len(completo.encode("utf-16-le")) <= 4000 else aviso.texto
+    return completo if unidades(completo) <= 2000 else aviso.texto
 
 
 def valores(aviso: Aviso, contexto: Contexto) -> dict[str, str]:
@@ -244,16 +319,17 @@ def reemplazar(texto: str, datos: Mapping[str, str]) -> str:
 
 
 def componer(
-    id_version: int, asunto: str, cuerpo: str, datos: Mapping[str, str]
-) -> Contenido | None:
-    """None si falta un dato o el resultado no cabe."""
+    id_version: int, canal: Canal, asunto: str, cuerpo: str, datos: Mapping[str, str]
+) -> Contenido | Fallo:
+    """El contenido o por qué no se usa la plantilla. Nunca corta el texto."""
     if any(not datos.get(v) for v in _VARIABLE.findall(asunto + cuerpo)):
-        return None
+        return "DATOS_INCOMPLETOS"
     titulo = ocultar_tarjetas(en_una_linea(reemplazar(asunto, datos)))[:150]
     texto = ocultar_tarjetas(reemplazar(cuerpo, datos))
-    # nvarchar cuenta unidades UTF-16, no caracteres
-    if len(texto.encode("utf-16-le")) > 4000 or len(titulo.encode("utf-16-le")) > 300:
-        return None
+    if canal == "SMS" and len(texto) > MAX_SMS:
+        return "SMS_DEMASIADO_LARGO"
+    if unidades(texto) > 2000 or unidades(titulo) > 150:
+        return "DATOS_INCOMPLETOS"
     return Contenido(id_version, titulo, texto)
 
 

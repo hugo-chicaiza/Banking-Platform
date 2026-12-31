@@ -528,6 +528,11 @@ EXCLUIDAS = {
 # listas de siembra o en EXCLUIDAS (lo exige scripts.revisar_filtro_entidad).
 SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
     "cooperativa": {
+        "Sistema": (
+            "ArchivoDefinicion ArchivoProgramacion Lote LoteFila "
+            "Absorcion AbsorcionEquivalencia AbsorcionNumero AbsorcionCuadre "
+            "AbsorcionCarga"
+        ),
         "ATM": (
             "ATM CuadreATM Gaveta GavetaMovimiento LiquidacionRed PartidaRed "
             "SolicitudEfectivoATM"
@@ -592,6 +597,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "EnvioComposicion EnvioContactoAnterior EnvioContenido "
             "Intento OrdenCanal PreferenciaAviso Suscripcion"
         ),
+        "Organizacion": "DignidadGobierno MiembroGobierno OrganoGobierno",
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada CodigoVerificacion",
         "Tarjeta": (
@@ -621,7 +627,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         # Cada cooperativa configura su propia política de segregación.
         "Seguridad": (
             "AccesoPorCertificar AprobacionAplicada Bloqueos CampanaCertificacion ContextoAgenciaSesion "
-            "DirectorioPersonal EventoPersonal HorarioRolPermiso "
+            "DirectorioPersonal EventoPersonal HorarioRolPermiso RevisionCritica EntregaSiem "
             "InterbancariaCorrelacion LogTransacciones PermisoCampoRol "
             "PermisoIncompatible RolCritico SesionPersonal Sesiones "
             "SincronizacionProveedor SolicitudAprobacion "

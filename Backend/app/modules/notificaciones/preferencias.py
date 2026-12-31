@@ -4,6 +4,8 @@ Solo filtra los informativos y comerciales. Seguridad, movimientos, cargos y cob
 salen siempre (K-CNS-36, K-FIR-20).
 """
 
+import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -35,6 +37,10 @@ _EDAD_CONSENTIMIENTO = 15
 # Lo comercial, de lunes a viernes. El cliente puede pedir otras horas (K-CNS-18)
 _ABRE_COMERCIAL, _CIERRA_COMERCIAL = time(8), time(20)
 _SABADO = 5
+
+# Por cliente, tipo de envío y día. Basta con las altas: cada baja u oposición sigue a
+# una, así que el historial queda acotado sin negar nunca una baja
+MAX_ALTAS = 5
 
 # Acción: desde qué estado se admite. Lo informativo nace activo; lo comercial exige que
 # el cliente lo pida y luego lo confirme.
@@ -194,6 +200,7 @@ def obtener(conn: Connection, id_cliente: int) -> dict[str, Any]:
         "hora_desde": una["HoraDesde"] if una else None,
         "hora_hasta": una["HoraHasta"] if una else None,
         "monto_minimo": una["MontoMinimo"] if una else None,
+        "version": _version(filas),
         "suscripciones": [
             {
                 "tipo": tipo,
@@ -237,10 +244,18 @@ def guardar(
     hora_hasta: time | None,
     monto_minimo: Decimal | None,
     por: int,
+    version: str | None = None,
 ) -> dict[str, Any]:
     """Una fila por canal. Devuelve el antes y el después para la bitácora."""
     _bloquear(conn, id_cliente)
-    antes = _resumen(datos.preferencias(conn, id_cliente))
+    filas = datos.preferencias(conn, id_cliente)
+    if version is not None and version != _version(filas):
+        raise problema(
+            409,
+            "PREFERENCIAS_CAMBIADAS",
+            "Las preferencias cambiaron. Actualice la página antes de guardar.",
+        )
+    antes = _resumen(filas)
     for canal in CANALES:
         datos.guardar(
             conn,
@@ -272,6 +287,14 @@ def _resumen(filas: Mapping[Canal, Mapping[str, Any]]) -> dict[str, Any]:
         "horaHasta": texto("HoraHasta"),
         "montoMinimo": texto("MontoMinimo"),
     }
+
+
+def _version(filas: Mapping[Canal, Mapping[str, Any]]) -> str:
+    """Huella de los canales, el horario y el mínimo; 100 y 100.00 son el mismo."""
+    resumen = _resumen(filas)
+    if resumen["montoMinimo"] is not None:
+        resumen["montoMinimo"] = f"{Decimal(resumen['montoMinimo']):.2f}"
+    return hashlib.sha256(json.dumps(resumen).encode()).hexdigest()
 
 
 def _representante(
@@ -340,6 +363,14 @@ def suscribir(
             409,
             "SUSCRIPCION_NO_ADMITIDA",
             "Esa acción no corresponde al estado actual. Actualice la página.",
+        )
+    # Con el cliente ya bloqueado: dos altas a la vez no pasan del máximo
+    if accion == "ALTA" and datos.altas_recientes(conn, id_cliente, tipo) >= MAX_ALTAS:
+        raise problema(
+            409,
+            "DEMASIADAS_ALTAS",
+            f"El cliente ya tuvo {MAX_ALTAS} altas de este tipo en las últimas 24 horas. "
+            "Intente más tarde.",
         )
     id_representante = None
     if tipo == "COMERCIAL" and accion in ("ALTA", "CONFIRMACION"):

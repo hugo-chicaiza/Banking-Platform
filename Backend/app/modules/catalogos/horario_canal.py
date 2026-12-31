@@ -1,23 +1,26 @@
 """Horarios de atención propios de la cooperativa para canales del catálogo común."""
 
+from datetime import date
 from typing import Annotated, Self
 
-from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import ConfigDict, Field, model_validator
 from sqlalchemy import Connection, text
 
-from app.core.api.errors import problema
+from app.core.api.errors import problema, solo_parametros
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
 from app.core.database.entidad import actual
-from app.core.security.auth import Usuario, require_roles
+from app.core.security.auth import Usuario, require_permiso, require_roles
 from app.core.security.operador import auditar
+from app.modules.parametros.service import hoy
 
-router = APIRouter(prefix="/canales/{id_canal}/horario")
+router = APIRouter(prefix="/canales/{id_canal}")
 ROLES_LECTURA = ("ADMIN", "ASESOR", "SUPERVISOR")
 Lector = Annotated[Usuario, Depends(require_roles(*ROLES_LECTURA))]
 Editor = Annotated[Usuario, Depends(require_roles("ADMIN"))]
+LectorProductos = Annotated[Usuario, Depends(require_permiso("prd-consultar"))]
 Db = Annotated[Connection, Depends(cooperativa)]
 Canal = Annotated[int, Path(gt=0, le=2_147_483_647)]
 DiaISO = Annotated[int, Field(ge=1, le=7, strict=True)]
@@ -45,11 +48,56 @@ class Intervalo(CamelModel):
         return self
 
 
+class OperacionCanal(CamelModel):
+    codigo: str
+    nombre: str
+    permitido: bool
+
+
+_OPERACIONES = text("""
+    SELECT x.CodigoTipo AS codigo, t.Nombre AS nombre, x.Permitido AS permitido
+    FROM Transacciones.TipoTransaccionCanal AS x
+    JOIN Transacciones.TipoTransaccion AS t ON t.CodigoTipo=x.CodigoTipo
+    WHERE x.IdCanal=:canal
+    ORDER BY t.Nombre,x.CodigoTipo
+""")
+
+
 class DiaHorario(Intervalo):
     dia_iso: DiaISO
 
 
+class SubproductoCanal(CamelModel):
+    id_sub_producto: int
+    producto: str
+    subproducto: str
+    cupo_vigente: bool
+
+
+class ProductosCanal(CamelModel):
+    fecha: date
+    subproductos: list[SubproductoCanal]
+    siguiente: int | None
+
+
 _CANAL = text("SELECT 1 FROM Canal.Canal WHERE IdCanal=:canal AND Estado='A'")
+_TAMANO_PAGINA = 40
+_PRODUCTOS_CANAL = text("""
+    SELECT TOP (:limite) s.IdSubProducto AS id_sub_producto,
+           p.NombreProducto AS producto, s.NombreSubProducto AS subproducto,
+           CAST(CASE WHEN EXISTS (
+               SELECT 1 FROM ProductosFinancieros.ProductoCanalCupo c
+               WHERE c.IdEntidad=s.IdEntidad AND c.IdSubProducto=s.IdSubProducto
+                 AND c.IdCanal=:canal AND c.EstadoCupo='A' AND c.VigenciaDesde<=:fecha
+                 AND (c.VigenciaHasta IS NULL OR c.VigenciaHasta>=:fecha)
+           ) THEN 1 ELSE 0 END AS bit) AS cupo_vigente
+    FROM ProductosFinancieros.SubProducto s
+    JOIN ProductosFinancieros.Producto p
+      ON p.IdEntidad=s.IdEntidad AND p.IdProducto=s.IdProducto
+    WHERE s.IdEntidad=:entidad AND s.IdSubProducto>:despues
+      AND s.Estado='A' AND p.Estado='A' AND p.TipoProducto IN ('Cuenta','Tarjeta')
+    ORDER BY s.IdSubProducto
+""")
 _LISTAR = text("""
     SELECT DiaISO AS dia_iso, AbreMinuto AS abre_minuto, CierraMinuto AS cierra_minuto
     FROM Canal.HorarioAtencion
@@ -84,7 +132,60 @@ def _exigir_canal(conn: Connection, id_canal: int) -> None:
         raise problema(404, "CANAL_NO_ENCONTRADO", "El canal no está disponible.")
 
 
-@router.get("", openapi_extra={"x-roles": list(ROLES_LECTURA)})
+@router.get(
+    "/productos",
+    dependencies=[Depends(solo_parametros("despues"))],
+    openapi_extra={"x-permissions": ["prd-consultar"]},
+)
+def productos_del_canal(
+    id_canal: Canal,
+    _: LectorProductos,
+    conn: Db,
+    response: Response,
+    despues: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+) -> ProductosCanal:
+    entidad = _entidad_sesion()
+    _exigir_canal(conn, id_canal)
+    fecha = hoy()
+    filas = (
+        conn.execute(
+            _PRODUCTOS_CANAL,
+            {
+                "entidad": entidad,
+                "canal": id_canal,
+                "fecha": fecha,
+                "despues": despues,
+                "limite": _TAMANO_PAGINA + 1,
+            },
+        )
+        .mappings()
+        .all()
+    )
+    subproductos = [SubproductoCanal.model_validate(f) for f in filas[:_TAMANO_PAGINA]]
+    response.headers["Cache-Control"] = "no-store"
+    siguiente = (
+        subproductos[-1].id_sub_producto if len(filas) > _TAMANO_PAGINA else None
+    )
+    return ProductosCanal(fecha=fecha, subproductos=subproductos, siguiente=siguiente)
+
+
+@router.get(
+    "/operaciones",
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-roles": list(ROLES_LECTURA)},
+)
+def operaciones_del_canal(
+    id_canal: Canal, _: Lector, conn: Db, response: Response
+) -> list[OperacionCanal]:
+    """Consulta las operaciones del catálogo común para un canal vigente."""
+    _entidad_sesion()
+    _exigir_canal(conn, id_canal)
+    filas = conn.execute(_OPERACIONES, {"canal": id_canal}).mappings()
+    response.headers["Cache-Control"] = "no-store"
+    return [OperacionCanal.model_validate(fila) for fila in filas]
+
+
+@router.get("/horario", openapi_extra={"x-roles": list(ROLES_LECTURA)})
 def listar(
     id_canal: Canal, _: Lector, conn: Db, response: Response
 ) -> list[DiaHorario]:
@@ -95,7 +196,7 @@ def listar(
     return [DiaHorario.model_validate(fila) for fila in filas]
 
 
-@router.put("/{dia}", openapi_extra={"x-roles": ["ADMIN"]})
+@router.put("/horario/{dia}", openapi_extra={"x-roles": ["ADMIN"]})
 def guardar(
     id_canal: Canal,
     dia: Annotated[int, Path(ge=1, le=7)],

@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from threading import Lock
 from typing import Any
@@ -106,7 +107,18 @@ def _token(sellada: str) -> dict[str, Any]:
     return claims
 
 
-def verificar(u: Usuario, sellada: str) -> bool:
+@dataclass
+class DecisionMfa:
+    solicitud: int | None = None
+
+
+def verificar(
+    u: Usuario,
+    sellada: str,
+    ingreso: Any = None,
+    *,
+    decision: DecisionMfa | None = None,
+) -> bool:
     """No inferir factores a partir de la fecha ni del método de acceso."""
     from app.modules.auth.acceso_personal import vigente
 
@@ -123,12 +135,18 @@ def verificar(u: Usuario, sellada: str) -> bool:
         )
         if not coincide:
             return False
+        if get_settings().personal_mfa_obligatorio:
+            from app.modules.auth.mfa_personal import permite
+
+            if not permite(u, inicio, sellada, ingreso, token, decision):
+                return False
         if vigente(u, inicio):
             return True
         if u.id_organizacion and time.time() - inicio <= 300:
-            from app.modules.auth.control_personal import acreditar
+            from app.modules.auth.control_personal import acreditar, anotar_bloqueo
 
             acreditar(u, inicio)
+            anotar_bloqueo(u, inicio)
         return False
     except (jwt.PyJWKClientConnectionError, SQLAlchemyError):
         raise problema(

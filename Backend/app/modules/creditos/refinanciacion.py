@@ -11,7 +11,7 @@ from sqlalchemy import Connection, Row, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
-from app.modules.creditos import pagos, resolucion, service
+from app.modules.creditos import niveles, pagos, resolucion, service
 from app.modules.creditos.liquidacion import calcular_liquidacion
 from app.modules.creditos.schemas import Simulacion, SimulacionRequest
 from app.modules.parametros.general import valor
@@ -20,6 +20,14 @@ from app.modules.parametros.general import valor
 class TipoRevision(StrEnum):
     REFINANCIACION = "Refinanciacion"
     REESTRUCTURACION = "Reestructuracion"
+
+
+def operacion(tipo: str) -> niveles.Operacion:
+    return (
+        "REFINANCIAMIENTO"
+        if TipoRevision(tipo) is TipoRevision.REFINANCIACION
+        else "REESTRUCTURACION"
+    )
 
 
 @dataclass(frozen=True)
@@ -317,11 +325,13 @@ def solicitar(
         ultima_situacion=estado.UltimaSituacion,
     )
     version = int(_documento_vigente(conn, titular.IdSolicitud).VersionPlan)
-    nivel, votos = resolucion.regla(
+    exigencia = niveles.exigir(
         conn,
+        titular.IdSolicitud,
         propuesta.saldo_capital + propuesta.interes_capitalizado,
         fecha,
         agencia,
+        operacion(datos.tipo),
     )
     if estado.Vencida:
         conn.execute(
@@ -355,8 +365,8 @@ def solicitar(
             "capital": propuesta.saldo_capital,
             "interes": propuesta.interes_capitalizado,
             "plan": propuesta.plan.model_dump_json(by_alias=True),
-            "nivel": nivel,
-            "votos": votos,
+            "nivel": exigencia.nivel,
+            "votos": exigencia.votos,
             "fecha": fecha,
             "actor": actor,
         },

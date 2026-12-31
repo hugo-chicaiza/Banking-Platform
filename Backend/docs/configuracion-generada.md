@@ -68,7 +68,10 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `ATM_PIN_RECOVERY_RETRY_DELAY_SECONDS` | `<class 'float'>` | `1` | Parámetro atm pin recovery retry delay seconds |
 | `WORKOS_API_KEY` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | WorkOS AuthKit (F-03), patrón BFF: el navegador solo recibe una cookie cifrada |
 | `WORKOS_CLIENT_ID` | `<class 'str'>` | `''` | Parámetro workos client id |
+| `WORKOS_EVENTOS_PERSONAL` | `<class 'bool'>` | `False` | Parámetro workos eventos personal |
 | `WORKOS_ISSUER` | `<class 'str'>` | `''` | Parámetro workos issuer |
+| `PERSONAL_MFA_OBLIGATORIO` | `<class 'bool'>` | `False` | Parámetro personal mfa obligatorio |
+| `PERSONAL_ROLES_EXCEPCION_AUTHKIT` | `<class 'str'>` | `''` | Parámetro personal roles excepcion authkit |
 | `WORKOS_COOKIE_PASSWORD` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Clave Fernet con la que se cifra la cookie de sesión |
 | `WORKOS_REDIRECT_URI` | `<class 'str'>` | `''` | URL de GET /api/v1/auth/callback tal como la ve el navegador |
 | `FRONTEND_URL` | `<class 'str'>` | `''` | Origen del FE (esquema://host[:puerto], sin ruta): redirecciones y control CSRF |
@@ -76,7 +79,13 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `FRONTEND_ORIGIN_REGEX` | `<class 'str'>` | `''` | Solo backend-dev, nunca producción: orígenes extra del FE (previews de PR de Cloudflare), aceptados si llegan en X-Forwarded-Host desde el Worker. Ejemplo: ^https://[a-z0-9-]+-banking-platform-front\.cuenta\.workers\.dev$ |
 | `PROXY_SECRETO` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | ASVS 4.1.3 / 15.3.4: secreto compartido con el Worker de Cloudflare. Solo una petición que lo trae (X-Proxy-Secreto) puede fijar la IP del usuario (X-Cliente-Ip). Vacío (local) = se usa la IP de la conexión. Mismo valor que el secreto del Worker |
 | `PROXY_EXIGIDO` | `<class 'bool'>` | `False` | True = se rechaza (403) toda petición que no venga del Worker con el secreto |
+| `GESTOR_CLAVES` | `Literal['configuracion', 'keyvault']` | `'configuracion'` | SEG-I07.1: origen de las claves de documentos y sobres de PIN. `configuracion` usa DOCUMENTOS_CLAVE y SOBRE_PIN_CLAVE; `keyvault` lee sus versiones del gestor. |
+| `KEY_VAULT_URL` | `<class 'str'>` | `''` | https://<nombre>.vault.azure.net |
+| `IDENTITY_ENDPOINT` | `<class 'str'>` | `''` | Los pone App Service al activar la identidad administrada; no se configuran a mano |
+| `IDENTITY_HEADER` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Parámetro identity header |
 | `HSM_SIM_CLAVE_PAN` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Adaptador simulado solo para development con bases locales (o servidores de desarrollo listados en hsm_sim_servidores_dev_permitidos) y datos sintéticos. No configurar en staging/Azure/producción; no sustituye un HSM o almacén gestionado. |
+| `HSM_SIM_VERSION_PAN` | `<class 'int'>` | `1` | Rotación simulada: número de versión de HSM_SIM_CLAVE_PAN |
+| `HSM_SIM_CLAVES_PAN_ANTERIORES` | `dict[int, pydantic.types.SecretStr]` | `Secreto; nunca se documenta su valor` | Versión -> clave AES-256 (64 hex) retirada del cifrado pero aún legible, en JSON |
 | `HSM_SIM_CLAVE_HMAC_PAN` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Parámetro hsm sim clave hmac pan |
 | `HSM_SIM_CLAVE_PVK` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Parámetro hsm sim clave pvk |
 | `HSM_SIM_CLAVES_PIN_BLOCK` | `dict[str, pydantic.types.SecretStr]` | `Secreto; nunca se documenta su valor` | keyReference -> clave AES-256 del PIN Block ISO-4 (64 hex), en JSON |

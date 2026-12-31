@@ -14,7 +14,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Row, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
@@ -247,11 +247,12 @@ class Directorio:
         if m.alta:
             service.comprobar_alta_disponible(conn, m.alta)
             segregacion.validar_asignacion(conn, (m.alta.rol,))
-        elif m.roles:
-            segregacion.validar_asignacion(conn, m.roles)
         antes, version = self._foto(conn, objetivo)
+        expirar = _expiracion(m, antes)
+        if m.roles and not expirar:
+            segregacion.validar_asignacion(conn, m.roles)
         despues = _despues(m, antes)
-        if _expiracion(m, antes):
+        if expirar:
             despues["expiracionRetroactiva"] = True
         return Plan(contenido, antes, despues, version)
 
@@ -340,6 +341,23 @@ def _expirar(conn: Connection, usuario: int, solicitud: int, hasta: datetime) ->
     _finalizar(conn, usuario, solicitud, "Cambio")
 
 
+def _solicitud_ejecutada(conn: Connection, solicitud: int) -> Row[Any] | None:
+    return conn.execute(
+        text("""
+        SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
+               s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
+        FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
+        JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
+        JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
+          AND a.IdOrganizacion=s.IdOrganizacion AND a.HashContenido=s.HashContenido
+          AND a.CodigoTransaccion COLLATE Latin1_General_100_BIN2=s.CodigoTransaccion
+        WHERE d.IdEntidad=:e AND d.IdSolicitud=:s AND d.AplicadoUTC IS NULL
+          AND s.Estado='Ejecutada' AND s.CodigoTransaccion='SEG-DIRECTORIO' AND s.IdOrganizacion=:org
+    """),
+        {"e": id_actual(), "s": solicitud, "org": get_organizacion_id()},
+    ).one_or_none()
+
+
 def _sincronizar(solicitud: int) -> bool:
     deshacer: service.Deshacer = []
     try:
@@ -349,20 +367,7 @@ def _sincronizar(solicitud: int) -> bool:
         ):
             service.bloquear_corte_caja(coop)
             service._serializar_cambios_administrativos(conn)
-            fila = conn.execute(
-                text("""
-                SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
-                       s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
-                FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
-                JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
-                JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
-                  AND a.IdOrganizacion=s.IdOrganizacion AND a.HashContenido=s.HashContenido
-                  AND a.CodigoTransaccion=s.CodigoTransaccion
-                WHERE d.IdEntidad=:e AND d.IdSolicitud=:s AND d.AplicadoUTC IS NULL
-                  AND s.Estado='Ejecutada' AND s.CodigoTransaccion='SEG-DIRECTORIO' AND s.IdOrganizacion=:org
-            """),
-                {"e": id_actual(), "s": solicitud, "org": get_organizacion_id()},
-            ).one_or_none()
+            fila = _solicitud_ejecutada(conn, solicitud)
             if not fila:
                 return False
             decision = verificar(fila.Contenido, bytes(fila.HashContenido))
@@ -378,7 +383,7 @@ def _sincronizar(solicitud: int) -> bool:
             if fila.IdEncargo is not None or fila.SolicitadoPor == fila.ResueltoPor:
                 raise problema(
                     403,
-                    "SIN_PERMISO",
+                    "DECISION_NO_DIRECTA",
                     "Se requiere una decisión directa e independiente.",
                 )
             origen = identidad.vigente(fila.SolicitadoPor, get_organizacion_id())
@@ -441,15 +446,18 @@ def _sincronizar(solicitud: int) -> bool:
                     raise problema(
                         409, "CAMBIO_NO_DISPONIBLE", "Revise el estado y la jornada."
                     )
+                # Expirar no asigna roles ni agencias. Una asignación incoherente no
+                # debe impedir el retiro del acceso. El nivel del actor sí se exige.
                 politica.requiere_aprobacion(
-                    actor.roles, service._roles(actual), m.roles
+                    actor.roles, service._roles(actual), () if expirar else m.roles
                 )
-                segregacion.validar_asignacion(conn, m.roles)
-                agencias.validar_matriz(
-                    m.roles,
-                    agencias_repository.asignaciones(conn, usuario),
-                    codigo_agencia(actual["AgenciaID"]),
-                )
+                if not expirar:
+                    segregacion.validar_asignacion(conn, m.roles)
+                    agencias.validar_matriz(
+                        m.roles,
+                        agencias_repository.asignaciones(conn, usuario),
+                        codigo_agencia(actual["AgenciaID"]),
+                    )
                 if expirar or "ADMIN" not in m.roles:
                     service._validar_ultimo_admin(conn, actual)
                 if expirar and m.hasta is not None:
@@ -483,14 +491,35 @@ def _sincronizar(solicitud: int) -> bool:
 
 
 _logger = logging.getLogger(__name__)
-_MOTIVOS = {
+# La decisión congelada no puede aplicarse aunque cambie el entorno. No se reintenta.
+_DEFINITIVOS = {
     "OBJETIVO_INVALIDO",
-    "WORKOS_NO_DISPONIBLE",
     "AUTOGESTION_NO_PERMITIDA",
-    "ORGANIZACION_NO_AUTORIZADA",
     "VIGENCIA_AGOTADA",
     "SOLICITUD_DESACTUALIZADA",
     "CONTENIDO_ALTERADO",
+    "DECISION_NO_DIRECTA",
+    "USUARIO_NO_ENCONTRADO",
+}
+# Causas que se corrigen o son temporales. Se vuelven a intentar.
+_MOTIVOS = _DEFINITIVOS | {
+    "WORKOS_NO_DISPONIBLE",
+    "WORKOS_RECHAZO",
+    "ORGANIZACION_NO_AUTORIZADA",
+    "SOLICITUD_NO_ENCONTRADA",
+    "ASIGNACIONES_CAJA_OCUPADAS",
+    "USUARIOS_OCUPADOS",
+    "POLITICA_ROLES_NO_CONFIGURADA",
+    "ROLES_DESINCRONIZADOS",
+    "ROLES_INCOMPATIBLES",
+    "NIVEL_INSUFICIENTE",
+    "PERMISOS_INCOMPATIBLES",
+    "SEGREGACION_NO_DISPONIBLE",
+    "SEGREGACION_NO_CONFIGURADA",
+    "ASIGNACIONES_INVALIDAS",
+    "PRINCIPAL_NO_ASIGNADA",
+    "MULTIAGENCIA_NO_PERMITIDA",
+    "ULTIMO_ADMIN",
     "SIN_PERMISO",
     "ACTOR_NO_ACTIVO",
     "USUARIO_EN_CONCILIACION",
@@ -512,7 +541,12 @@ def _motivo(exc: Exception) -> str:
 def _fallo(
     motivo: str, solicitud: int | None, cantidad: int = 1, *, revocacion: bool = False
 ) -> None:
-    campos = {"motivo": motivo, "solicitud": solicitud, "cantidad": cantidad}
+    campos = {
+        "motivo": motivo,
+        "solicitud": solicitud,
+        "cantidad": cantidad,
+        "definitivo": motivo in _DEFINITIVOS,
+    }
     log_evento(
         _logger,
         "SEG_DIRECTORIO",
@@ -533,19 +567,31 @@ def _fallo(
             usuario=None,
             ip=None,
             descripcion=motivo,
-            cambios=campos,
+            cambios={**campos, "entidad": id_actual()},
             correlacion=trace_id(),
         )
     )
 
 
 def _pendientes() -> list[int]:
+    """Excluye los rechazos definitivos ya auditados. AplicadoUTC sigue en NULL.
+
+    La bitácora encadenada es la constancia. Si no se pudo escribir, se reintenta.
+    """
     with get_engine("seguridad").connect() as conn:
         return list(
             conn.scalars(
                 text("""
-            SELECT IdSolicitud FROM Seguridad.DirectorioPersonal WHERE IdEntidad=:e AND AplicadoUTC IS NULL
-            ORDER BY IdSolicitud
+            SELECT d.IdSolicitud FROM Seguridad.DirectorioPersonal d
+            WHERE d.IdEntidad=:e AND d.AplicadoUTC IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM Auditoria.vw_Bitacora a
+                WHERE a.TipoObjetivo='Seguridad.DirectorioPersonal'
+                  AND a.IdObjetivo=CONVERT(varchar(100),d.IdSolicitud)
+                  AND a.CodigoEvento='SEG_DIRECTORIO' AND a.Resultado='Fallido'
+                  AND JSON_VALUE(a.Cambios,'$.definitivo')='true'
+                  AND JSON_VALUE(a.Cambios,'$.entidad')=CONVERT(varchar(6),d.IdEntidad))
+            ORDER BY d.IdSolicitud
         """),
                 {"e": id_actual()},
             ).all()

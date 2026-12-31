@@ -265,3 +265,45 @@ def test_factory_remoto_dev_exige_ambos_servidores_y_no_aplica_en_produccion(
     configuracion.app_env = "production"
     with pytest.raises(HsmNoDisponible):
         modulo.obtener_hsm()
+
+
+def test_rotar_la_clave_del_pan_conserva_lo_cifrado():
+    cifrado, referencia = HSM.cifrar_pan(PAN, 301)
+    rotado = replace(
+        HSM,
+        clave_pan=bytes(range(150, 182)),
+        version_pan=2,
+        claves_pan_anteriores={1: HSM.clave_pan},
+    )
+    nuevo, _ = rotado.cifrar_pan(PAN, 301)
+
+    assert rotado.descifrar_pan(cifrado, referencia, 301, version=1) == PAN
+    assert rotado.descifrar_pan(nuevo, referencia, 301, version=2) == PAN
+    with pytest.raises(HsmNoDisponible):
+        HSM.descifrar_pan(nuevo, referencia, 301, version=2)
+    with pytest.raises(HsmNoDisponible):
+        rotado.descifrar_pan(nuevo, referencia, 301, version=1)
+
+
+def test_factory_admite_la_version_anterior_del_pan(configuracion):
+    anterior = configuracion.hsm_sim_clave_pan
+    cifrado, referencia = modulo.obtener_hsm().cifrar_pan(PAN, 301)
+    configuracion.hsm_sim_clave_pan = SecretStr("ab" * 32)
+    configuracion.hsm_sim_version_pan = 2
+    configuracion.hsm_sim_claves_pan_anteriores = {1: anterior}
+
+    hsm = modulo.obtener_hsm()
+
+    assert hsm.version_pan == 2
+    assert hsm.descifrar_pan(cifrado, referencia, 301, version=1) == PAN
+
+
+@pytest.mark.parametrize("anteriores", [{2: "cd" * 32}, {0: "cd" * 32}, {1: "ab" * 32}])
+def test_factory_rechaza_versiones_anteriores_invalidas(configuracion, anteriores):
+    configuracion.hsm_sim_clave_pan = SecretStr("ab" * 32)
+    configuracion.hsm_sim_version_pan = 2
+    configuracion.hsm_sim_claves_pan_anteriores = {
+        version: SecretStr(clave) for version, clave in anteriores.items()
+    }
+    with pytest.raises(HsmNoDisponible):
+        modulo.obtener_hsm()

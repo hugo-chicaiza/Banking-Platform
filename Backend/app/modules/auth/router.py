@@ -77,6 +77,8 @@ from app.modules.auth.agencias_schemas import (
 )
 from app.modules.auth.atajos import AtajosInicio, AtajosInicioUpdate
 from app.modules.auth.directorio import Movimiento
+from app.modules.auth.excepcion_mfa import EstadoExcepcion, Excepcion
+from app.modules.auth.excepcion_mfa import consultar as consultar_excepcion
 from app.modules.auth.schemas import (
     BusquedaUsuarios,
     EstadoUsuario,
@@ -137,11 +139,15 @@ def _redireccion(url: str) -> RedirectResponse:
 def login(
     request: Request,
     return_to: Annotated[str | None, Query(max_length=512)] = None,
+    intento: Annotated[str | None, Query(max_length=64)] = None,
 ) -> RedirectResponse:
     """Redirige al Hosted UI de AuthKit. `return_to` es la ruta del FE a la que se
-    vuelve después; si no es una ruta interna se usa "/".
+    vuelve después; si no es una ruta interna se usa "/". `intento` es un valor
+    aleatorio del FE que vuelve solo con el aviso de bloqueo temporal.
     """
-    url, valor_state = service.iniciar_login(return_to, resolver_origen_front(request))
+    url, valor_state = service.iniciar_login(
+        return_to, resolver_origen_front(request), intento
+    )
     respuesta = _redireccion(url)
     # Lax: tiene que viajar en la navegación de vuelta desde WorkOS
     respuesta.set_cookie(
@@ -792,6 +798,44 @@ def guardar_atajos(
 ) -> AtajosInicio:
     """Reemplaza la lista ordenada de atajos de inicio del usuario autenticado."""
     return atajos.guardar(conn, exigir_id_interno(actor.interno()), datos)
+
+
+@router_usuarios.get("/{idUsuario}/excepcion-mfa", operation_id="SEG009Consulta")
+def estado_excepcion(
+    admin: EditorUsuarios, id_usuario: IdUsuario, conn: ConexionSeguridad
+) -> EstadoExcepcion:
+    from app.modules.aprobaciones import router as aprobaciones
+
+    actor = aprobaciones.actual(admin)
+    if not actor.global_admin or not actor.permisos.intersection(
+        {"seg:mfa:solicitar", "seg:mfa:aprobar"}
+    ):
+        raise problema(403, "SIN_PERMISO", "Acceso denegado.")
+    return consultar_excepcion(conn, id_usuario, actor.organizacion)
+
+
+@router_usuarios.post(
+    "/{idUsuario}/excepcion-mfa", operation_id="SEG009", status_code=202
+)
+def solicitar_excepcion(
+    request: Request, admin: EditorUsuarios, id_usuario: IdUsuario, datos: Excepcion
+) -> SolicitudAceptada:
+    """Solicita una excepción temporal de passkey para ingreso con contraseña bajo MFA Required de Hosted AuthKit."""
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.aprobaciones.registro import EXCEPCION_MFA, Objetivo
+
+    actor = aprobaciones.actual(admin)
+    destino = Objetivo("Personal", str(id_usuario), None)
+    return SolicitudAceptada(
+        id_solicitud=aprobaciones.servicio().solicitar(
+            actor,
+            EXCEPCION_MFA,
+            destino,
+            datos.model_dump(),
+            datetime.now(ZoneInfo("America/Guayaquil")).date(),
+            aprobaciones.contexto(request, admin),
+        )
+    )
 
 
 @router_usuarios.post(
