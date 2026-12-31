@@ -667,3 +667,7 @@ entidad GET /api/v1/usuarios/acceso/politica
 entidad GET /api/v1/usuarios/{idUsuario}/acceso
 entidad POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear
 entidad DELETE /api/v1/usuarios/{idUsuario}/sesiones
+entidad GET /api/v1/seguridad/politicas
+entidad POST /api/v1/seguridad/politicas
+entidad GET /api/v1/seguridad/revisiones
+entidad POST /api/v1/seguridad/revisiones/{identificador}/{decision}

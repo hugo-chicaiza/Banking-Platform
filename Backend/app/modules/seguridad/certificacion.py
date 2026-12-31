@@ -60,7 +60,7 @@ class ConfirmacionEntrada(CamelModel):
 
 class AccesoVista(CamelModel):
     id_acceso: int
-    usuario_id: int
+    usuario_id: int | None
     nombre: str
     codigo_acceso: str
     ultimo_acceso: datetime | None
@@ -104,14 +104,14 @@ _PERSONAS_ACTIVAS = text("""
 _MI_EQUIPO = text("""
     SELECT c.VenceUTC AS vence_utc, c.CerradaUTC AS cerrada_utc,
            a.IdAcceso AS id_acceso, a.UsuarioID AS usuario_id, a.CodigoAcceso AS codigo_acceso,
-           RTRIM(CONCAT(u.Nombres, ' ', u.Apellidos)) AS nombre, u.UltimoAcceso AS ultimo_acceso,
+           CASE WHEN a.UsuarioID IS NULL THEN CONCAT(a.TipoCuenta,' ',a.ReferenciaCuenta) ELSE RTRIM(CONCAT(u.Nombres,' ',u.Apellidos)) END AS nombre, u.UltimoAcceso AS ultimo_acceso,
            a.Decision AS decision, a.Comentario AS comentario,
            a.DecididoPor AS decidido_por, a.FechaDecisionUTC AS fecha_decision_utc
     FROM Seguridad.CampanaCertificacion c
     JOIN Seguridad.AccesoPorCertificar a ON a.IdEntidad=c.IdEntidad AND a.IdCampana=c.IdCampana
-    JOIN Organizacion.Usuarios u ON u.IdEntidad=a.IdEntidad AND u.UsuarioID=a.UsuarioID
+    LEFT JOIN Organizacion.Usuarios u ON u.IdEntidad=a.IdEntidad AND u.UsuarioID=a.UsuarioID
     WHERE c.IdEntidad=:entidad AND c.IdCampana=:campana AND a.ResponsableID=:actor
-      AND a.UsuarioID <> :actor
+      AND (a.UsuarioID IS NULL OR a.UsuarioID <> :actor)
     ORDER BY a.IdAcceso
 """)
 
@@ -330,7 +330,7 @@ def listar(conn: Connection, actor: int) -> list[CampanaAsignada]:
                    COUNT(a.Decision) AS decididos
             FROM Seguridad.CampanaCertificacion c
             JOIN Seguridad.AccesoPorCertificar a ON a.IdEntidad=c.IdEntidad AND a.IdCampana=c.IdCampana
-            WHERE c.IdEntidad=:entidad AND a.ResponsableID=:actor AND a.UsuarioID <> :actor
+            WHERE c.IdEntidad=:entidad AND a.ResponsableID=:actor AND (a.UsuarioID IS NULL OR a.UsuarioID <> :actor)
             GROUP BY c.IdCampana, c.PeriodoDesde, c.PeriodoHasta, c.VenceUTC, c.CerradaUTC
             ORDER BY c.IdCampana DESC
         """),
@@ -362,7 +362,9 @@ def consultar(conn: Connection, campana: int, actor: int) -> EquipoCampana:
         raise _no_encontrada()
     agencias = {
         id_usuario: agencias_repository.asignaciones(conn, id_usuario)
-        for id_usuario in sorted({f["usuario_id"] for f in filas})
+        for id_usuario in sorted(
+            {f["usuario_id"] for f in filas if f["usuario_id"] is not None}
+        )
     }
     return EquipoCampana(
         id_campana=campana,
@@ -372,7 +374,7 @@ def consultar(conn: Connection, campana: int, actor: int) -> EquipoCampana:
             AccesoVista.model_validate(
                 {
                     **f,
-                    "agencias": agencias[f["usuario_id"]],
+                    "agencias": agencias.get(f["usuario_id"], []),
                     "fecha_decision_utc": _utc(f["fecha_decision_utc"]),
                 }
             )
@@ -434,13 +436,13 @@ def _decidir(
             raise _no_encontrada()
         fila = conn.execute(
             text("""
-                SELECT a.Decision, a.Comentario, a.DecididoPor, a.FechaDecisionUTC, a.CodigoAcceso, a.UsuarioID,
+                SELECT a.Decision, a.Comentario, a.DecididoPor, a.FechaDecisionUTC, a.CodigoAcceso, a.UsuarioID,a.ReferenciaCuenta,
                        u.RolesWorkOS, u.Estado
                 FROM Seguridad.AccesoPorCertificar a WITH (UPDLOCK, HOLDLOCK)
-                JOIN Organizacion.Usuarios u WITH (UPDLOCK, HOLDLOCK)
+                LEFT JOIN Organizacion.Usuarios u WITH (UPDLOCK, HOLDLOCK)
                   ON u.IdEntidad=a.IdEntidad AND u.UsuarioID=a.UsuarioID
                 WHERE a.IdEntidad=:entidad AND a.IdCampana=:campana AND a.IdAcceso=:acceso
-                  AND a.ResponsableID=:actor AND a.UsuarioID <> :actor
+                  AND a.ResponsableID=:actor AND (a.UsuarioID IS NULL OR a.UsuarioID <> :actor)
             """),
             p,
         ).one_or_none()
@@ -467,11 +469,18 @@ def _decidir(
                 409, "CAMPANA_NO_VIGENTE", "La campaña está cerrada o vencida."
             )
         roles = normalizar_roles((fila.RolesWorkOS or "").split(","), None)
-        if fila.Estado != "Activo" or fila.CodigoAcceso not in roles:
+        if fila.UsuarioID is None:
+            if coop is not None:
+                raise problema(
+                    409,
+                    "RETIRO_TECNICO_EXTERNO",
+                    "El responsable debe revocar el acceso en el proveedor y verificarlo antes de cerrar.",
+                )
+        elif fila.Estado != "Activo" or fila.CodigoAcceso not in roles:
             raise problema(
                 409, "ACCESO_DESACTUALIZADO", "El acceso cambió. Revise el inventario."
             )
-        if coop is not None:
+        if coop is not None and fila.UsuarioID is not None:
             retiro_certificacion.aplicar(
                 conn, coop, fila.UsuarioID, fila.CodigoAcceso, usuario, compensar
             )
@@ -482,7 +491,7 @@ def _decidir(
                        FechaDecisionUTC=SYSUTCDATETIME()
                 OUTPUT inserted.FechaDecisionUTC
                 WHERE IdEntidad=:entidad AND IdCampana=:campana AND IdAcceso=:acceso
-                  AND ResponsableID=:actor AND UsuarioID <> :actor AND Decision IS NULL
+                  AND ResponsableID=:actor AND (UsuarioID IS NULL OR UsuarioID <> :actor) AND Decision IS NULL
             """),
             {**p, "comentario": datos.comentario, "decision": decision},
         ).scalar_one()
@@ -506,7 +515,9 @@ def _decidir(
             "Seguridad.AccesoPorCertificar",
             acceso,
             cambios={
-                "usuarioId": fila.UsuarioID,
+                "usuarioId": fila.UsuarioID
+                if fila.UsuarioID is not None
+                else fila.ReferenciaCuenta,
                 "rol": fila.CodigoAcceso,
                 "decision": decision,
             },

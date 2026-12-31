@@ -418,7 +418,30 @@ class ProblemDetailsRoute(APIRoute):
 
         async def manejar(request: Request) -> Response:
             try:
-                return await original(_SolicitudJSON(request.scope, request.receive))
+                respuesta = await original(
+                    _SolicitudJSON(request.scope, request.receive)
+                )
+                ocultos = getattr(request.state, "campos_ocultos", None)
+                if (
+                    ocultos
+                    and respuesta.status_code < 300
+                    and respuesta.status_code != 204
+                ):
+                    from app.modules.seguridad.politicas import campos
+
+                    if not (respuesta.media_type or "").startswith(
+                        "application/json"
+                    ) or not hasattr(respuesta, "body"):
+                        raise problema(
+                            403,
+                            "CAMPO_RESTRINGIDO",
+                            "No se admite este formato para campos protegidos.",
+                        )
+                    datos = json.loads(bytes(respuesta.body))
+                    if campos(datos, ocultos, ocultar=True):
+                        respuesta.body = json.dumps(datos, ensure_ascii=False).encode()
+                        respuesta.headers["content-length"] = str(len(respuesta.body))
+                return respuesta
             except RequestValidationError as exc:
                 return respuesta_problema(
                     request.scope,

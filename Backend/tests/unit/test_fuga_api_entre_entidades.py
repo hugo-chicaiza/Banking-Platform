@@ -1210,6 +1210,34 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 s.params.get("entidad") == A and s.params.get("id") == IDS[B]
                 for s in motor.sentencias
             )
+        elif ruta.startswith(
+            ("GET /api/v1/seguridad/revisiones", "POST /api/v1/seguridad/revisiones")
+        ):
+            from app.modules.seguridad import segregacion
+
+            with monkeypatch.context() as contexto:
+                contexto.setattr(segregacion, "activa", lambda: True)
+                camino = "/seguridad/revisiones"
+                if metodo == "POST":
+                    camino += f"/{IDS[B]}/aprobar"
+                respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == (403 if metodo == "POST" else 200), (
+                respuesta.text
+            )
+        elif ruta == "POST /api/v1/seguridad/politicas":
+            respuesta = pedir(
+                A,
+                metodo,
+                camino,
+                json={
+                    "tipo": "Par",
+                    "rol": "ASESOR",
+                    "permiso": "tarjetas.emitir",
+                    "otro": "tarjetas.aprobarSolicitud",
+                    "motivo": "Separar las dos funciones",
+                },
+            )
+            assert respuesta.status_code == 200, respuesta.text
         elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(

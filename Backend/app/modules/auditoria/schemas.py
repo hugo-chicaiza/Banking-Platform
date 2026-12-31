@@ -55,6 +55,8 @@ class FiltrosBusqueda(CamelModel):
 
     desde: date | None = None
     hasta: date | None = None
+    cedula: str | None = Field(default=None, pattern=r"^[0-9]{6,20}$")
+    numero_cuenta: str | None = Field(default=None, pattern=r"^[0-9-]{4,32}$")
     usuario: Annotated[int, Field(ge=1)] | None = None
     agencia: Annotated[str, Field(pattern=r"^\d{3}$")] | None = None
     modulo: _TextoCorto | None = None
