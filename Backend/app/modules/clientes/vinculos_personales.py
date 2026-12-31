@@ -6,7 +6,22 @@ from typing import Annotated, Literal, Self
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import Field, model_validator
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import (
+    Connection,
+    Date,
+    bindparam,
+    case,
+    cast,
+    column,
+    func,
+    literal_column,
+    null,
+    or_,
+    select,
+    table,
+    text,
+)
+from sqlalchemy.dialects.mssql import TINYINT
 
 from app.core.api.errors import ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
@@ -125,6 +140,70 @@ def _auditar(accion: str, relacion: int, actor: int, request: Request) -> None:
     )
 
 
+_RELACION = table(
+    "ClienteRelacion",
+    column("IdRelacion"),
+    column("IdCliente"),
+    column("IdClienteRelacionado"),
+    column("TipoRelacion"),
+    column("FechaInicio"),
+    column("FechaFin"),
+    column("CreadoPor"),
+    column("FechaCreacion"),
+    column("FinalizadoPor"),
+    column("FinalizadoEn"),
+    column("GradoParentesco"),
+    schema="Clientes",
+)
+_CLIENTE = table(
+    "Cliente",
+    column("IdCliente"),
+    column("Nombres"),
+    column("Apellidos"),
+    schema="Clientes",
+)
+_FECHA = cast(bindparam("fecha"), Date)
+_LISTAR = (
+    select(
+        _RELACION.c.IdRelacion.label("id_relacion"),
+        _RELACION.c.IdClienteRelacionado.label("id_cliente_relacionado"),
+        _RELACION.c.TipoRelacion.label("tipo"),
+        func.concat(_CLIENTE.c.Nombres, " ", _CLIENTE.c.Apellidos).label("nombre"),
+        _RELACION.c.FechaInicio.label("fecha_inicio"),
+        case(
+            (
+                _RELACION.c.FinalizadoEn.is_(None),
+                func.dateadd(literal_column("day"), 1, _RELACION.c.FechaFin),
+            ),
+            else_=_RELACION.c.FechaFin,
+        ).label("fecha_fin"),
+        _RELACION.c.CreadoPor.label("creado_por"),
+        _RELACION.c.FechaCreacion.label("fecha_creacion"),
+        _RELACION.c.FinalizadoPor.label("finalizado_por"),
+        _RELACION.c.FinalizadoEn.label("finalizado_en"),
+    )
+    .select_from(
+        _RELACION.join(
+            _CLIENTE, _CLIENTE.c.IdCliente == _RELACION.c.IdClienteRelacionado
+        )
+    )
+    .where(
+        _RELACION.c.IdCliente == bindparam("id"),
+        _RELACION.c.TipoRelacion.in_(_TIPOS_PERSONALES),
+        or_(
+            _FECHA.is_(None),
+            (_RELACION.c.FechaInicio <= _FECHA)
+            & or_(
+                _RELACION.c.FechaFin.is_(None),
+                _RELACION.c.FechaFin > _FECHA,
+                _RELACION.c.FinalizadoEn.is_(None) & (_RELACION.c.FechaFin == _FECHA),
+            ),
+        ),
+    )
+    .order_by(_RELACION.c.FechaInicio.desc(), _RELACION.c.IdRelacion.desc())
+)
+
+
 @router.get(
     "/{idCliente}/relaciones/personales",
     dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "ADMIN"))],
@@ -137,28 +216,13 @@ def listar_vinculos_personales(
 ) -> list[VinculoPersonal]:
     response.headers["Cache-Control"] = "no-store"
     validar_titular_relacion(conn, idCliente, escritura=False)
-    expresion_grado = (
-        "r.GradoParentesco"
+    grado = (
+        _RELACION.c.GradoParentesco
         if conn.execute(_GRADO_INSTALADO).scalar() is not None
-        else "CAST(NULL AS tinyint)"
+        else cast(null(), TINYINT)
     )
     filas = conn.execute(
-        text(f"""
-        SELECT {expresion_grado} AS grado, r.IdRelacion AS id_relacion, r.IdClienteRelacionado AS id_cliente_relacionado,
-          r.TipoRelacion AS tipo, CONCAT(c.Nombres, ' ', c.Apellidos) AS nombre,
-          r.FechaInicio AS fecha_inicio,
-          CASE WHEN r.FinalizadoEn IS NULL THEN DATEADD(day,1,r.FechaFin)
-            ELSE r.FechaFin END AS fecha_fin,
-          r.CreadoPor AS creado_por, r.FechaCreacion AS fecha_creacion,
-          r.FinalizadoPor AS finalizado_por, r.FinalizadoEn AS finalizado_en
-        FROM Clientes.ClienteRelacion r JOIN Clientes.Cliente c ON c.IdCliente=r.IdClienteRelacionado
-        WHERE r.IdCliente=:id
-          AND r.TipoRelacion IN :tipos
-          AND (CAST(:fecha AS date) IS NULL OR (r.FechaInicio<=:fecha AND (r.FechaFin IS NULL OR r.FechaFin>:fecha
-             OR (r.FinalizadoEn IS NULL AND r.FechaFin=:fecha))))
-        ORDER BY r.FechaInicio DESC, r.IdRelacion DESC
-    """).bindparams(bindparam("tipos", expanding=True)),
-        {"id": idCliente, "fecha": a_fecha, "tipos": _TIPOS_PERSONALES},
+        _LISTAR.add_columns(grado.label("grado")), {"id": idCliente, "fecha": a_fecha}
     ).mappings()
     return [VinculoPersonal.model_validate(fila) for fila in filas]
 
