@@ -826,12 +826,12 @@ def test_directorio_comprobante_binario_por_entidad(lab, monkeypatch):
 
 def test_excepcion_mfa_comprobante_binario_por_entidad(lab, monkeypatch):
     import time
-    from types import SimpleNamespace
 
     from fastapi import HTTPException
 
     from app.modules.auth import excepcion_mfa
     from app.modules.auth import mfa_personal as mfa
+    from app.modules.auth.personal import DecisionMfa
 
     monkeypatch.setattr(mfa, "get_engine", lambda _: lab)
     monkeypatch.setattr(mfa, "admite_excepcion", lambda *_: True)
@@ -901,7 +901,7 @@ def test_excepcion_mfa_comprobante_binario_por_entidad(lab, monkeypatch):
 
     with entidad.en_entidad(entidad.Entidad(1)):
         asignar(10)
-        decision = SimpleNamespace(solicitud=None)
+        decision = DecisionMfa()
         assert mfa.excepcion_authkit_vigente(u, inicio, True, decision=decision)
         assert decision.solicitud == 10
         # Una sesión ya abierta exige además su propio vínculo con la solicitud.
