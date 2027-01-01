@@ -15,6 +15,8 @@ from tests.integration.atm_http_scenarios import preparar_fallo_autenticacion
 from tests.integration.test_atm_transferencias_local import http  # noqa: F401 -- fixture sin SQL y con spies financieros.
 from tests.unit.test_atm_api import api  # noqa: F401 -- fixture RSA y credencial efimeras.
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 BODY = {"idTransaccion": 70, "motivo": "TIMEOUT"}
 URL = "/api/v1/atm/reversos"
 

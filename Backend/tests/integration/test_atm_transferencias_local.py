@@ -19,6 +19,8 @@ from app.modules.transacciones import repository as tx_repo
 from tests.pin_version import FECHA_PIN
 from tests.unit.test_atm_api import api  # noqa: F401 -- fixture de credencial/RSA sinteticos.
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 BODY = {
     "idCuentaOrigen": 77,
     "numeroCuentaDestino": "AH00000002",
