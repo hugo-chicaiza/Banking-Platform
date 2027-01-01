@@ -335,6 +335,7 @@ def identificador(
             if datos.indice >= len(cuentas):
                 raise problema(404, "CUENTA_NO_ENCONTRADA", "Cuenta no disponible.")
             cuenta = cuentas[datos.indice]
+            registro.detalle = f"idCuenta={cuenta['id_cuenta']}"
             recurso += f":{cuenta['id_cuenta']}"
             valor = cuenta["numero_cuenta"]
         if isinstance(datos, RevelarFicha):

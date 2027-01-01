@@ -398,10 +398,10 @@ def cartera(pedir: Pedir, informe: Informe) -> None:
         if archivo.status_code != 200:
             informe.fallo(996, f"cartera PDF de {quien}: {_codigo(archivo)}")
             continue
-        texto = _texto_pdf(archivo.content)
-        if any(n in texto for n in creditos_de[otra] - creditos_de[de]):
+        celdas = _columna_pdf(archivo.content, "Crédito", "Detalle", "Asesor")
+        if celdas - creditos_de[de]:
             informe.fallo(996, f"la cartera PDF de {quien} trae créditos de la otra")
-        elif not any(n in texto for n in listados):
+        elif not listados <= celdas:
             informe.fallo(996, f"la cartera PDF de {quien} no lista sus créditos")
         else:
             informe.ok(996, f"la cartera PDF de {quien} lista solo créditos propios")
@@ -513,6 +513,44 @@ def _texto_pdf(contenido: bytes) -> str:
     """El texto de un PDF sin espacios: una celda angosta lo parte en renglones."""
     paginas = PdfReader(io.BytesIO(contenido)).pages
     return "".join("".join(p.extract_text().split()) for p in paginas)
+
+
+def _columna_pdf(contenido: bytes, titulo: str, antes: str, despues: str) -> set[str]:
+    """Celdas exactas de una columna de la tabla, ubicada por los títulos vecinos.
+
+    Buscar un número corto dentro de todo el texto da falsos positivos. Los trozos
+    seguidos de la columna son renglones de una misma celda.
+    """
+    celdas: set[str] = set()
+    for pagina in PdfReader(io.BytesIO(contenido)).pages:
+        trozos: list[tuple[float, str]] = []
+
+        def anotar(texto: str, cm: Any, tm: Any, *_: Any) -> None:
+            if texto.strip():
+                trozos.append((round(tm[4], 1), texto.strip()))  # noqa: B023
+
+        pagina.extract_text(visitor_text=anotar)
+        izquierda = next((x for x, t in trozos if t == antes), None)
+        derecha = next((x for x, t in trozos if t == despues), None)
+        if izquierda is None or derecha is None:
+            continue
+        # solo bajo la cabecera: arriba, los filtros del reporte caen en ese ancho
+        cabecera = next(
+            (
+                i
+                for i, (x, t) in enumerate(trozos)
+                if t == titulo and izquierda < x < derecha
+            ),
+            len(trozos),
+        )
+        celda = ""
+        for x, texto in [*trozos[cabecera + 1 :], (0.0, "")]:
+            if izquierda < x < derecha:
+                celda += texto
+            elif celda:
+                celdas.add(celda)
+                celda = ""
+    return celdas
 
 
 def _pdf_trae_marca(texto: str) -> bool:

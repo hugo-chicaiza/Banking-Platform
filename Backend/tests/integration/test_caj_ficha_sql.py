@@ -278,6 +278,7 @@ def test_ficha_aislada_y_auditada(laboratorio, monkeypatch, eventos_auditados):
             "SELECT Contenido FROM Auditoria.EventoPendiente WHERE CodigoEvento='CAJ_REVELAR'"
         ).scalar_one()
         assert json.loads(datos)["idObjetivo"] == "11"
+        assert "idCuenta=10" in datos
         assert "987654321" not in datos and "1234567890" not in datos
     with _conexion(conn.engine, 2) as otra:
         args_b = (otra, usuario, 7, "127.0.0.1")

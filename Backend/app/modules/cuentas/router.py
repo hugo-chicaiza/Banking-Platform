@@ -216,6 +216,15 @@ def _agencia_de_la_lectura(conn: Connection, usuario: Usuario, id_cuenta: int) -
     return agencia
 
 
+def _filtros_auditados(**filtros: object) -> str:
+    """Qué se filtró. De los números de cuenta solo consta que se usaron."""
+    return " ".join(
+        f"{nombre}={'si' if nombre.startswith('numero') else valor}"
+        for nombre, valor in filtros.items()
+        if valor is not None
+    )
+
+
 _consultas_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
@@ -234,10 +243,21 @@ def listar_autorizados(
     idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
     usuario: Annotated[Usuario, Depends(require_auth)],
     conn: Db,
+    request: Request,
+    response: Response,
 ) -> list[AutorizadoCuenta]:
-    return service.listar_autorizados(
-        conn, idCuenta, _agencia_de_la_lectura(conn, usuario, idCuenta)
-    )
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Autorizados",
+        str(idCuenta),
+    ):
+        return service.listar_autorizados(
+            conn, idCuenta, _agencia_de_la_lectura(conn, usuario, idCuenta)
+        )
 
 
 @_consultas_router.get(
@@ -251,10 +271,21 @@ def listar_eventos(
     idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
     usuario: Annotated[Usuario, Depends(require_auth)],
     conn: Db,
+    request: Request,
+    response: Response,
 ) -> list[EventoCuenta]:
-    return service.listar_eventos(
-        conn, idCuenta, _agencia_de_la_lectura(conn, usuario, idCuenta)
-    )
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Eventos",
+        str(idCuenta),
+    ):
+        return service.listar_eventos(
+            conn, idCuenta, _agencia_de_la_lectura(conn, usuario, idCuenta)
+        )
 
 
 LectorCuenta = Annotated[Usuario, Depends(require_auth)]
@@ -293,7 +324,10 @@ def listar_cuentas(
     response.headers["Cache-Control"] = "no-store"
     with auditar(
         "CTA_CONSULTA", "Cuentas.Cuenta", usuario, ip_cliente(request.scope), "Listado"
-    ):
+    ) as evento:
+        evento.detalle = _filtros_auditados(
+            idCliente=id_cliente, estado=estado, idAgencia=id_agencia
+        )
         return service.listar_cuentas(
             conn,
             id_cliente=id_cliente,
@@ -328,6 +362,13 @@ def buscar_cuentas(
     with auditar(
         "CTA_CONSULTA", "Cuentas.Cuenta", usuario, ip_cliente(request.scope), "Busqueda"
     ) as evento:
+        filtros = evento.detalle = _filtros_auditados(
+            idCliente=datos.id_cliente,
+            estado=datos.estado,
+            idAgencia=datos.id_agencia,
+            numeroCuenta=datos.numero_cuenta,
+            numeroAnterior=datos.numero_anterior,
+        )
         agencia = agencia_de_lectura_de_cuentas(usuario, datos.id_agencia)
         resultado = service.listar_cuentas(
             conn,
@@ -340,7 +381,7 @@ def buscar_cuentas(
             page_size=datos.page_size,
             sort=datos.sort,
         )
-        evento.detalle = f"resultados={len(resultado.items)}"
+        evento.detalle = f"{filtros} resultados={len(resultado.items)}"
         return resultado
 
 

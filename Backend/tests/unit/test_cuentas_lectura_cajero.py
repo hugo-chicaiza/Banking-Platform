@@ -4,8 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
+from app.core.security import operador
 from app.core.security.auth import Usuario
 from app.core.security.operador import (
     agencia_de_consulta,
@@ -46,8 +47,18 @@ def test_cajero_ve_autorizados_y_eventos_de_otra_agencia(monkeypatch, consulta):
     )
     servicio = Mock(return_value=[])
     monkeypatch.setattr(router.service, consulta, servicio)
-    conn = Mock()
-    getattr(router, consulta)(5, _usuario("CAJERO"), conn)
+    eventos = []
+    monkeypatch.setattr(operador.audit, "registrar", eventos.append)
+    conn, request = Mock(), SimpleNamespace(scope={"type": "http", "headers": []})
+    getattr(router, consulta)(5, _usuario("CAJERO"), conn, request, Response())
     servicio.assert_called_once_with(conn, 5, "002")
-    getattr(router, consulta)(5, _usuario("ASESOR"), conn)
+    getattr(router, consulta)(5, _usuario("ASESOR"), conn, request, Response())
     servicio.assert_called_with(conn, 5, "001")
+    assert [(e.accion, e.id_registro) for e in eventos] == [("CTA_CONSULTA", "5")] * 2
+
+
+def test_auditoria_de_busqueda_sin_numeros_en_claro():
+    detalle = router._filtros_auditados(
+        idCliente=12, estado=None, numeroCuenta="00000501", numeroAnterior="OLD-9"
+    )
+    assert detalle == "idCliente=12 numeroCuenta=si numeroAnterior=si"
