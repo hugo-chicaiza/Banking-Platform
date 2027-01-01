@@ -176,14 +176,10 @@ def _socio(conn: Connection, datos: BuscarSocio, contexto: dict) -> dict:
             COALESCE(NULLIF(TRIM(cl.RazonSocial), ''), TRIM(CONCAT_WS(' ',cl.Nombres,cl.Apellidos))) AS Nombre
         FROM Clientes.Cliente cl WITH (HOLDLOCK)
         WHERE cl.IdEntidad=:entidad AND cl.Estado NOT IN ('Eliminado','Cerrado')
-          AND ((cl.TipoDocumento='C' AND cl.Identificacion=:cedula
-                AND (cl.IdAgenciaRegistro=:agencia OR EXISTS (
-                    SELECT 1 FROM Cuentas.Cuenta cta
-                    WHERE cta.IdEntidad=cl.IdEntidad AND cta.IdCliente=cl.IdCliente
-                      AND cta.IdAgencia=:agencia AND cta.Estado NOT IN ('Cerrada','Anulada'))))
+          AND ((cl.TipoDocumento='C' AND cl.Identificacion=:cedula)
             OR EXISTS (
             SELECT 1 FROM Cuentas.Cuenta c WHERE c.IdEntidad=cl.IdEntidad
-            AND c.IdCliente=cl.IdCliente AND c.IdAgencia=:agencia AND c.NumeroCuenta=:numero
+            AND c.IdCliente=cl.IdCliente AND c.NumeroCuenta=:numero
             AND c.Estado NOT IN ('Cerrada','Anulada')))
     """),
             {**contexto, "cedula": datos.cedula, "numero": datos.numero_cuenta},
@@ -198,10 +194,11 @@ def _socio(conn: Connection, datos: BuscarSocio, contexto: dict) -> dict:
     return dict(filas[0])
 
 
-def _cuentas(conn: Connection, socio: int, agencia: str) -> list[dict]:
+def _cuentas(conn: Connection, socio: int) -> list[dict]:
+    """Todas las cuentas vigentes del socio en la cooperativa, de cualquier agencia."""
     return [
         c
-        for c in clientes.listar_cuentas_perfil(conn, socio, agencia=agencia)
+        for c in clientes.listar_cuentas_perfil(conn, socio)
         if c["estado"] not in {"Cerrada", "Anulada"}
     ]
 
@@ -254,10 +251,7 @@ def consultar(
             nombre=socio["Nombre"],
             identificacion=enmascarar_documento(socio["Identificacion"]),
             alertas=[] if socio["Estado"] == "Activo" else ["CLIENTE_NO_ACTIVO"],
-            cuentas=[
-                _resumen(c, socio["Estado"])
-                for c in _cuentas(conn, cliente, contexto["agencia"])
-            ],
+            cuentas=[_resumen(c, socio["Estado"]) for c in _cuentas(conn, cliente)],
             foto_png=_ejemplo(False, cliente),
             firma_png=_ejemplo(True, cliente),
         )
@@ -320,10 +314,6 @@ def identificador(
             JOIN Clientes.Cliente cl ON cl.IdEntidad=a.IdEntidad AND cl.IdCliente=a.IdCliente
             WHERE a.IdEntidad=:entidad AND a.IdAtencion=:id AND a.IdJornadaCaja=:jornada
               AND a.Sesion=:sesion AND a.FinUtc IS NULL AND cl.Estado NOT IN ('Eliminado','Cerrado')
-              AND (cl.IdAgenciaRegistro=:agencia OR EXISTS (
-                  SELECT 1 FROM Cuentas.Cuenta cta
-                  WHERE cta.IdEntidad=cl.IdEntidad AND cta.IdCliente=cl.IdCliente
-                    AND cta.IdAgencia=:agencia AND cta.Estado NOT IN ('Cerrada','Anulada')))
         """),
                 params,
             )
@@ -341,10 +331,11 @@ def identificador(
                 or "cuentas.verNumero" not in funciones.efectivos(usuario).funciones
             ):
                 raise problema(403, "SIN_PERMISO", "No puede revelar este número.")
-            cuentas = _cuentas(conn, fila["IdCliente"], params["agencia"])
+            cuentas = _cuentas(conn, fila["IdCliente"])
             if datos.indice >= len(cuentas):
                 raise problema(404, "CUENTA_NO_ENCONTRADA", "Cuenta no disponible.")
             cuenta = cuentas[datos.indice]
+            registro.detalle = f"idCuenta={cuenta['id_cuenta']}"
             recurso += f":{cuenta['id_cuenta']}"
             valor = cuenta["numero_cuenta"]
         if isinstance(datos, RevelarFicha):
