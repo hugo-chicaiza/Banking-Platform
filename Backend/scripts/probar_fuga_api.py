@@ -21,7 +21,17 @@ from typing import Any
 import httpx
 from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import column, func, literal_column, select, table, text
+from sqlalchemy import (
+    Connection,
+    column,
+    func,
+    literal,
+    literal_column,
+    select,
+    table,
+    text,
+    union_all,
+)
 
 from app.core.api.rate_limit import contador
 from app.core.config.settings import get_settings
@@ -109,22 +119,34 @@ def _exigir_desechable() -> None:
         raise SystemExit("Negado: solo bases locales *_desechable.")
 
 
+def huellas_en(conn: Connection, de: int = B) -> dict[str, tuple[int, int]]:
+    """Filas y suma de control por tabla propia, leídas por una conexión que ya está en
+    esa cooperativa. Una sola consulta: son cientos de tablas."""
+    ramas = []
+    for esquema, tabla in conn.execute(_PROPIAS).all():
+        filas = table(tabla, column("IdEntidad"), schema=esquema)
+        ramas.append(
+            select(
+                literal(f"{esquema}.{tabla}"),
+                func.count_big(literal_column("*")),
+                func.checksum_agg(func.binary_checksum(literal_column("*"))),
+            )
+            .select_from(filas)
+            .where(filas.c.IdEntidad == literal_column(str(int(de))))
+        )
+    return {
+        nombre: (total, suma or 0)
+        for nombre, total, suma in conn.execute(union_all(*ramas)).all()
+    }
+
+
 def huellas(de: int = B) -> dict[str, tuple[int, int]]:
     """Filas y suma de control de una cooperativa en cada tabla propia."""
     resultado = {}
     for base in BASES:
         with _en(de), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
-            for esquema, tabla in conn.execute(_PROPIAS).all():
-                filas = table(tabla, column("IdEntidad"), schema=esquema)
-                fila = conn.execute(
-                    select(
-                        func.count_big(literal_column("*")),
-                        func.checksum_agg(func.binary_checksum(literal_column("*"))),
-                    )
-                    .select_from(filas)
-                    .where(filas.c.IdEntidad == de)
-                ).one()
-                resultado[f"{base}:{esquema}.{tabla}"] = (fila[0], fila[1] or 0)
+            for nombre, huella in huellas_en(conn, de).items():
+                resultado[f"{base}:{nombre}"] = huella
     return resultado
 
 
