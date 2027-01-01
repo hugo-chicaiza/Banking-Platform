@@ -45,7 +45,8 @@ class SesionATM:
     # Sesión restringida (PIN temporal): solo ATM-06 y ATM-09
     cambio_pin_requerido: bool = False
     pin_version: str | None = field(default=None, repr=False)
-    entidad: int = 1
+    # Sin entidad la sesión no se autoriza: ninguna cooperativa coincide con None
+    entidad: int | None = None
 
 
 def _sesion_invalida() -> HTTPException:
@@ -76,6 +77,7 @@ def validar_jwt_atm(token: str) -> SesionATM:
                     "idTarjeta",
                     "cuentas",
                     "cambioPinRequerido",
+                    "entidad",
                 ],
                 "strict_aud": True,
             },
@@ -89,8 +91,7 @@ def validar_jwt_atm(token: str) -> SesionATM:
         pin_version = (
             validar_version(datos["pinVersion"]) if "pinVersion" in datos else None
         )
-        # Los JWT emitidos antes del soporte multientidad asumen entidad 1.
-        id_entidad = datos.get("entidad", 1)
+        id_entidad = datos["entidad"]
         if (
             identificador.version != 4
             or str(identificador) != jti
@@ -119,13 +120,13 @@ def validar_jwt_atm(token: str) -> SesionATM:
             tuple(cuentas),
             restringida,
             pin_version,
-            id_entidad,
+            entidad=id_entidad,
         )
     except (PyJWTError, ValueError, TypeError, AttributeError, OverflowError, OSError):
         raise _sesion_invalida() from None
 
 
-def _fijar_entidad_sesion(id_entidad: int) -> None:
+def _fijar_entidad_sesion(id_entidad: int | None) -> None:
     try:
         activas = entidad.entidades_activas()
     except entidad.RegistroNoDisponible:
@@ -286,6 +287,9 @@ class EmisorSesionATM:
             raise _sesion_no_disponible()
         ahora = int(datetime.now(UTC).timestamp())
         actual = entidad.actual()
+        # Sin entidad en curso no se emite: la sesión quedaría en otra cooperativa.
+        if actual is None:
+            raise _sesion_no_disponible()
         # Lista explícita: jamás serializar el contexto, el request ni las cuentas
         # completas, que podrían incorporar datos sensibles en el futuro.
         claims = {
@@ -300,7 +304,7 @@ class EmisorSesionATM:
             "cuentas": ids_cuentas,
             "cambioPinRequerido": restringida,
             "pinVersion": pin_version,
-            "entidad": actual.id if actual is not None else 1,
+            "entidad": actual.id,
         }
         try:
             token = jwt.encode(
