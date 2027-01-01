@@ -24,7 +24,13 @@ def test_reportes_del_ensayo_usan_el_dia_contable_de_los_asientos(monkeypatch):
     conn = conexion.connect.return_value.__enter__.return_value
     dia_liquidado = date(2026, 12, 31)
     conn.execute.return_value.scalars.return_value = [12]
-    conn.execute.return_value.one.return_value = (dia_liquidado, dia_liquidado)
+    # Rango de B y, por cada balance, (líneas, débitos, créditos) en la base
+    movimientos = (2, "10.00", "10.00")
+    conn.execute.return_value.one.side_effect = [
+        (dia_liquidado, dia_liquidado),
+        movimientos,
+        movimientos,
+    ]
     monkeypatch.setattr(criterios, "get_engine", lambda _: conexion)
     monkeypatch.setattr(criterios, "_en", lambda _: nullcontext())
     monkeypatch.setattr(criterios, "hoy", lambda: date(2026, 12, 30))

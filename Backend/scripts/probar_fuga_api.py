@@ -71,6 +71,8 @@ _PERMISOS = [
     "trx-reversar",
     "seg:directorio:solicitar",
     "seg:directorio:sincronizar",
+    # CRE-01 lo exige y la matriz de permisos.py aún no lo reparte (#996)
+    "cre-exportar",
 ]
 _PROPIAS = text(
     """SELECT s.name, t.name FROM sys.tables t

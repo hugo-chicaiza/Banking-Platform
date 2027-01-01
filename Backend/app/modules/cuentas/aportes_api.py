@@ -90,11 +90,20 @@ def consultar_libro(
     idCuenta: IdCuenta,
     usuario: Annotated[Usuario, Depends(require_roles(*_LectoresLibro))],
     conn: Db,
+    request: Request,
     response: Response,
 ) -> list[certificados_libro.CertificadoAportacion]:
     """Certificados de la cuenta con su historial de emisión, anulación y redención."""
     response.headers["Cache-Control"] = "no-store"
-    return certificados_libro.listar(conn, usuario, idCuenta)
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Certificados",
+        str(idCuenta),
+    ):
+        return certificados_libro.listar(conn, usuario, idCuenta)
 
 
 @router.post(
