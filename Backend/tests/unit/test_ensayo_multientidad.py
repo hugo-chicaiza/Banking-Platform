@@ -978,3 +978,29 @@ def test_el_retiro_del_corte_devuelve_la_copia_aunque_falle(tmp_path):
         f"{a} {b}" for a in ("guardar", "devolver") for b in e.BASES
     ]
     assert falso.fallos == ["retiro E201: FalloEnsayo: roto"]
+
+
+@pytest.mark.parametrize("esquema", [None, 7])
+def test_el_retiro_solo_revierte_si_la_copia_traia_el_corte(tmp_path, esquema):
+    class Copia(Falso):
+        def filas(self, base, sql, *params, nombre="") -> list:
+            if "SCHEMA_ID" in sql:
+                # Aplicada la subida, el esquema ya no está
+                subio = any(x.endswith(".up.sql") for x in self.registro)
+                return [(None if subio else esquema,)]
+            return []
+
+        def saldos(self):
+            return [1]
+
+    falso = Copia(tmp_path, dict.fromkeys(e.BASES, APLICADA))
+    falso.probar_retiro_e201()
+    assert not falso.fallos
+    sentidos = [x.split(".")[-2] for x in falso.registro]
+    if esquema is None:
+        assert sentidos == ["up"] * 4
+    else:
+        assert sentidos == ["up"] * 4 + ["down"] * 4 + ["up"] * 2
+    # Seguridad sube antes que Cooperativa y baja después
+    assert falso.registro[0].startswith("seguridad ")
+    assert esquema is None or falso.registro[4].startswith("cooperativa ")

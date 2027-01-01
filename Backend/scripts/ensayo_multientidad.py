@@ -248,9 +248,10 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
 )
 
 # Retira el esquema E201 (borra datos): se ensaya sobre las bases guardadas y se devuelven
+# En orden de subida: la guarda de SeguridadDB corta antes de borrar nada
 RETIRO_E201: tuple[tuple[DbName, str], ...] = (
-    ("cooperativa", "202701011000_retirar_corte_e201"),
     ("seguridad", "202701011010_retirar_corte_e201"),
+    ("cooperativa", "202701011000_retirar_corte_e201"),
 )
 # Saldos y líneas de la cooperativa 1: los mismos antes y después del retiro
 _SALDOS = (
@@ -1703,14 +1704,19 @@ class Ensayo:
 
     def probar_retiro_e201(self) -> None:
         def guiones(sentido: str) -> None:
-            for base, nombre in RETIRO_E201:
+            orden = RETIRO_E201 if sentido == "up" else RETIRO_E201[::-1]
+            for base, nombre in orden:
                 carpeta = _BACKEND / "migrations" / base
                 self.aplicar(base, carpeta / f"{nombre}.{sentido}.sql")
 
+        # Una copia de una base que ya lo aplicó no trae el esquema
+        con_esquema = (
+            self.filas("cooperativa", "SELECT SCHEMA_ID(N'E201')")[0][0] is not None
+        )
         antes = self.esquema("cooperativa")
         filas = self.particiones("cooperativa")
         con_datos = {t: n for t, n in filas.items() if t.startswith("E201.") and n}
-        if not con_datos:
+        if con_esquema and not con_datos:
             self.aviso("retiro E201: la copia no trae filas del corte")
         saldos = self.saldos()
         # Dos veces: repetible
@@ -1718,11 +1724,15 @@ class Ensayo:
         guiones("up")
         if self.filas("cooperativa", "SELECT SCHEMA_ID(N'E201')")[0][0] is not None:
             self.fallo("retiro E201: el esquema sigue")
-        if self.filas(
+        quedan = self.filas(
             "cooperativa",
-            "SELECT name FROM sys.database_principals WHERE name LIKE N'E201[_]%'",
-        ):
+            "SELECT type FROM sys.database_principals WHERE name LIKE N'E201[_]%'",
+        )
+        if any(f[0] == "R" for f in quedan):
             self.fallo("retiro E201: quedan roles")
+        elif quedan:
+            # La migración no borra un usuario que es dueño de algo o tiene otro acceso
+            self.aviso("retiro E201: queda un usuario E201_ con otros accesos")
         if self.saldos() != saldos:
             self.fallo("retiro E201: cambiaron los saldos o las líneas")
         despues = self.particiones("cooperativa")
@@ -1746,6 +1756,11 @@ class Ensayo:
                 )
         self.verificar("verificar --claves", verificar_multientidad.main, ["--claves"])
         self.verificar("verificar_aislamiento", verificar_aislamiento.main)
+        if not con_esquema:
+            self.aviso(
+                "retiro E201: la copia ya lo trae aplicado; solo se ensaya la subida"
+            )
+            return
         guiones("down")
         guiones("down")
         for cambio in diferencias(

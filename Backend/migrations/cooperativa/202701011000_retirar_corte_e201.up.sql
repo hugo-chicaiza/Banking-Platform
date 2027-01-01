@@ -8,6 +8,9 @@
    2. Quita la excepcion del corte de los tres disparadores de MovimientosContables; las
       demas reglas quedan igual.
    3. Borra el esquema E201, sus roles y las llaves simples que solo servian a sus FK.
+      Borra tambien el usuario de base del servicio de corte (miembro de
+      E201_ServicioWorkOS o llamado E201_*) si no es dueno de nada ni tiene otro rol o
+      permiso ajeno al corte, y lo informa. El login del servidor no se toca.
    No escribe en AsientoContable, MovimientosContables ni CuentasContables, y lo comprueba.
    Repetible. Reversion: .down.sql (solo estructura). */
 SET NOCOUNT ON;
@@ -215,6 +218,29 @@ BEGIN
                WHERE d.referenced_schema_name = N'E201' AND o.schema_id <> SCHEMA_ID(N'E201'))
         THROW 57975, N'Quedan modulos fuera de E201 que lo usan: revisar antes de borrar.', 1;
 
+    -- Usuarios dedicados al corte: se eligen antes de vaciar los roles
+    DECLARE @usuarios nvarchar(max), @nombres nvarchar(2000);
+    SELECT @usuarios = STRING_AGG(CONVERT(nvarchar(max), N'DROP USER ' + QUOTENAME(u.name) + N';'), N''),
+           @nombres = STRING_AGG(CONVERT(nvarchar(max), u.name), N', ')
+    FROM sys.database_principals AS u
+    WHERE u.type <> 'R' AND u.principal_id > 4
+      AND (u.name LIKE N'E201[_]%' OR EXISTS (SELECT 1 FROM sys.database_role_members AS m
+               WHERE m.member_principal_id = u.principal_id
+                 AND m.role_principal_id = DATABASE_PRINCIPAL_ID(N'E201_ServicioWorkOS')))
+      AND NOT EXISTS (SELECT 1 FROM sys.database_role_members AS m
+               JOIN sys.database_principals AS r ON r.principal_id = m.role_principal_id
+               WHERE m.member_principal_id = u.principal_id AND r.name NOT LIKE N'E201[_]%')
+      AND NOT EXISTS (SELECT 1 FROM sys.schemas AS s WHERE s.principal_id = u.principal_id)
+      AND NOT EXISTS (SELECT 1 FROM sys.objects AS o WHERE o.principal_id = u.principal_id)
+      AND NOT EXISTS (SELECT 1 FROM sys.database_principals AS o
+               WHERE o.owning_principal_id = u.principal_id)
+      AND NOT EXISTS (SELECT 1 FROM sys.database_permissions AS p
+               WHERE p.grantee_principal_id = u.principal_id AND p.state IN ('G', 'W')
+                 AND p.permission_name <> N'CONNECT'
+                 AND NOT (p.class = 3 AND p.major_id = SCHEMA_ID(N'E201'))
+                 AND NOT (p.class = 1 AND (OBJECT_SCHEMA_NAME(p.major_id) = N'E201'
+                     OR p.major_id = OBJECT_ID(N'Contabilidad.usp_GenerarNumeroAsiento'))));
+
     -- Roles (con ellos se van sus permisos), llaves foraneas, modulos, tablas y esquema
     SET @sql = (SELECT STRING_AGG(CONVERT(nvarchar(max), s.orden), N'') WITHIN GROUP (ORDER BY s.paso)
         FROM (
@@ -241,6 +267,11 @@ BEGIN
         ) AS s);
     EXEC sys.sp_executesql @sql;
     DROP SCHEMA E201;
+    IF @usuarios IS NOT NULL
+    BEGIN
+        EXEC sys.sp_executesql @usuarios;
+        PRINT N'Usuarios del servicio de corte borrados: ' + @nombres;
+    END;
 END;
 
 -- Llaves simples que la fase 3 dejo solo para las FK de E201

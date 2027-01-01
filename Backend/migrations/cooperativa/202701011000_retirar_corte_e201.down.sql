@@ -1,8 +1,8 @@
 -- multientidad: una-vez
 /* Reversion del retiro del corte E2-01: CooperativaDB. Recrea la ESTRUCTURA (esquema E201,
    13 tablas, 17 procedimientos, funcion, 2 vistas, roles, permisos y la excepcion de los tres
-   disparadores), tomada de linea_base/cooperativa.sql. No devuelve filas ni miembros de los
-   roles: la evidencia sigue en Contabilidad.EvidenciaCorteE201, que solo se borra si esta
+   disparadores), tomada de linea_base/cooperativa.sql. No devuelve filas, el usuario del servicio
+   de corte ni miembros de los roles: la evidencia sigue en Contabilidad.EvidenciaCorteE201, que solo se borra si esta
    vacia. Las restricciones sin nombre reciben uno nuevo. Repetible. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
