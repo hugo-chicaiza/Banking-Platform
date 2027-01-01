@@ -694,15 +694,6 @@ def _fallo(
     )
 
 
-_SIN_RECHAZO = """NOT EXISTS (
-                SELECT 1 FROM Auditoria.vw_Bitacora a
-                WHERE a.TipoObjetivo='Seguridad.DirectorioPersonal'
-                  AND a.IdObjetivo=CONVERT(varchar(100),d.IdSolicitud)
-                  AND a.CodigoEvento='SEG_DIRECTORIO' AND a.Resultado='Fallido'
-                  AND JSON_VALUE(a.Cambios,'$.definitivo')='true'
-                  AND JSON_VALUE(a.Cambios,'$.entidad')=CONVERT(varchar(6),d.IdEntidad))"""
-
-
 def _pendientes() -> list[int]:
     """Excluye los rechazos definitivos ya auditados. AplicadoUTC sigue en NULL.
 
@@ -711,10 +702,16 @@ def _pendientes() -> list[int]:
     with get_engine("seguridad").connect() as conn:
         return list(
             conn.scalars(
-                text(f"""
+                text("""
             SELECT d.IdSolicitud FROM Seguridad.DirectorioPersonal d
             WHERE d.IdEntidad=:e AND d.AplicadoUTC IS NULL
-              AND {_SIN_RECHAZO}
+              AND NOT EXISTS (
+                SELECT 1 FROM Auditoria.vw_Bitacora a
+                WHERE a.TipoObjetivo='Seguridad.DirectorioPersonal'
+                  AND a.IdObjetivo=CONVERT(varchar(100),d.IdSolicitud)
+                  AND a.CodigoEvento='SEG_DIRECTORIO' AND a.Resultado='Fallido'
+                  AND JSON_VALUE(a.Cambios,'$.definitivo')='true'
+                  AND JSON_VALUE(a.Cambios,'$.entidad')=CONVERT(varchar(6),d.IdEntidad))
             ORDER BY d.IdSolicitud
         """),
                 {"e": id_actual()},
@@ -735,9 +732,15 @@ def _reconciliar(
     try:
         with get_engine("seguridad").connect() as conn:
             estado = conn.scalar(
-                text(f"""
+                text("""
                 SELECT CASE WHEN d.AplicadoUTC IS NOT NULL THEN 'Aplicado'
-                            WHEN {_SIN_RECHAZO} THEN 'Pendiente'
+                            WHEN NOT EXISTS (
+                                SELECT 1 FROM Auditoria.vw_Bitacora a
+                                WHERE a.TipoObjetivo='Seguridad.DirectorioPersonal'
+                                  AND a.IdObjetivo=CONVERT(varchar(100),d.IdSolicitud)
+                                  AND a.CodigoEvento='SEG_DIRECTORIO' AND a.Resultado='Fallido'
+                                  AND JSON_VALUE(a.Cambios,'$.definitivo')='true'
+                                  AND JSON_VALUE(a.Cambios,'$.entidad')=CONVERT(varchar(6),d.IdEntidad)) THEN 'Pendiente'
                             ELSE 'Rechazado' END
                 FROM Seguridad.DirectorioPersonal d
                 WHERE d.IdEntidad=:e AND d.IdSolicitud=:s
