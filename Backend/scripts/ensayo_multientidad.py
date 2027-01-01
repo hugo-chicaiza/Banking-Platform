@@ -1411,7 +1411,7 @@ class Ensayo:
                 "cooperativa",
                 ["Clientes.Cliente"],
                 entidad,
-                donde=" WHERE Identificacion LIKE 'SINT%'",
+                donde=" WHERE Identificacion LIKE 'SINT[0-9][0-9][0-9][0-9][0-9][0-9]'",
             )["Clientes.Cliente"]
             print(f"   entidad {entidad}: {socios} socios sintéticos visibles")
             if socios != datos_sinteticos.SOCIOS:
