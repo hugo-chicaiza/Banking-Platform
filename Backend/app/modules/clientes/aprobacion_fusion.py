@@ -116,6 +116,7 @@ class ManejadorFusion:
                 "idClientePrincipal": principal.id,
                 "estadoPrincipal": fusion.estado_resultante(repetida, principal),
                 "reevaluarRiesgo": fusion.exige_reevaluar(conn, repetida, principal),
+                "motivo": datos.motivo,
             },
             repetida.huella(),
         )

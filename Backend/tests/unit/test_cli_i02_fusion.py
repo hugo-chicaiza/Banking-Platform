@@ -204,6 +204,7 @@ def test_el_plan_dice_que_queda_sin_datos_personales(fichas):
         "idClientePrincipal": 20,
         "estadoPrincipal": "Bloqueado",
         "reevaluarRiesgo": False,
+        "motivo": "PRUEBA de unión",
     }
     assert plan.contenido["huellaPrincipal"] == fichas[20].huella()
     assert MANEJADOR_FUSION.version(CONN, objetivo(10)) == fichas[10].huella()
