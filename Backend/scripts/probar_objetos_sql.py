@@ -250,7 +250,11 @@ def invocar(informe: Any, cuenta_b: int, transaccion_b: int) -> None:
                         f'[{{"IdDenominacion":{int(denominacion)},"Cantidad":1}}]'
                     )
                 ajeno = any(
-                    n == "identidad" or _solo_de_b(_COLUMNA.get(n, n), v)
+                    n == "identidad"
+                    or (
+                        (columna := _COLUMNA.get(n, n)) is not None
+                        and _solo_de_b(columna, v)
+                    )
                     for n, v in zip(nombres, valores, strict=True)
                 )
                 sql = _llamada(esquema, objeto, clase, parametros)
