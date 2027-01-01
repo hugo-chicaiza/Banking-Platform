@@ -14,7 +14,7 @@ from app.core.security.auth import codigo_agencia, normalizar_roles, slug_rol
 from app.integrations.workos_client import get_organizacion_id, get_workos
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.congelacion import congelar
-from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.aprobaciones.registro import TIPO_DIRECTORIO, Objetivo, Operacion, Plan
 from app.modules.auth import (
     agencias,
     agencias_repository,
@@ -135,6 +135,7 @@ class CambioRoles:
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         fila = self._fila(conn, objetivo)
+        service.impedir_solicitud_duplicada(conn, TIPO_DIRECTORIO, objetivo.id)
         datos = RolUpdate.model_validate(contenido)
         nuevos = normalizar_roles(datos.roles, datos.rol)
         if self.administrador:

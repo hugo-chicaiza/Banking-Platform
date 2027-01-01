@@ -14,6 +14,7 @@ from app.modules.aprobaciones.identidad import Actor
 
 ROL_ADMIN = "ADMIN"
 DIRECTORIO = "SEG-DIRECTORIO"
+TIPO_DIRECTORIO = "Directorio"
 EXCEPCION_MFA = "SEG-MFA-EXCEPCION"
 ACCESO_PERSONAL = frozenset({DIRECTORIO, EXCEPCION_MFA})
 # Los cambios de privilegios, parámetros sensibles y fondos judiciales

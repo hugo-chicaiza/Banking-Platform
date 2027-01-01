@@ -19,7 +19,7 @@ from app.core.database.db import get_engine
 from app.core.security.auth import Usuario
 from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones import identidad
-from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.aprobaciones.registro import TIPO_DIRECTORIO, Objetivo, Operacion, Plan
 from app.modules.auth import agencias, politica_roles, service
 from app.modules.auth.aprobacion_roles import PERMISO_ADMINISTRADOR
 from app.modules.auth.schemas import UsuarioCreate
@@ -132,6 +132,7 @@ class AltaUsuario:
         datos = UsuarioCreate.model_validate(contenido)
         if self.administrador and datos.rol != "ADMIN":
             raise problema(422, "DATOS_INVALIDOS", "El alta no es de Administrador.")
+        service.impedir_solicitud_duplicada(conn, TIPO_DIRECTORIO, objetivo.id)
         _validar_alta(conn, datos, objetivo)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),

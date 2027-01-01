@@ -49,11 +49,34 @@ No hay un módulo de directorio aparte. Todo está en `/api/v1/usuarios` y la ap
 | Listar y buscar personal | `GET /usuarios`, `POST /usuarios/busqueda` |
 | Ficha y estado de acceso | `GET /usuarios/{idUsuario}`, `GET /usuarios/{idUsuario}/acceso` |
 | Alta, cambio de roles o vigencia, baja laboral | `POST /usuarios/directorio/movimientos` |
+| Otorgar Administrador | `PUT /usuarios/{idUsuario}/roles` |
 | Aplicar altas y cambios aprobados | `POST /usuarios/directorio/sincronizar` |
 | Bloquear, inactivar o reactivar | `PATCH /usuarios/{idUsuario}` |
 | Desbloqueo por intentos | `POST /usuarios/{idUsuario}/acceso/desbloquear` |
 
 `GET /seguridad/directorio-usuarios` es la consulta de auditoría, no el directorio corporativo. La baja laboral no se sustituye con `estado: "Inactivo"`: solo la baja impide la reactivación.
+
+### Cambio de roles
+
+Todo cambio de roles de un usuario existente requiere la aprobación de otra persona, también asignar o retirar roles no privilegiados. `PUT /usuarios/{idUsuario}/roles` no aplica cambios: responde 202 con `idSolicitud`, o 200 solo si los roles ya son los pedidos.
+
+| Cambio | Solicitud que crea `PUT /roles` | Se aplica |
+|---|---|---|
+| Otorga `ADMIN` | `SEG-ADMIN-ROL` | Al aprobar |
+| Agrega un rol privilegiado de la política activa | `SEG-USUARIO-ROLES` | Al aprobar |
+| Cualquier otro, incluida toda retirada | `SEG-DIRECTORIO`, con `seg:directorio:solicitar` | En la sincronización siguiente a la aprobación |
+
+Hay una sola solicitud de acceso pendiente por persona. Si existe otra, de cualquiera de las tres, la respuesta es 409 `SOLICITUD_YA_PENDIENTE`. Lo mismo ocurre con dos altas del mismo correo por vías distintas. La baja laboral no espera por `SEG-ADMIN-ROL` ni por `SEG-USUARIO-ROLES`. Si hay un movimiento de directorio pendiente, primero se cancela o se rechaza; bloquear o inactivar con `PATCH /usuarios/{idUsuario}` sigue siendo inmediato.
+
+`POST /usuarios/directorio/movimientos` rechaza con 422 `ADMIN_POR_SEPARADO` un `Cambio` que otorga `ADMIN`: se solicita en `PUT /roles`, para que tenga una única aprobación. Conservar o retirar `ADMIN` sí se admite.
+
+**Vigencia.** Para cambiar solo los roles, enviar `{"accion":"Cambio","usuario":42,"roles":["ASESOR"]}` sin `desde`, `hasta` ni `soporte`. El servidor conserva los tres y los muestra en la comparación. No hace falta leerlos antes. Con cualquiera de los tres, la vigencia enviada reemplaza completa a la anterior.
+
+**Invitación pendiente.** Se admite un solo rol por `SEG-DIRECTORIO`. Al sincronizar, el servidor revoca la invitación anterior y envía otra con el rol aprobado. Si la persona ya aceptó y no ha ingresado, se actualiza su membresía. Varios roles devuelven 409 `USUARIO_PENDIENTE_DE_VINCULO` y otorgar `ADMIN`, 409 `USUARIO_NO_HABILITADO`, hasta el primer ingreso. Si ingresa entre la solicitud y la sincronización, el cambio no se aplica y se solicita de nuevo.
+
+**Usuario inactivo o bloqueado.** También se admite. Permite retirar `ADMIN` antes de reactivar la cuenta.
+
+Sin política de roles configurada, la solicitud devuelve 503 `POLITICA_ROLES_NO_CONFIGURADA` en lugar de quedar aprobada sin poder aplicarse.
 
 ## DetalleUsuarioPage
 
@@ -103,7 +126,7 @@ Para una baja enviar únicamente la acción y el identificador.
 {"accion":"Baja","usuario":42}
 ```
 
-Para cambiar vigencia enviar el conjunto completo de roles y ambas fechas que deban conservarse. Una fecha omitida se guarda sin límite. Las fechas requieren zona horaria. Desde es inclusiva y hasta es exclusiva. Soporte temporal requiere ambos extremos y desde debe ser anterior a hasta.
+Para cambiar vigencia enviar el conjunto completo de roles, `soporte` y las fechas que deban conservarse. Una fecha omitida se guarda sin límite. Para cambiar solo roles, ver «Cambio de roles». Las fechas requieren zona horaria. Desde es inclusiva y hasta es exclusiva. Soporte temporal requiere ambos extremos y desde debe ser anterior a hasta.
 
 ```json
 {"accion":"Cambio","usuario":42,"roles":["CAJERO"],"desde":"2026-12-01T00:00:00-05:00","hasta":"2026-12-28T00:00:00-05:00","soporte":false}

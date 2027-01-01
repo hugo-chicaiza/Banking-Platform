@@ -1,12 +1,12 @@
 # Contrato de edición de usuarios E1-04
 
-Las rutas están bajo `/api/v1/usuarios`. Un `200` de edición, traslado o sustitución directa de roles contiene `UsuarioDetalle`. Actualice la ficha, el listado y el historial o contexto de agencia según el cambio. El backend mantiene la autorización y valida el alcance.
+Las rutas están bajo `/api/v1/usuarios`. Un `200` de edición o traslado, o de un cambio de roles que pide los que ya tiene, contiene `UsuarioDetalle`. Ningún cambio de roles se aplica en la petición. Actualice la ficha, el listado y el historial o contexto de agencia según el cambio. El backend mantiene la autorización y valida el alcance.
 
 ## Roles
 
 Por defecto, la política configurable y la aprobación adicional están suspendidas. La sustitución directa devuelve `200` si cumple los permisos y precondiciones vigentes. El flujo `202` se usa cuando la política institucional haya sido activada explícitamente.
 
-`PUT /usuarios/{idUsuario}/roles` acepta `{"roles":["CAJERO"]}`. El campo anterior `rol` sigue disponible para perfiles de un solo rol. Un `202` devuelve `{"idSolicitud":123,"estado":"Pendiente","requiereAprobacion":true}`. Muestre la solicitud pendiente y consulte su estado en Aprobaciones. Actualice el detalle del usuario cuando la solicitud llegue a `Ejecutada`. Si la aprobación devuelve `503 APROBACION_PENDIENTE_RECUPERACION`, conserve el ID y consulte la misma solicitud. Los estados `Rechazada` y `Cancelada` cierran la solicitud sin aplicar el cambio.
+`PUT /usuarios/{idUsuario}/roles` acepta `{"roles":["CAJERO"]}`. El campo anterior `rol` sigue disponible para perfiles de un solo rol. Todo cambio de roles devuelve `202` y espera la aprobación de otra persona. El `202` devuelve `{"idSolicitud":123,"estado":"Pendiente","requiereAprobacion":true}`. Muestre la solicitud pendiente y consulte su estado en Aprobaciones. Actualice el detalle del usuario cuando la solicitud llegue a `Ejecutada`. En `SEG-DIRECTORIO`, `Ejecutada` indica que se aprobó: los roles cambian en la sincronización siguiente ([detalle](seg-i04-frontend.md#cambio-de-roles)). Si la aprobación devuelve `503 APROBACION_PENDIENTE_RECUPERACION`, conserve el ID y consulte la misma solicitud. Los estados `Rechazada` y `Cancelada` cierran la solicitud sin aplicar el cambio.
 
 ## Correo
 
