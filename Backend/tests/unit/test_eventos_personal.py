@@ -45,13 +45,13 @@ def eventos(monkeypatch):
         yield cfg, motor, procesar, registro, peticiones, respuestas
 
 
-def evento():
+def evento(*, id_evento="event_uno", user_id="user_uno"):
     return {
-        "id": "event_uno",
+        "id": id_evento,
         "event": "authentication.password_failed",
         "created_at": datetime.now(UTC).isoformat(),
         "context": {"client_id": "cliente"},
-        "data": {"organization_id": "org_a", "user_id": "user_uno", "status": "failed"},
+        "data": {"organization_id": "org_a", "user_id": user_id, "status": "failed"},
     }
 
 
@@ -340,8 +340,7 @@ def test_atribucion_caduca_con_la_ventana(eventos, monkeypatch):
 
 def test_ingreso_solo_cuenta_los_fallos_del_titular(eventos, caplog):
     _, motor, procesar, registro, peticiones, respuestas = eventos
-    ajeno = evento() | {"id": "event_dos"}
-    ajeno["data"] = ajeno["data"] | {"user_id": "user_dos"}
+    ajeno = evento(id_evento="event_dos", user_id="user_dos")
     respuestas.append(pagina([ajeno, {"data": None}]))
     with caplog.at_level("INFO", logger=f.__name__):
         assert f.comprobar_ingreso("user_uno") is False
