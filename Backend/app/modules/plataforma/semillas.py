@@ -564,7 +564,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         "Contabilidad": (
             "AprobacionEstados AsientoContable AsientoDocumentoSoporte "
             "AsientoManualAnulacion AsientoManualLinea CierreDiario "
-            "ImportacionCatalogo MovimientosContables"
+            "EvidenciaCorteE201 ImportacionCatalogo MovimientosContables"
         ),
         "Credito": (
             "ConsentimientoSeguroPlan ConsentimientoSeguroSolicitud Credito "

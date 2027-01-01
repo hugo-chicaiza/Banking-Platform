@@ -217,7 +217,7 @@ def _datos_persona(datos: dict[str, Any]) -> PersonaSolicitada:
 def listar(
     servicio: Servicio,
     actor: Actor,
-    bandeja: Literal["pendientes", "mias", "resueltas", "aprobadas"],
+    bandeja: Literal["pendientes", "mias", "resueltas"],
     page: int,
     page_size: int,
     agencia: str | None = None,
@@ -229,13 +229,9 @@ def listar(
     codigos = [
         o.codigo for o in servicio.registro.operaciones() if o.permite_aprobar(actor)
     ]
-    supervisa_corte = ver_corte and "ADMIN" in actor.roles
     codigos_visibles = codigos
-    if (
-        supervisa_corte
-        and bandeja in ("aprobadas", "resueltas")
-        and "CON-CORTE-E201" not in codigos
-    ):
+    # El corte E2-01 está retirado: su historial solo se ve desde Matriz
+    if ver_corte and "ADMIN" in actor.roles and bandeja == "resueltas":
         codigos_visibles = [*codigos, "CON-CORTE-E201"]
     sql = consulta("""SELECT *,COUNT(*) OVER() AS TotalFiltrado FROM Seguridad.SolicitudAprobacion
         WHERE IdOrganizacion=:org
@@ -248,7 +244,6 @@ def listar(
         AND ((:bandeja='mias' AND SolicitadoPor=:actor)
           OR (:bandeja='pendientes' AND Estado='Pendiente' AND SolicitadoPor<>:actor AND (CodigoTransaccion IN :codigos
             OR IdSolicitud IN (SELECT CONVERT(bigint,[value]) FROM OPENJSON(CAST(:delegadas AS nvarchar(max))))))
-          OR (:bandeja='aprobadas' AND Estado='Aprobada' AND CodigoTransaccion='CON-CORTE-E201' AND CodigoTransaccion IN :codigos)
           OR (:bandeja='resueltas' AND Estado NOT IN('Pendiente','Aprobada')
             AND (CAST(:estado AS varchar(20)) IS NULL OR Estado=:estado)))
         ORDER BY FechaSolicitud DESC,IdSolicitud DESC OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY""").bindparams(

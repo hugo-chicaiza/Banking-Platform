@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import Connection, Engine
+from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.core.security.plataforma import es_administrador_id
@@ -114,13 +114,7 @@ class Operacion:
     # quien resuelve debe ser administrador de plataforma
     solo_plataforma: bool = False
 
-    motor_privado: Callable[[], Engine] | None = None
     requiere_permiso_y_rol_aprobacion: bool = False
-    comprobante: Callable[[Connection, dict[str, Any]], bytes | None] | None = None
-    aplicar_con_decision: (
-        Callable[[Connection, dict[str, Any], dict[str, Any]], None] | None
-    ) = None
-
     comparacion_completa: Callable[[dict[str, Any]], bool] | None = None
 
     def permite_intervenir(self, actor: Actor, objetivo: str | None) -> bool:

@@ -43,8 +43,6 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `COOPERATIVA_DB_NAME` | `<class 'str'>` | `'CooperativaDB'` | Parámetro cooperativa db name |
 | `COOPERATIVA_DB_USER` | `<class 'str'>` | `''` | Parámetro cooperativa db user |
 | `COOPERATIVA_DB_PASSWORD` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Parámetro cooperativa db password |
-| `E201_SERVICIO_SQL_USER` | `<class 'str'>` | `''` | Parámetro e201 servicio sql user |
-| `E201_SERVICIO_SQL_PASSWORD` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Parámetro e201 servicio sql password |
 | `SEGURIDAD_DB_SERVER` | `<class 'str'>` | `''` | Parámetro seguridad db server |
 | `SEGURIDAD_DB_NAME` | `<class 'str'>` | `'SeguridadDB'` | Parámetro seguridad db name |
 | `SEGURIDAD_DB_USER` | `<class 'str'>` | `''` | Parámetro seguridad db user |
