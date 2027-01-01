@@ -74,6 +74,17 @@ Verificar en QA con el tenant, porque las pruebas locales simulan AuthKit:
 3. Repetir con la sesión revocada desde Usuarios, con la vencida por inactividad y con la revocada en el panel de WorkOS. WorkOS no documenta qué hace su logout con una sesión ya revocada.
 4. Cerrar la pestaña antes de llegar a `logoutUrl` y comprobar que la sesión queda revocada en WorkOS y sin pendientes.
 
+#### Sign-out URIs en WorkOS
+
+Las verifica quien tenga acceso al panel, en el entorno que usa cada backend: Applications, la aplicación de `WORKOS_CLIENT_ID`, pestaña Redirects, sección [Sign-out URIs](https://workos.com/docs/authkit/sessions).
+
+| Origen | Sign-out URI |
+| --- | --- |
+| `FRONTEND_URL` | `{FRONTEND_URL}/login`, exacta y marcada como predeterminada |
+| Previews admitidas por `FRONTEND_ORIGIN_REGEX`, solo desarrollo | `https://*.{dominio de las previews}/login` |
+
+El backend envía siempre `return_to={origen}/login`, con HTTPS, sin barra final y sin parámetros. Un comodín cubre un solo nivel de subdominio, no puede ser la predeterminada y no se admite sobre un sufijo público. WorkOS no documenta qué hace con un `return_to` no registrado. Si tras salir el navegador no vuelve a `/login`, revisar primero esta lista. La invalidación en el backend no depende de ella.
+
 #### Invalidación inmediata y revocación diferida
 
 Son dos cierres distintos. El primero impide usar la sesión en este sistema. El segundo la termina en el proveedor.
