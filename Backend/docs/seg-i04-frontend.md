@@ -40,6 +40,13 @@ Con una sesión abierta, la petición siguiente a un bloqueo o una baja devuelve
 
 Una pantalla sin peticiones no se entera hasta la siguiente. Con actividad, el cliente renueva la sesión cada dos minutos (`RENOVAR_TRAS_MS`), y ese es el tiempo que se percibe. Ninguna operación se acepta mientras tanto. Para mostrarlo antes, revisar accesos con `GET /api/v1/auth/me` cuando haya actividad y hayan pasado 30 s desde la última revisión. No usar un temporizador sin actividad: cada petición cuenta como actividad e impediría el cierre por inactividad.
 
+## Cerrar sesión y cambiar de cuenta · #1069
+
+- Tras `POST /auth/logout`, navegar siempre a `logoutUrl` con `window.location`. No sustituirla por `/login` ni abrirla con `fetch`: esa navegación es la que cierra la sesión de AuthKit. Ahora también llega cuando la sesión estaba revocada, vencida o no se podía validar.
+- Tras un 401 o un ingreso rechazado, `GET /auth/login` puede volver una vez a `/login`, sin `error`, después de cerrar la sesión de AuthKit. La llamada siguiente va al Hosted UI.
+- Para evitar la segunda pulsación, guardar en `sessionStorage` el ingreso en curso y su hora antes de navegar a `/auth/login`. Si `/login` carga sin `error` y la marca tiene menos de 30 s, borrarla y repetir la navegación una sola vez, con el mismo `return_to` y un `intento` nuevo. Con `error`, borrar la marca y mostrar el aviso.
+- No cerrar la sesión automáticamente al abrir `/login?error=…`: cualquiera puede escribir esa URL.
+
 ## Integración en Usuarios
 
 No hay un módulo de directorio aparte. Todo está en `/api/v1/usuarios` y la aprobación en `/api/v1/aprobaciones`.

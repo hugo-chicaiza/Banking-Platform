@@ -360,6 +360,53 @@ def test_ingreso_sin_eventos_disponibles_deja_constancia(eventos, caplog, codigo
     assert f"causa=WORKOS_HTTP_{codigo}" in caplog.text
 
 
+@pytest.mark.parametrize("lento", ["páginas", "membresías"])
+def test_ingreso_no_espera_mas_del_limite_total(eventos, monkeypatch, caplog, lento):
+    """El límite cubre toda la consulta, que termina aparte y todavía cuenta."""
+    import threading
+    import time
+
+    liberar, contado = threading.Event(), threading.Event()
+    _, _, procesar, _, _, respuestas = eventos
+    procesar.side_effect = lambda *_, **__: contado.set() or True
+    original = f._leer if lento == "páginas" else f._organizacion
+
+    def esperar(*a, **k):
+        assert liberar.wait(10)
+        return original(*a, **k)
+
+    monkeypatch.setattr(f, original.__name__, esperar)
+    monkeypatch.setattr(f, "LIMITE_INGRESO", 0.1)
+    respuestas.append(pagina([evento()]))
+    inicio = time.monotonic()
+    try:
+        assert f.comprobar_ingreso("user_uno") is False
+        assert time.monotonic() - inicio < 2
+        assert "causa=LIMITE_TOTAL_AGOTADO" in caplog.text
+        assert not contado.is_set()
+    finally:
+        liberar.set()
+    assert contado.wait(5)
+
+
+def test_la_consulta_del_ingreso_conserva_entidad_y_traza(monkeypatch):
+    from app.core.database import entidad
+    from app.core.trazabilidad import en_traza, trace_id
+
+    vistos = []
+    monkeypatch.setattr(
+        f,
+        "_registrar",
+        lambda *_, **__: (
+            vistos.append((entidad.id_actual(), trace_id())) or f.Conteo(modificados=1)
+        ),
+    )
+    for numero in (1, 2):
+        with entidad.en_entidad(entidad.Entidad(numero)), en_traza(f"traza-{numero}"):
+            assert f.comprobar_ingreso("user_uno") is True
+    assert vistos == [(1, "traza-1"), (2, "traza-2")]
+
+
 def test_ingreso_sin_consumo_de_eventos(eventos):
     eventos[0].workos_eventos_personal = False
     assert f.comprobar_ingreso("user_uno") is False

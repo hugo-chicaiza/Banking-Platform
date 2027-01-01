@@ -17,6 +17,10 @@ from scripts import verificar_multientidad as multi
 BASE = "mssql+pyodbc://@localhost/{}?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes&Trusted_Connection=yes"
 
 
+# El laboratorio sustituye el envío a WorkOS; esta prueba usa el real con un doble.
+_DESPACHAR = acceso.despachar
+
+
 @pytest.fixture()
 def lab(monkeypatch, request):
     nombre = "SeguridadDB_SegI04Lab_" + uuid4().hex
@@ -364,6 +368,158 @@ def test_cierre_por_actividad(lab, monkeypatch, minutos, horas, motivo):
             )
 
 
+@pytest.fixture
+def salida(lab, monkeypatch):
+    """Logout real contra el laboratorio. WorkOS es un doble con dos sesiones abiertas."""
+    from types import SimpleNamespace
+
+    import httpx
+
+    from app.core.security import auth
+    from app.modules.auth import service
+
+    monkeypatch.setattr(auth, "get_engine", lambda _: lab)
+    monkeypatch.setattr(service, "get_engine", lambda _: lab)
+    monkeypatch.setattr(acceso, "despachar", _DESPACHAR)
+    monkeypatch.setattr(acceso, "revocar_sesion_local", lambda _: None)
+    estado = SimpleNamespace(caido=False, revocadas=[], directas=[])
+
+    def sesiones(user_id):
+        if estado.caido or user_id != "user_1":
+            raise httpx.ConnectError("sin red")
+        return [
+            SimpleNamespace(id=sid, organization_id="org_1", status="active")
+            for sid in ("sesion_cerrada", "sesion_nueva")
+        ]
+
+    gestion = SimpleNamespace(
+        list_sessions=sesiones,
+        revoke_session=lambda session_id: estado.revocadas.append(session_id),
+    )
+    monkeypatch.setattr(
+        acceso, "get_workos", lambda: SimpleNamespace(user_management=gestion)
+    )
+    monkeypatch.setattr(service, "_descartar", estado.directas.append)
+    monkeypatch.setattr(
+        entidad,
+        "entidades_activas",
+        lambda: [SimpleNamespace(id=n, organizacion=f"org_{n}") for n in (1, 2)],
+    )
+    with entidad.en_entidad(entidad.Entidad(1)):
+        assert acceso.registrar_ingreso(
+            Usuario("user_1", "sesion_cerrada", "org_1", "", "", ("ADMIN",), ())
+        )
+    return estado
+
+
+def _pasar_tiempo(c, segundos=31):
+    c.execute(
+        text("""
+        UPDATE Seguridad.EventoPersonal SET CreadoUTC=DATEADD(second,-:s,CreadoUTC)
+        WHERE Tipo='Logout'
+    """),
+        {"s": segundos},
+    )
+
+
+def test_logout_se_revoca_en_workos_si_el_navegador_no_llega(lab, salida):
+    """El cierre local es inmediato. La revocación espera lo que haga falta: una caída
+    de WorkOS o más de un día sin tarea, cuando ya se purgó la invalidación."""
+    from app.core.security import auth
+    from app.modules.auth import service
+
+    with entidad.en_entidad(entidad.Entidad(1)):
+        service._invalidar_y_encolar("sesion_cerrada")
+        service._invalidar_y_encolar("sesion_cerrada")
+        assert auth.sesion_invalidada("sesion_cerrada")
+        # El navegador todavía puede estar pasando por el logout de AuthKit
+        assert acceso.despachar() == 0 and salida.revocadas == []
+        with lab.begin() as c:
+            _pasar_tiempo(c, 2 * 24 * 60 * 60)
+            c.exec_driver_sql("DELETE Seguridad.SesionInvalidada")
+        salida.caido = True
+        assert acceso.despachar() == 1 and acceso.despachar() == 1
+        salida.caido = False
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert acceso.despachar() == 0
+    assert salida.revocadas == []
+    with entidad.en_entidad(entidad.Entidad(1)):
+        assert acceso.despachar() == 0 and acceso.despachar() == 0
+    # Solo esa sesión, una vez, sin tocar el ingreso posterior
+    assert salida.revocadas == ["sesion_cerrada"] and salida.directas == []
+
+
+def test_logout_guarda_las_dos_cosas_o_ninguna(lab, salida, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.core.security import auth
+    from app.modules.auth import service
+
+    def falla(*_):
+        raise SQLAlchemyError("caída")
+
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with monkeypatch.context() as m:
+            m.setattr(service.repository, "invalidar_sesion", falla)
+            with pytest.raises(SQLAlchemyError):
+                service._invalidar_y_encolar("sesion_cerrada")
+        with lab.connect() as c:
+            assert not c.scalar(text("SELECT COUNT(*) FROM Seguridad.EventoPersonal"))
+        assert not auth.sesion_invalidada("sesion_cerrada")
+        # Sin registro en la entidad no se puede encolar: se revoca en el momento
+        service._invalidar_y_encolar("sesion_sin_registro")
+        assert auth.sesion_invalidada("sesion_sin_registro")
+    assert salida.directas == ["sesion_sin_registro"]
+
+
+def test_revocaciones_que_siempre_fallan_no_dejan_sin_turno_a_las_demas(lab, salida):
+    from app.modules.auth import service
+
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            c.exec_driver_sql("""
+                INSERT Organizacion.Usuarios(IdEntidad,UsuarioID,KeyUsuario,Estado)
+                    VALUES(1,50,'user_borrado','Activo');
+                INSERT Seguridad.EventoPersonal(UsuarioID,Evento,Tipo,Revocar,Avisado,CreadoUTC,HuellaObjetivo)
+                SELECT TOP(120) 50,CONCAT('vieja-',ROW_NUMBER() OVER(ORDER BY object_id)),'Inactividad',1,1,
+                    DATEADD(day,-9,SYSUTCDATETIME()),0x01 FROM sys.all_objects;
+            """)
+        service._invalidar_y_encolar("sesion_cerrada")
+        with lab.begin() as c:
+            _pasar_tiempo(c)
+        for _ in range(40):
+            acceso.despachar()
+            if salida.revocadas:
+                break
+    assert salida.revocadas == ["sesion_cerrada"]
+
+
+def test_logout_no_espera_a_un_cambio_del_usuario(lab, salida):
+    """Con la fila de Usuarios retenida (bloqueo en curso, #2428), el logout termina:
+    si esperara con la huella tomada, ese cambio y el logout no acabarían nunca."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    from app.core.security import auth
+    from app.modules.auth import service
+
+    with (
+        entidad.en_entidad(entidad.Entidad(1)),
+        ThreadPoolExecutor(1) as hilo,
+        lab.connect() as c,
+    ):
+        cambio = c.begin()
+        c.exec_driver_sql("UPDATE Organizacion.Usuarios SET Estado='Bloqueado'")
+        cierre = hilo.submit(
+            copy_context().run, service._invalidar_y_encolar, "sesion_cerrada"
+        )
+        try:
+            cierre.result(timeout=10)
+        finally:
+            cambio.rollback()
+        assert auth.sesion_invalidada("sesion_cerrada")
+
+
 def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
     import time
     from datetime import UTC, datetime, timedelta
@@ -374,6 +530,9 @@ def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
     from app.core.trazabilidad import en_traza
     from app.modules.auth import directorio
 
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
     _auditoria(lab)
     monkeypatch.setattr(auth, "get_engine", lambda _: lab)
     monkeypatch.setattr(auth, "_revocadas", {})
@@ -381,6 +540,7 @@ def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
     monkeypatch.setattr(directorio.audit, "_persistir", persistir_auditoria)
     persona = Usuario("user_1", "sid-expiracion", "org_1", "", "", ("CAJERO",), ())
     ayer = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
+    autoria = directorio._Autoria(8, 9, "sys")
     with entidad.en_entidad(entidad.Entidad(1, "org_1")), en_traza("expirar-1071"):
         with lab.begin() as c:
             c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
@@ -390,12 +550,12 @@ def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
         assert acceso.vigente(persona, int(time.time()))
         assert acceso.registrar_ingreso(persona)
         with lab.begin() as c:
-            directorio._expirar(c, 7, 20, ayer)
+            directorio._expirar(c, 7, 20, ayer, autoria)
         assert auth.sesion_invalidada(persona.id_sesion)
         assert not acceso.vigente(persona, int(time.time()))
         assert not acceso.registrar_ingreso(persona)
         with pytest.raises(HTTPException), lab.begin() as c:
-            directorio._expirar(c, 7, 21, ayer + timedelta(hours=1))
+            directorio._expirar(c, 7, 21, ayer + timedelta(hours=1), autoria)
         directorio._fallo("VIGENCIA_AGOTADA", 21)
         with lab.connect() as c:
             assert c.exec_driver_sql(
@@ -427,6 +587,9 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
     from app.core.trazabilidad import en_traza
     from app.modules.auth import directorio
 
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
     _auditoria(lab)
     monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
     monkeypatch.setattr(directorio.audit, "get_engine", lambda _: lab)
@@ -435,7 +598,8 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
     codigos = {30: "VIGENCIA_AGOTADA", 31: "PRINCIPAL_NO_ASIGNADA"}
     intentos = []
 
-    def rechazar(solicitud):
+    def rechazar(solicitud, ejecutor):
+        assert ejecutor == "sys"
         intentos.append((entidad.id_actual(), solicitud))
         raise problema(409, codigos[solicitud], "privado")
 
@@ -444,6 +608,9 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
         with entidad.en_entidad(entidad.Entidad(numero)), lab.begin() as c:
             c.exec_driver_sql(
                 "INSERT Seguridad.DirectorioPersonal(IdSolicitud,UsuarioID) VALUES(30,7),(31,7)"
+            )
+            c.exec_driver_sql(
+                f"INSERT Organizacion.Usuarios(IdEntidad,UsuarioID,KeyUsuario,Estado) VALUES({numero},{90 + numero},'sys','Activo')"
             )
     with entidad.en_entidad(entidad.Entidad(1)), en_traza("rechazo-1070"):
         assert directorio.sincronizar().errores == 2
@@ -465,13 +632,13 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
         assert [
             tuple(f)
             for f in c.exec_driver_sql("""
-            SELECT IdObjetivo,Descripcion FROM Auditoria.vw_Bitacora
+            SELECT IdObjetivo,Descripcion,UsuarioID FROM Auditoria.vw_Bitacora
             WHERE IdCorrelacion='rechazo-1070' AND Hash IS NOT NULL ORDER BY AuditoriaID
         """)
         ] == [
-            ("30", "VIGENCIA_AGOTADA"),
-            ("31", "PRINCIPAL_NO_ASIGNADA"),
-            ("31", "PRINCIPAL_NO_ASIGNADA"),
+            ("30", "VIGENCIA_AGOTADA", 91),
+            ("31", "PRINCIPAL_NO_ASIGNADA", 91),
+            ("31", "PRINCIPAL_NO_ASIGNADA", 91),
         ]
 
 
@@ -485,12 +652,22 @@ def test_baja_en_transaccion(lab, monkeypatch):
     monkeypatch.setattr(auth, "get_engine", lambda _: lab)
     monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
     monkeypatch.setattr(auth, "_revocadas", {})
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
     _auditoria(lab)
     persona = Usuario("user_1", "sesion", "org_1", "", "", ("ADMIN",), ())
     baja = directorio.Movimiento.model_validate({"accion": "Baja", "usuario": 7})
     with entidad.en_entidad(entidad.Entidad(1)):
         with lab.begin() as c:
             c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN'")
+            c.exec_driver_sql("""
+                CREATE TABLE Seguridad.SolicitudAprobacion(
+                    IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                    IdInternoSolicitante int, IdInternoResolutor int,
+                    PRIMARY KEY(IdEntidad,IdSolicitud));
+                INSERT Seguridad.SolicitudAprobacion VALUES (1,100,8,9),(2,100,18,19);
+            """)
         assert acceso.vigente(persona, int(time.time()))
         assert acceso.registrar_ingreso(persona)
         from app.core.config.logs import trace_id_actual
@@ -514,6 +691,7 @@ def test_baja_en_transaccion(lab, monkeypatch):
             lambda _: auth._no_revocada(auth.SesionValida(persona, None)),
         )
         monkeypatch.setattr(auth, "motivo_rechazo", lambda _: "SESION_REVOCADA")
+        monkeypatch.setattr(auth, "sid_de_cookie", lambda _: None)
         with pytest.raises(HTTPException) as rechazo:
             auth.usuario_actual(
                 Request({"type": "http", "method": "GET", "headers": []}),
@@ -534,11 +712,20 @@ def test_baja_en_transaccion(lab, monkeypatch):
         with lab.connect() as c:
             assert c.execute(
                 text("""
-                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion'), IdCorrelacion
+                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion'), IdCorrelacion,
+                  UsuarioID, JSON_VALUE(Cambios,'$.solicitante'), JSON_VALUE(Cambios,'$.aprobador')
                 FROM Auditoria.vw_Bitacora WHERE CodigoEvento='SEG_DIRECTORIO'
                   AND Resultado='Exitoso' AND Hash IS NOT NULL
             """)
-            ).one() == ("7", "100", "Baja", "directorio-baja-1070")
+            ).one() == (
+                "7",
+                "100",
+                "Baja",
+                "directorio-baja-1070",
+                9,
+                "8",
+                "9",
+            )
         with lab.connect() as c:
             assert (
                 c.scalar(text("SELECT COUNT(*) FROM Seguridad.SesionInvalidada")) == 1
@@ -648,6 +835,8 @@ def _auditoria(lab):
         DECLARE @db sysname = DB_NAME();
         EXEC sys.sp_set_session_context N'migration_database', @db;
         CREATE TABLE Seguridad.LogTransacciones(Id int PRIMARY KEY);
+        CREATE TABLE Seguridad.ContextoAgenciaSesion(
+            IdSesionHash binary(32) PRIMARY KEY, UsuarioID int, IdAgencia char(3), ExpiraUTC datetime2);
         CREATE TABLE Auditoria.Auditoria(
             AuditoriaID int IDENTITY PRIMARY KEY, UsuarioID int NULL, NombreAccion varchar(100),
             TablaAfectada varchar(100), IDRegistro varchar(100), FechaHora datetime,

@@ -83,6 +83,12 @@ ROLES: tuple[Rol, ...] = get_args(Rol)
 _PREFIJO_ROL = "org-"
 
 COOKIE_SESION = "__Host-session"
+# sid de una sesión que ya no sirve y que AuthKit puede recordar en este navegador. Con
+# max_age=0 AuthKit conserva el sid al volver a autenticar, y aquí ese sid se rechaza:
+# antes del siguiente ingreso hay que cerrar la sesión de AuthKit. No da acceso.
+COOKIE_CIERRE = "__Host-cierre_sesion"
+# Lo que dura la invalidación de un sid en Seguridad.SesionInvalidada
+_VIGENCIA_CIERRE = 24 * 60 * 60
 # Igualar a la configuración de sesiones de WorkOS, que es la que las impone. Aquí solo
 # sirven para explicar el 401 y para el TTL de la caché de sesiones revocadas.
 DURACION_SESION = 8 * 60 * 60  # AUT-01: Maximum session length
@@ -228,15 +234,58 @@ def borrar_cookie_sesion(response: Response) -> None:
     )
 
 
+def guardar_cookie_cierre(response: Response, sid: str) -> None:
+    """Cifrada y autenticada: el navegador no puede elegir qué sesión se cierra."""
+    valor = Fernet(get_cookie_password()).encrypt(json.dumps({"cierre": sid}).encode())
+    response.set_cookie(
+        COOKIE_CIERRE,
+        valor.decode(),
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def borrar_cookie_cierre(response: Response) -> None:
+    response.delete_cookie(
+        COOKIE_CIERRE, path="/", secure=True, httponly=True, samesite="lax"
+    )
+
+
+def sid_de_cierre(valor: str | None) -> str | None:
+    """sid pendiente de cerrar en AuthKit. Una cookie de sesión no sirve como esta ni
+    al revés."""
+    if not valor:
+        return None
+    try:
+        datos = json.loads(
+            Fernet(get_cookie_password()).decrypt(valor.encode(), ttl=_VIGENCIA_CIERRE)
+        )
+    except (InvalidToken, ValueError):
+        return None
+    sid = datos.get("cierre") if isinstance(datos, dict) else None
+    return sid if isinstance(sid, str) and sid else None
+
+
 def no_autenticado(
-    borrar_cookie: bool = False, motivo: MotivoSesion = "NO_AUTENTICADO"
+    borrar_cookie: bool = False,
+    motivo: MotivoSesion = "NO_AUTENTICADO",
+    cierre: str | None = None,
 ) -> HTTPException:
+    """`cierre`: sid que queda por cerrar en AuthKit antes del siguiente ingreso."""
     headers: dict[str, str] = {}
     if borrar_cookie:
         # La respuesta de error es otra, así que el Set-Cookie va en la excepción
         temporal = Response()
         borrar_cookie_sesion(temporal)
         headers["Set-Cookie"] = temporal.headers["set-cookie"]
+    if cierre:
+        temporal = Response()
+        guardar_cookie_cierre(temporal, cierre)
+        # Otra clave para la misma cabecera: HTTPException recibe un dict y Starlette
+        # emite un Set-Cookie por cada una
+        headers["set-cookie"] = temporal.headers["set-cookie"]
     return HTTPException(
         status_code=401,
         detail={"code": motivo, "message": _MENSAJES_SESION[motivo]},
@@ -272,15 +321,28 @@ def motivo_revocacion(id_sesion: str) -> MotivoSesion | None:
         return entrada[1]
 
 
-def _datos_del_token(sellada: str) -> tuple[str | None, float | None] | None:
-    """sid e iat del access token guardado en la cookie, sin validar la firma. Solo
-    sirven para explicar un 401, nunca para dar acceso: la cookie está cifrada y
-    autenticada con WORKOS_COOKIE_PASSWORD. None si no se puede leer.
+def _claims_de_cookie(sellada: str) -> dict[str, Any] | None:
+    """Claims del access token guardado en la cookie, sin validar la firma. Solo sirven
+    para explicar un 401 o cerrar la sesión, nunca para dar acceso: la cookie está
+    cifrada y autenticada con WORKOS_COOKIE_PASSWORD. None si no se puede leer.
     """
     try:
         datos = json.loads(Fernet(get_cookie_password()).decrypt(sellada.encode()))
-        claims = jwt.decode(datos["access_token"], options={"verify_signature": False})
+        return jwt.decode(datos["access_token"], options={"verify_signature": False})
     except (InvalidToken, ValueError, KeyError, TypeError, jwt.PyJWTError):
+        return None
+
+
+def organizacion_de_cookie(sellada: str) -> str | None:
+    """Organización de una sesión que ya no valida: solo para auditar su cierre."""
+    org = (_claims_de_cookie(sellada) or {}).get("org_id")
+    return org if isinstance(org, str) and org else None
+
+
+def _datos_del_token(sellada: str) -> tuple[str | None, float | None] | None:
+    """sid e iat de la cookie. None si no se puede leer."""
+    claims = _claims_de_cookie(sellada)
+    if claims is None:
         return None
     sid = claims.get("sid")
     iat = claims.get("iat")
@@ -734,7 +796,11 @@ def usuario_actual(
         raise no_autenticado()
     valida = validar_sesion(sellada)
     if valida is None:
-        raise no_autenticado(borrar_cookie=True, motivo=motivo_rechazo(sellada))
+        raise no_autenticado(
+            borrar_cookie=True,
+            motivo=motivo_rechazo(sellada),
+            cierre=sid_de_cookie(sellada),
+        )
     if valida.sellada_nueva:
         guardar_cookie_sesion(response, valida.sellada_nueva)
     agencia_pagina = request.headers.get("X-Agencia-Contexto")

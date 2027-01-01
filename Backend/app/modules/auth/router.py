@@ -9,6 +9,8 @@
    SESION_INACTIVA (15 min sin uso) o SESION_REVOCADA (bloqueo, desactivación o
    cambio de rol).
 5. Logout: POST /auth/logout y el FE navega a la logoutUrl que recibe.
+6. Si la sesión dejó de servir sin pasar por el logout (401 o ingreso rechazado), el
+   siguiente GET /auth/login cierra antes la sesión de AuthKit y vuelve a /login.
 
 Un ingreso autenticado reemplaza la sesión anterior de la misma organización.
 
@@ -44,19 +46,23 @@ from app.core.api.trazas import trazar
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, seguridad
 from app.core.security.auth import (
+    COOKIE_CIERRE,
     COOKIE_SESION,
     Rol,
     Usuario,
     UsuarioActual,
     UsuarioAuditoria,
+    borrar_cookie_cierre,
     borrar_cookie_sesion,
     codigo_agencia,
+    guardar_cookie_cierre,
     guardar_cookie_sesion,
     motivo_rechazo,
     no_autenticado,
     normalizar_roles,
     require_auth,
     require_roles,
+    sid_de_cookie,
     verificar_origen,
 )
 from app.core.security.operador import agencia_de_consulta, exigir_id_interno
@@ -98,6 +104,7 @@ _MAX_USER_AGENT = 512
 _MAX_PARAMETRO = 2048
 
 CookieSesion = Annotated[str | None, Cookie(alias=COOKIE_SESION, max_length=8192)]
+CookieCierre = Annotated[str | None, Cookie(alias=COOKIE_CIERRE, max_length=1024)]
 ParametroCallback = Annotated[str | None, Query(max_length=_MAX_PARAMETRO)]
 
 
@@ -140,11 +147,21 @@ def login(
     request: Request,
     return_to: Annotated[str | None, Query(max_length=512)] = None,
     intento: Annotated[str | None, Query(max_length=64)] = None,
+    cierre: CookieCierre = None,
 ) -> RedirectResponse:
     """Redirige al Hosted UI de AuthKit. `return_to` es la ruta del FE a la que se
     vuelve después; si no es una ruta interna se usa "/". `intento` es un valor
     aleatorio del FE que vuelve solo con el aviso de bloqueo temporal.
+
+    Si este navegador tiene pendiente cerrar una sesión de AuthKit, redirige primero a
+    su logout, que vuelve a /login. La siguiente llamada ya va al Hosted UI.
     """
+    salida = service.salida_pendiente(cierre, resolver_origen_front(request))
+    if salida is not None:
+        respuesta = _redireccion(salida)
+        # Una sola vez: si AuthKit no la cerrara, no debe quedar en un bucle
+        borrar_cookie_cierre(respuesta)
+        return respuesta
     url, valor_state = service.iniciar_login(
         return_to, resolver_origen_front(request), intento
     )
@@ -174,7 +191,7 @@ def callback(
     ] = None,
 ) -> RedirectResponse:
     """Crea la cookie de sesión y vuelve al FE o a /login?error=CODIGO."""
-    destino, sellada = service.completar_login(
+    destino, sellada, rechazada = service.completar_login(
         code,
         state,
         error,
@@ -189,6 +206,9 @@ def callback(
     )
     if sellada:
         guardar_cookie_sesion(respuesta, sellada)
+        borrar_cookie_cierre(respuesta)
+    elif rechazada:
+        guardar_cookie_cierre(respuesta, rechazada)
     return respuesta
 
 
@@ -198,7 +218,11 @@ def refresh(response: Response, sellada: CookieSesion = None) -> None:
     """Renueva el access token de la sesión y reescribe la cookie."""
     sesion = service.refrescar(sellada)
     if sesion is None or not sesion.sellada_nueva:
-        raise no_autenticado(borrar_cookie=True, motivo=motivo_rechazo(sellada))
+        raise no_autenticado(
+            borrar_cookie=True,
+            motivo=motivo_rechazo(sellada),
+            cierre=sid_de_cookie(sellada),
+        )
     guardar_cookie_sesion(response, sesion.sellada_nueva)
 
 
@@ -206,10 +230,21 @@ def refresh(response: Response, sellada: CookieSesion = None) -> None:
 @router.post(
     "/logout", response_model=LogoutResponse, dependencies=[Depends(verificar_origen)]
 )
-def logout(request: Request, response: Response, sellada: CookieSesion = None) -> Any:
-    """Borra la cookie y devuelve la URL que cierra la sesión en AuthKit."""
-    url = service.cerrar_sesion(sellada, _ip(request), resolver_origen_front(request))
+def logout(
+    request: Request,
+    response: Response,
+    sellada: CookieSesion = None,
+    cierre: CookieCierre = None,
+) -> Any:
+    """Borra la cookie y devuelve la URL que cierra la sesión en AuthKit, también si la
+    sesión ya estaba revocada, vencida o no se puede validar. Sin nada que cerrar
+    devuelve /login.
+    """
+    url = service.cerrar_sesion(
+        sellada, _ip(request), resolver_origen_front(request), cierre
+    )
     borrar_cookie_sesion(response)
+    borrar_cookie_cierre(response)
     return LogoutResponse(logout_url=url)
 
 
@@ -907,7 +942,7 @@ def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
         or "seg:directorio:sincronizar" not in actor.permisos
     ):
         raise problema(403, "SIN_PERMISO", "Falta permiso de sincronización.")
-    return sincronizar()
+    return sincronizar(actor.sujeto)
 
 
 @router_usuarios.get("/acceso/politica", operation_id="SEG011Politica")

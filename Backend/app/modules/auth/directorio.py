@@ -1,6 +1,7 @@
 """Directorio simulado por entidad. Solo se consumen decisiones firmes de la cola."""
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from typing import Any, Literal, Self
@@ -23,6 +24,7 @@ from app.core.database.db import get_engine
 from app.core.database.entidad import id_actual
 from app.core.security import audit
 from app.core.security.auth import Rol, Usuario, codigo_agencia, normalizar_roles
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
 from app.core.trazabilidad import en_traza_vigente, log_evento, trace_id
 from app.integrations.workos_client import get_organizacion_id
@@ -146,8 +148,21 @@ def _independiente(objetivo: Objetivo, actor: int) -> None:
         )
 
 
+@dataclass(frozen=True)
+class _Autoria:
+    """Quién ejecuta el movimiento y quiénes lo decidieron (UsuarioID)."""
+
+    solicitante: int | None
+    aprobador: int | None
+    # KeyUsuario de quien ejecuta: `sys` en la tarea o quien sincroniza a mano. None: lo
+    # ejecuta el aprobador al decidir
+    ejecutor: str | None = None
+
+
 @en_traza_vigente()
-def _finalizar(conn: Connection, usuario: int, solicitud: int, accion: str) -> None:
+def _finalizar(
+    conn: Connection, usuario: int, solicitud: int, accion: str, autoria: _Autoria
+) -> None:
     conn.execute(
         text("""
         UPDATE Seguridad.DirectorioPersonal SET UsuarioID=:u,AplicadoUTC=SYSUTCDATETIME()
@@ -162,11 +177,17 @@ def _finalizar(conn: Connection, usuario: int, solicitud: int, accion: str) -> N
             tabla="Organizacion.Usuarios",
             id_registro=str(usuario),
             resultado="Exitoso",
-            usuario=None,
+            usuario=autoria.aprobador if autoria.ejecutor is None else None,
+            sujeto=autoria.ejecutor,
             ip=None,
             descripcion=f"Directorio {accion}, solicitud {solicitud}",
             correlacion=trace_id(),
-            cambios={"solicitud": solicitud, "accion": accion},
+            cambios={
+                "solicitud": solicitud,
+                "accion": accion,
+                "solicitante": autoria.solicitante,
+                "aprobador": autoria.aprobador,
+            },
         ),
     )
 
@@ -356,7 +377,24 @@ class Directorio:
                 params,
             )
             acceso_personal.evento(conn, m.usuario, "Baja", True)
-            _finalizar(conn, m.usuario, id_solicitud, m.accion)
+            # La baja se ejecuta dentro de la decisión de quien aprueba
+            decision = conn.execute(
+                text("""
+                SELECT IdInternoSolicitante,IdInternoResolutor
+                FROM Seguridad.SolicitudAprobacion WHERE IdEntidad=:e AND IdSolicitud=:s
+            """),
+                params,
+            ).first()
+            _finalizar(
+                conn,
+                m.usuario,
+                id_solicitud,
+                m.accion,
+                _Autoria(
+                    decision.IdInternoSolicitante if decision else None,
+                    decision.IdInternoResolutor if decision else None,
+                ),
+            )
 
 
 OPERACION_DIRECTORIO = Operacion(
@@ -379,7 +417,9 @@ def _utc(valor: datetime | None) -> datetime | None:
     return valor.astimezone(UTC).replace(tzinfo=None) if valor else None
 
 
-def _expirar(conn: Connection, usuario: int, solicitud: int, hasta: datetime) -> None:
+def _expirar(
+    conn: Connection, usuario: int, solicitud: int, hasta: datetime, autoria: _Autoria
+) -> None:
     resultado = conn.execute(
         text("""
         UPDATE Organizacion.Usuarios SET VigenteHastaUTC=:h
@@ -393,7 +433,7 @@ def _expirar(conn: Connection, usuario: int, solicitud: int, hasta: datetime) ->
     if resultado.rowcount != 1:
         raise problema(409, "VIGENCIA_AGOTADA", "Revise la vigencia.")
     acceso_personal.evento(conn, usuario, "Cambio", True)
-    _finalizar(conn, usuario, solicitud, "Cambio")
+    _finalizar(conn, usuario, solicitud, "Cambio", autoria)
 
 
 def _solicitud_ejecutada(conn: Connection, solicitud: int) -> Row[Any] | None:
@@ -413,7 +453,7 @@ def _solicitud_ejecutada(conn: Connection, solicitud: int) -> Row[Any] | None:
     ).one_or_none()
 
 
-def _sincronizar(solicitud: int) -> bool:
+def _sincronizar(solicitud: int, ejecutor: str = SUJETO_SISTEMA) -> bool:
     deshacer: service.Deshacer = []
     try:
         with (
@@ -425,6 +465,9 @@ def _sincronizar(solicitud: int) -> bool:
             fila = _solicitud_ejecutada(conn, solicitud)
             if not fila:
                 return False
+            autoria = _Autoria(
+                fila.IdInternoSolicitante, fila.IdInternoResolutor, ejecutor
+            )
             decision = verificar(fila.Contenido, bytes(fila.HashContenido))
             m = Movimiento.model_validate(decision["cambio"], context=ALMACENADO)
             destino = m.objetivo()
@@ -515,7 +558,7 @@ def _sincronizar(solicitud: int) -> bool:
                 if expirar or "ADMIN" not in m.roles:
                     service._validar_ultimo_admin(conn, actual)
                 if expirar and m.hasta is not None:
-                    _expirar(conn, usuario, solicitud, m.hasta)
+                    _expirar(conn, usuario, solicitud, m.hasta, autoria)
                     return True
                 # Invitado: sin aceptar se reemplaza la invitación, que lleva un solo
                 # rol; si ya aceptó y no ha ingresado, se actualiza su membresía.
@@ -547,7 +590,7 @@ def _sincronizar(solicitud: int) -> bool:
                 },
             )
             acceso_personal.evento(conn, usuario, m.accion, m.accion == "Cambio")
-            _finalizar(conn, usuario, solicitud, m.accion)
+            _finalizar(conn, usuario, solicitud, m.accion, autoria)
             return True
     except Exception:
         service._deshacer(deshacer)
@@ -607,7 +650,12 @@ def _motivo(exc: Exception) -> str:
 
 
 def _fallo(
-    motivo: str, solicitud: int | None, cantidad: int = 1, *, revocacion: bool = False
+    motivo: str,
+    solicitud: int | None,
+    cantidad: int = 1,
+    *,
+    revocacion: bool = False,
+    ejecutor: str = SUJETO_SISTEMA,
 ) -> None:
     campos = {
         "motivo": motivo,
@@ -633,6 +681,7 @@ def _fallo(
             id_registro=str(solicitud) if solicitud is not None else None,
             resultado="Fallido",
             usuario=None,
+            sujeto=ejecutor,
             ip=None,
             descripcion=motivo,
             cambios={**campos, "entidad": id_actual()},
@@ -667,21 +716,22 @@ def _pendientes() -> list[int]:
 
 
 @en_traza_vigente()
-def sincronizar() -> Conteo:
+def sincronizar(ejecutor: str = SUJETO_SISTEMA) -> Conteo:
+    """`ejecutor`: KeyUsuario de quien la lanza a mano; la tarea actúa como `sys`."""
     try:
         ids = _pendientes()
     except Exception:
-        _fallo("LECTURA_FALLIDA", None)
+        _fallo("LECTURA_FALLIDA", None, ejecutor=ejecutor)
         raise
     conteo = Conteo(procesados=len(ids))
     for solicitud in ids:
         try:
-            aplicado = _sincronizar(solicitud)
+            aplicado = _sincronizar(solicitud, ejecutor)
         except (HTTPException, SQLAlchemyError, ValueError) as exc:
             conteo.errores += 1
-            _fallo(_motivo(exc), solicitud)
+            _fallo(_motivo(exc), solicitud, ejecutor=ejecutor)
         except Exception:
-            _fallo("SINCRONIZACION_FALLIDA", solicitud)
+            _fallo("SINCRONIZACION_FALLIDA", solicitud, ejecutor=ejecutor)
             raise
         else:
             if aplicado:
@@ -696,9 +746,11 @@ def sincronizar() -> Conteo:
     try:
         pendientes = acceso_personal.despachar()
     except Exception:
-        _fallo("DESPACHO_FALLIDO", None, revocacion=True)
+        _fallo("DESPACHO_FALLIDO", None, revocacion=True, ejecutor=ejecutor)
         raise
     if pendientes:
-        _fallo("REVOCACION_PENDIENTE", None, pendientes, revocacion=True)
+        _fallo(
+            "REVOCACION_PENDIENTE", None, pendientes, revocacion=True, ejecutor=ejecutor
+        )
         conteo.errores += pendientes
     return conteo

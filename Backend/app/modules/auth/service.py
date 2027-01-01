@@ -32,16 +32,20 @@ from workos.types.user_management import Invitation, OrganizationMembership, Use
 from app.core.api.errors import problema
 from app.core.api.validaciones import DE_CORREO, DE_NOMBRE, exigir
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 from app.core.database.db import get_engine
 from app.core.security import audit
 from app.core.security.auth import (
     SesionValida,
     Usuario,
     codigo_agencia,
+    motivo_revocacion,
     normalizar_roles,
+    organizacion_de_cookie,
     renovar_sesion,
     revocar_sesion_local,
     sesion_invalidada,
+    sid_de_cierre,
     sid_de_cookie,
     slug_rol,
     validar_sesion,
@@ -383,16 +387,18 @@ def completar_login(
     ip: str | None,
     user_agent: str | None,
     origen: str,
-) -> tuple[str, str | None]:
-    """Canjea el code. Devuelve a dónde redirigir (en `origen`, el del FE) y la sesión
-    sellada (None si falló).
+) -> tuple[str, str | None, str | None]:
+    """Canjea el code. Devuelve a dónde redirigir (en `origen`, el del FE), la sesión
+    sellada (None si falló) y, si AuthKit autenticó pero no se admite el ingreso, el sid
+    que queda por cerrar en el navegador.
     """
     guardado = _leer_cookie_state(cookie_state)
+    rechazada: str | None = None
 
-    def fallo(code_error: str, motivo: str) -> tuple[str, None]:
+    def fallo(code_error: str, motivo: str) -> tuple[str, None, str | None]:
         logger.warning("auth: login fallido motivo=%s", motivo)
         _auditar("LOGIN", "Fallido", f"AUT-01 Inicio de sesión {code_error}", ip)
-        return _url_error(code_error, origen), None
+        return _url_error(code_error, origen), None, rechazada
 
     if error:
         # El usuario canceló en el Hosted UI o WorkOS rechazó la solicitud
@@ -416,7 +422,7 @@ def completar_login(
         )
     except (ServerException, httpx.HTTPError) as exc:
         logger.error("auth: WorkOS no disponible tipo=%s", type(exc).__name__)
-        return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None
+        return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None, None
     except BaseRequestException as exc:
         # code y request_id de WorkOS sirven para soporte y no son secretos
         logger.warning(
@@ -428,6 +434,7 @@ def completar_login(
 
     if not resultado.sealed_session:
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion")
+    rechazada = sid_de_cookie(resultado.sealed_session)
     from app.modules.auth.control_personal import bloqueo_del_callback
 
     # Rechazar otra organizacion antes de vincular o modificar datos locales.
@@ -444,11 +451,12 @@ def completar_login(
             # sesión, sin organización. Se revoca para que no quede viva.
             _descartar(sid_de_cookie(resultado.sealed_session))
             return fallo("USUARIO_NO_HABILITADO", "organizacion")
-        return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None
+        logger.error("auth: no se pudo validar la sesión nueva")
+        return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None, rechazada
     if validada is None:
         _descartar(sid_de_cookie(resultado.sealed_session))
         if bloqueo.hasta is not None and bloqueo.hasta > datetime.now(UTC):
-            destino, _ = fallo("BLOQUEO_TEMPORAL", "bloqueo_temporal")
+            destino, _, _ = fallo("BLOQUEO_TEMPORAL", "bloqueo_temporal")
             # Segundo superior: a la hora mostrada el bloqueo ya terminó
             hasta = (bloqueo.hasta + timedelta(microseconds=999_999)).replace(
                 microsecond=0
@@ -456,12 +464,13 @@ def completar_login(
             datos = {"bloqueoHasta": hasta.isoformat()}
             if intento:
                 datos["intento"] = intento
-            return f"{destino}&{urlencode(datos)}", None
+            return f"{destino}&{urlencode(datos)}", None, rechazada
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
     sellada = resultado.sealed_session
     if get_settings().personal_mfa_obligatorio:
         sellada = mfa_personal.marcar(sellada, validada.solicitud_mfa)
     usuario = validada.usuario
+    rechazada = usuario.id_sesion
     anteriores: list[str] = []
 
     def autorizar_invitado(conn: Connection, interno: int) -> bool:
@@ -519,7 +528,7 @@ def completar_login(
         sesion=validada.usuario.id_sesion,
     )
     logger.info("auth: login completado")
-    return f"{origen}{ruta}", sellada
+    return f"{origen}{ruta}", sellada, None
 
 
 # --- AUT-02 refresh ----------------------------------------------------------------
@@ -533,28 +542,86 @@ def refrescar(sellada: str | None) -> SesionValida | None:
 # --- AUT-03 logout -----------------------------------------------------------------
 
 
-def cerrar_sesion(sellada: str | None, ip: str | None, origen: str) -> str:
-    """URL a la que el FE debe navegar. Idempotente: sin sesión devuelve /login del
-    `origen` (el del FE).
+def _url_salida(sid: str, origen: str) -> str:
+    """Logout del Hosted UI, que vuelve a /login. No llama a WorkOS."""
+    return get_workos().user_management.get_logout_url(
+        session_id=sid, return_to=f"{origen}{_RUTA_LOGIN}"
+    )
+
+
+def salida_pendiente(cierre: str | None, origen: str) -> str | None:
+    """Logout de AuthKit que falta en este navegador. None si no hay ninguno."""
+    sid = sid_de_cierre(cierre)
+    return _url_salida(sid, origen) if sid else None
+
+
+def _invalidar_y_encolar(sid: str) -> None:
+    """Rechaza el sid desde ya y deja pendiente su revocación en WorkOS, o ninguna de las
+    dos. Lanza SQLAlchemyError si no se pudo guardar."""
+    from app.modules.auth.acceso_personal import encolar_cierre
+
+    huella = hashlib.sha256(sid.encode()).digest()
+    with get_engine("seguridad").begin() as conn:
+        encolado = entidad.actual() is not None and encolar_cierre(conn, huella)
+        repository.invalidar_sesion(conn, huella, "Logout")
+    if not encolado:
+        _descartar(sid)
+
+
+def _cerrar_sin_validar(sellada: str, ip: str | None, origen: str) -> str | None:
+    """Sesión revocada, vencida o que no se pudo validar. El sid sale de la cookie, que
+    está autenticada, y solo sirve para cerrar. None si no se puede leer."""
+    sid = sid_de_cookie(sellada)
+    if sid is None:
+        return None
+    try:
+        entidad.fijar(entidad.resolver(organizacion_de_cookie(sellada)))
+    except (entidad.OrganizacionNoRegistrada, entidad.RegistroNoDisponible):
+        logger.warning("auth: cierre de una sesión sin entidad activa")
+    try:
+        _invalidar_y_encolar(sid)
+    except SQLAlchemyError as exc:
+        # Sin constancia local, la sesión se corta al menos en WorkOS
+        logger.warning(
+            "auth: no se pudo persistir el cierre tipo=%s", type(exc).__name__
+        )
+        _descartar(sid)
+    if motivo_revocacion(sid) is None:
+        revocar_sesion_local(sid)
+    _auditar(
+        "LOGOUT",
+        "Fallido",
+        "AUT-03 Cierre de sesión sin sesión válida",
+        ip,
+        sesion=sid,
+    )
+    return _url_salida(sid, origen)
+
+
+def cerrar_sesion(
+    sellada: str | None, ip: str | None, origen: str, cierre: str | None = None
+) -> str:
+    """URL a la que el FE debe navegar. Idempotente: sin nada que cerrar devuelve
+    /login del `origen` (el del FE). `cierre`: cookie del cierre pendiente.
     """
     login = f"{origen}{_RUTA_LOGIN}"
     if not sellada:
-        return login
+        return salida_pendiente(cierre, origen) or login
     # Si el access token venció hay que renovarlo para conocer el id de la sesión
     try:
         sesion = validar_sesion(sellada)
     except HTTPException:
-        # WorkOS no responde: la cookie se borra igual y el FE va al login
+        # WorkOS o la base no responden, o la organización no tiene entidad activa
         sesion = None
     if sesion is None:
+        url = _cerrar_sin_validar(sellada, ip, origen)
+        if url is not None:
+            return url
         _auditar("LOGOUT", "Fallido", "AUT-03 Cierre de sesión sin sesión válida", ip)
-        return login
+        return salida_pendiente(cierre, origen) or login
     sid = sesion.usuario.id_sesion
     try:
-        with get_engine("seguridad").begin() as conn:
-            repository.invalidar_sesion(
-                conn, hashlib.sha256(sid.encode()).digest(), "Logout"
-            )
+        _invalidar_y_encolar(sid)
     except SQLAlchemyError as exc:
         logger.warning(
             "auth: no se pudo persistir el cierre tipo=%s", type(exc).__name__
@@ -563,8 +630,10 @@ def cerrar_sesion(sellada: str | None, ip: str | None, origen: str) -> str:
             503, "AUTENTICACION_NO_DISPONIBLE", "No se pudo cerrar la sesión."
         ) from None
     revocar_sesion_local(sid)
-    _descartar(sid)
-    url = get_workos().user_management.get_logout_url(session_id=sid, return_to=login)
+    # Aquí ya no sirve en ninguna instancia. En WorkOS la termina el navegador al pasar
+    # por el logout: revocarla antes dejaría sin garantía que AuthKit la olvide. Si no
+    # llega, la revoca SEG_INACTIVAR_PERSONAL con lo que quedó encolado.
+    url = _url_salida(sid, origen)
     _auditar(
         "LOGOUT",
         "Exitoso",

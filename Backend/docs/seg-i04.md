@@ -28,9 +28,11 @@ Una cuenta bloqueada se rechaza en la petición siguiente a la confirmación en 
 | El titular completa el ingreso con fallos sin procesar | El callback, antes de crear la cookie | La de publicación del evento en WorkOS |
 | Fallos sin un ingreso posterior, con otra sesión abierta | `SEG_INACTIVAR_PERSONAL` | Hasta 60 s más lo que dure el ciclo completo de tareas |
 
-El callback lee como máximo diez páginas de la ventana de 30 minutos, con 3 s por petición, y solo abre SQL si hay fallos del titular. Si WorkOS no responde decide con lo ya registrado y deja `SEG_EVENTOS_INGRESO` con su `causa`. Requiere `WORKOS_EVENTOS_PERSONAL=true`.
+El callback lee como máximo diez páginas de la ventana de 30 minutos, con 3 s por petición y 5 s en total (`LIMITE_INGRESO`), y solo abre SQL si hay fallos del titular. Si WorkOS no responde o se agota el límite decide con lo ya registrado y deja `SEG_EVENTOS_INGRESO` con su `causa`. Requiere `WORKOS_EVENTOS_PERSONAL=true`.
 
 **Limitación por publicación tardía.** [Events API](https://workos.com/docs/reference/events/list) no documenta cuánto tarda en publicar un evento ni lo garantiza. Un fallo que aún no está publicado cuando el titular completa el ingreso no se puede contar en ese momento. El ingreso se acepta, fija `IngresoPersonalUTC` y la tarea registra después ese fallo como `Intento`, sin sumarlo ni bloquear, porque es anterior al ingreso. Un evento publicado más de 30 minutos después queda fuera de la ventana y no se registra. Medir en QA la diferencia entre `OrigenUTC` y `CreadoUTC` de `Seguridad.EventoPersonal`, que incluye la espera de la tarea. Una decisión síncrona exigiría evaluar [AuthKit Actions](https://workos.com/docs/authkit/actions).
+
+**Límite total.** Los 5 s incluyen páginas, membresías y SQL. Al agotarse, la causa es `LIMITE_TOTAL_AGOTADO` y la consulta termina aparte. Si confirma un bloqueo antes de registrar el ingreso, el ingreso se rechaza. Lo que procese después es anterior a un ingreso correcto y queda como `Intento`, sin sumar, igual que en la publicación tardía. Un bloqueo ya registrado se aplica siempre, responda o no WorkOS. Vigilar la frecuencia de esa causa: si es habitual, los fallos recientes se están evaluando solo en la tarea. Hay ocho consultas simultáneas por proceso y la espera en cola también cuenta para el límite.
 
 **Reintentos.** Cada evento cuenta una vez por entidad. La fila del titular se bloquea antes de buscar el evento y la clave de `EventoPersonal` es entidad y evento, así que la tarea y el ingreso pueden leer el mismo fallo a la vez. Una transacción revertida no deja conteo. Lo comprueba `test_reintentos_y_concurrencia_no_duplican_fallos`.
 
@@ -52,6 +54,67 @@ FROM e GROUP BY Codigo ORDER BY MAX(Duracion) DESC;
 ```
 
 En la bitácora, cada fallo de ingreso lleva la persona en `IdObjetivo` y `bloqueo` en `Cambios`, que es `true` en el intento que bloqueó.
+
+### #1069 · Cierre de la sesión de AuthKit
+
+AuthKit guarda su propia sesión en el navegador. El ingreso usa `max_age=0`, que vuelve a pedir credenciales pero [conserva el `sid`](https://workos.com/blog/step-up-authentication). El backend rechaza durante 24 h los `sid` cerrados, así que tras un cierre hay que terminar también la sesión de AuthKit. Esa comprobación no cambia.
+
+| Situación | Backend | AuthKit |
+| --- | --- | --- |
+| `POST /auth/logout` con sesión válida | Antes de responder invalida el `sid` y encola su revocación, en una sola transacción. Si no puede, no confirma el cierre | La cierra el navegador en `logoutUrl`. Si no llega, `SEG_INACTIVAR_PERSONAL` la revoca |
+| `POST /auth/logout` con sesión revocada, vencida o no validable | Lo mismo, con el `sid` leído de la cookie cifrada. Si SQL falla, lo revoca por API | `logoutUrl` |
+| 401 o ingreso rechazado después de autenticar | Deja el `sid` en `__Host-cierre_sesion` | El siguiente `GET /auth/login` pasa una vez por el logout y vuelve a `/login` |
+
+`__Host-cierre_sesion` está cifrada, es HttpOnly, no da acceso y caduca a las 24 h. Se usa una sola vez, así que no puede formar un bucle. Si AuthKit conservara la sesión, el ingreso se seguiría rechazando.
+
+Verificar en QA con el tenant, porque las pruebas locales simulan AuthKit:
+
+1. `{origen del frontend}/login` está entre las Sign-out redirects de WorkOS.
+2. Salir e ingresar con otra cuenta en el mismo navegador, sin borrar cookies.
+3. Repetir con la sesión revocada desde Usuarios, con la vencida por inactividad y con la revocada en el panel de WorkOS. WorkOS no documenta qué hace su logout con una sesión ya revocada.
+4. Cerrar la pestaña antes de llegar a `logoutUrl` y comprobar que la sesión queda revocada en WorkOS y sin pendientes.
+
+#### Invalidación inmediata y revocación diferida
+
+Son dos cierres distintos. El primero impide usar la sesión en este sistema. El segundo la termina en el proveedor.
+
+| | Invalidación en el backend | Revocación en WorkOS |
+| --- | --- | --- |
+| Cuándo | Antes de responder al logout. Todas las instancias la rechazan en la petición siguiente | Al pasar el navegador por `logoutUrl`. Si no llega, normalmente entre uno y dos minutos después |
+| Dónde queda | `Seguridad.SesionInvalidada`, 24 h | `Seguridad.EventoPersonal` con `Revocar=1`, sin caducidad, hasta que WorkOS responde |
+| Si falla SQL | Con sesión válida, 503 y el cierre no se confirma | No se encola. Con sesión no validable se intenta por API en el momento |
+| Si falla WorkOS | No le afecta | Se reintenta en cada pasada |
+
+Las dos filas se guardan en una sola transacción. Mientras la revocación está pendiente, la cookie anterior ya no da acceso, aunque WorkOS todavía muestre la sesión activa.
+
+**Condiciones.** `SEG_INACTIVAR_PERSONAL` activa en la entidad y su organización de WorkOS registrada. La tarea espera 30 s para no adelantarse al navegador y procesa 100 por pasada y entidad: primero los cortes de acceso de la última hora y el resto alternado, para que una revocación que falla siempre no bloquee a las demás.
+
+**Limitaciones.** Una sesión sin registro en la entidad se revoca por API en el momento, sin reintento. Si SQL y WorkOS fallan a la vez no hay dónde guardar el pendiente y solo queda la salida del navegador. El registro técnico deja las dos causas.
+
+**Sin migraciones.** Reutiliza `SesionInvalidada`, con el motivo `Logout` ya admitido, y las columnas `HuellaObjetivo`, `Revocar` y `Avisado` que creó `202612281002_seg_i04_acceso`.
+
+El logout no lee `Organizacion.Usuarios`. Un cambio de estado retiene esa fila mientras invalida las mismas huellas por otra conexión (#2428), y esperarla con la huella tomada detendría los dos.
+
+Pendientes por entidad, solo lectura:
+
+```sql
+DECLARE @entidad smallint = 1; -- repetir por entidad activa
+EXEC sys.sp_set_session_context N'IdEntidad', @entidad;
+SELECT Tipo, COUNT(*) AS Pendientes, MIN(CreadoUTC) AS MasAntiguo
+FROM Seguridad.EventoPersonal WHERE IdEntidad = @entidad AND Revocar = 1 GROUP BY Tipo;
+```
+
+### #1070 · Autoría en la bitácora del Directorio
+
+`SEG_DIRECTORIO` identifica a quien ejecuta. `Cambios` añade `solicitante` y `aprobador`, con su UsuarioID.
+
+| Ejecución | Actor |
+| --- | --- |
+| `SEG_DIRECTORIO_PERSONAL` | Usuario `sys` |
+| `POST /usuarios/directorio/sincronizar` | Quien la lanza |
+| Baja, dentro de la aprobación | Quien aprueba |
+
+Los fallos llevan el mismo actor y la referencia de la solicitud. Los registros anteriores no se modifican, porque la bitácora está encadenada: su autoría se consulta en `Seguridad.SolicitudAprobacion` con el número de solicitud.
 
 ## 1. Bloqueos y vigencias · #1069
 

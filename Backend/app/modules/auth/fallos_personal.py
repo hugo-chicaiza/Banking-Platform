@@ -5,6 +5,8 @@ import re
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -351,6 +353,12 @@ def recibir() -> Conteo:
     return _registrar("SEG_EVENTOS_PERSONAL")
 
 
+# Tiempo total que un ingreso espera por Events API: páginas, membresías y SQL incluidos.
+# Los límites de cada petición no lo acotan, porque se suman.
+LIMITE_INGRESO = 5.0
+_consultas = ThreadPoolExecutor(max_workers=8, thread_name_prefix="eventos-ingreso")
+
+
 @en_traza_vigente()
 def comprobar_ingreso(usuario: str) -> bool:
     """Cuenta los fallos del titular que la tarea aún no procesó. True si hubo alguno.
@@ -358,7 +366,31 @@ def comprobar_ingreso(usuario: str) -> bool:
     Sin esto, quien acierta antes de la siguiente pasada entra y su ingreso pone el
     contador a cero. Solo abre SQL si hay fallos del titular. Si WorkOS no responde, el
     ingreso se decide con lo ya registrado y queda constancia en el log técnico.
+
+    Pasado LIMITE_INGRESO ocurre lo mismo, y la consulta ya empezada termina aparte: un
+    bloqueo que confirme antes de registrar_ingreso todavía impide el ingreso. Los
+    fallos que lleguen después no suman, porque son anteriores a un ingreso correcto.
     """
-    return (
-        _registrar("SEG_EVENTOS_INGRESO", usuario, paginas=10, espera=3).modificados > 0
+    consulta = _consultas.submit(
+        # La entidad y la traza de la petición
+        copy_context().run,
+        _registrar,
+        "SEG_EVENTOS_INGRESO",
+        usuario,
+        paginas=10,
+        espera=3,
     )
+    try:
+        return consulta.result(timeout=LIMITE_INGRESO).modificados > 0
+    except TimeoutError:
+        consulta.cancel()
+        actual = entidad.actual()
+        log_evento(
+            _logger,
+            "SEG_EVENTOS_INGRESO",
+            entidad=actual.id if actual else None,
+            nivel=logging.WARNING,
+            errores=1,
+            causa="LIMITE_TOTAL_AGOTADO",
+        )
+        return False

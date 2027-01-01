@@ -230,6 +230,36 @@ def procesar(
     return True
 
 
+def encolar_cierre(conn: Connection, huella: bytes) -> bool:
+    """Deja pendiente revocar esa sesión en WorkOS, en la transacción que la invalida.
+    False si no consta en esta entidad y hay que revocarla de otra forma.
+
+    Llamar antes de invalidar: `evento` toma las tablas en este orden. No lee Usuarios,
+    que puede estar retenida por un cambio que a su vez espera las mismas huellas.
+    """
+    params = {"e": entidad.id_actual(), "h": huella}
+    usuario = conn.scalar(
+        text("""
+        SELECT UsuarioID FROM Seguridad.SesionPersonal WHERE IdEntidad=:e AND Huella=:h
+    """),
+        params,
+    )
+    if usuario is None:
+        return False
+    conn.execute(
+        text("""
+        INSERT Seguridad.EventoPersonal
+            (IdEntidad,UsuarioID,Evento,Tipo,Revocar,Avisado,HuellaObjetivo)
+        SELECT :e,:u,c.Evento,'Logout',1,1,:h
+        FROM (SELECT CONCAT('cierre-',CONVERT(varchar(64),CONVERT(binary(32),:h),2)) AS Evento) c
+        WHERE NOT EXISTS (SELECT 1 FROM Seguridad.EventoPersonal p WITH (UPDLOCK,HOLDLOCK)
+            WHERE p.IdEntidad=:e AND p.Evento=c.Evento)
+    """),
+        {**params, "u": usuario},
+    )
+    return True
+
+
 def despachar() -> int:
     """Reintentar cierres tras el commit local."""
     cfg = get_settings()
@@ -244,7 +274,12 @@ def despachar() -> int:
             FROM Seguridad.EventoPersonal p JOIN Organizacion.Usuarios u
             ON u.IdEntidad=p.IdEntidad AND u.UsuarioID=p.UsuarioID
             WHERE p.IdEntidad=:e AND p.Revocar=1
-            ORDER BY p.Revocar DESC,p.CreadoUTC
+              -- Dar tiempo al navegador a pasar por el logout de AuthKit
+              AND (p.Tipo<>'Logout' OR p.CreadoUTC<=DATEADD(second,-30,SYSUTCDATETIME()))
+            -- Primero los cortes recientes de acceso. El resto se alterna: una revocación
+            -- que falla siempre no puede dejar sin turno a las demás.
+            ORDER BY CASE WHEN p.HuellaObjetivo IS NULL
+                AND p.CreadoUTC>DATEADD(hour,-1,SYSUTCDATETIME()) THEN 0 ELSE 1 END,NEWID()
         """),
             {"e": e},
         ).all()
@@ -264,7 +299,7 @@ def despachar() -> int:
                         gestion.revoke_session(session_id=sesion.id)
                         revocar_sesion_local(sesion.id)
                 revocar = False
-            except (RuntimeError, BaseRequestException, httpx.HTTPError):
+            except (RuntimeError, ValueError, BaseRequestException, httpx.HTTPError):
                 revocar = True
         errores += int(revocar)
         with get_engine("seguridad").begin() as conn:

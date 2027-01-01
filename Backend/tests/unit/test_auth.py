@@ -31,7 +31,12 @@ from app.core.api.errors import ProblemDetailsRoute
 from app.core.config.settings import get_settings
 from app.core.security import auth as security
 from app.core.security import modulos
-from app.core.security.auth import COOKIE_SESION, require_permiso, require_roles
+from app.core.security.auth import (
+    COOKIE_CIERRE,
+    COOKIE_SESION,
+    require_permiso,
+    require_roles,
+)
 from app.integrations import workos_client
 from app.main import app
 from app.modules.auth import service
@@ -69,7 +74,7 @@ class _Sesion:
 
     def _claims(self) -> dict[str, Any]:
         return {
-            "session_id": "session_1",
+            "session_id": self._workos.sids.get(self._sellada, "session_1"),
             "organization_id": "org_1",
             "role": self._workos.roles[0] if self._workos.roles else None,
             "roles": self._workos.roles,
@@ -126,6 +131,8 @@ class _UserManagement:
             "sellada-vigente": "vigente",
             "sellada-vencida": "vencida",
         }
+        # sid de cada cookie; sin entrada aquí, session_1
+        self.sids: dict[str, str] = {}
         self.error: Exception | None = None
         self.error_jwks: Exception | None = None
         self.renovaciones = 0
@@ -223,6 +230,9 @@ def workos(monkeypatch) -> _UserManagement:
     )
     monkeypatch.setattr(service.repository, "bloquear_ingreso", lambda *_: True)
     monkeypatch.setattr(service.repository, "invalidar_sesion", lambda *_: None)
+    monkeypatch.setattr(
+        "app.modules.auth.acceso_personal.encolar_cierre", lambda *_: True
+    )
 
     def registrar(_conn, evento):
         service.audit.registrar(evento)
@@ -1127,6 +1137,11 @@ def test_logout_invalida_la_cookie_aunque_la_peticion_llegue_a_otro_worker(
     import hashlib
 
     revocadas = {}
+    encoladas = []
+    monkeypatch.setattr(
+        "app.modules.auth.acceso_personal.encolar_cierre",
+        lambda _conn, huella: encoladas.append(huella) or True,
+    )
     monkeypatch.setattr(
         service.repository,
         "invalidar_sesion",
@@ -1141,7 +1156,9 @@ def test_logout_invalida_la_cookie_aunque_la_peticion_llegue_a_otro_worker(
     headers = _con_sesion(sellada, origin=FRONT)
     assert client.post(f"{BASE}/logout", headers=headers).status_code == 200
     assert revocadas == {hashlib.sha256(b"session_1").digest(): "Logout"}
-    assert _revocadas(workos) == ["session_1"]
+    # En WorkOS la cierra el navegador; si no llega, la revoca la tarea con lo encolado
+    assert encoladas == list(revocadas)
+    assert _revocadas(workos) == []
     security._revocadas.clear()
     siguiente = client.get(f"{BASE}/me", headers=headers)
     assert siguiente.status_code == 401
@@ -1153,6 +1170,244 @@ def test_logout_sin_sesion_es_idempotente(client, workos):
 
     assert r.status_code == 200
     assert r.json() == {"logoutUrl": f"{FRONT}/login"}
+
+
+class _Navegador:
+    """Navegador con la sesión de AuthKit: como en WorkOS, autenticarse otra vez con
+    max_age=0 conserva el sid, y solo su logout hace que se olvide."""
+
+    def __init__(self, workos: "_UserManagement", monkeypatch) -> None:
+        self.http = TestClient(
+            app,
+            base_url="https://testserver",
+            raise_server_exceptions=False,
+            follow_redirects=False,
+        )
+        self.workos = workos
+        self.sid: str | None = None
+        self.creadas = 0
+        self.invalidadas: set[bytes] = set()
+
+        def invalida(sid: str, **_: Any) -> bool:
+            return hashlib.sha256(sid.encode()).digest() in self.invalidadas
+
+        monkeypatch.setattr(
+            service.repository,
+            "invalidar_sesion",
+            lambda _conn, huella, _motivo: self.invalidadas.add(huella),
+        )
+        monkeypatch.setattr(security, "sesion_invalidada", invalida)
+        monkeypatch.setattr(service, "sesion_invalidada", invalida)
+
+    def navegar(self, url: str) -> None:
+        if url.startswith("https://api.workos.com/logout"):
+            assert parse_qs(urlsplit(url).query)["session_id"] == [self.sid]
+            self.sid = None
+
+    def pulsar_ingresar(self, usuario: str) -> str:
+        """Una pulsación de «Iniciar sesión». Devuelve dónde termina."""
+        r = self.http.get(f"{BASE}/login", params={"return_to": "/clientes"})
+        destino = r.headers["location"]
+        if not destino.startswith(AUTHORIZE):
+            self.navegar(destino)
+            return "/login"
+        assert "max_age=0" in destino
+        if self.sid is None:
+            self.creadas += 1
+            self.sid = f"session_n{self.creadas}"
+        w = self.workos
+        w.usuario = _usuario(id=usuario)
+        w.internos[usuario], w.agencias[usuario] = 7, "001"
+        w.sellada_login = _sellar(w, "vigente", sid=self.sid)
+        w.sids[w.sellada_login] = self.sid
+        w.sesiones_usuario = [
+            SimpleNamespace(id=self.sid, status="active", organization_id="org_1")
+        ]
+        r = self.http.get(
+            f"{BASE}/callback",
+            params={"code": "c", "state": parse_qs(urlsplit(destino).query)["state"]},
+        )
+        return r.headers["location"].removeprefix(FRONT)
+
+    def quien(self) -> str:
+        r = self.http.get(f"{BASE}/me")
+        return r.json().get("idUsuario") or r.json()["code"]
+
+    def salir(self) -> None:
+        r = self.http.post(f"{BASE}/logout")
+        assert r.status_code == 200
+        assert COOKIE_SESION not in self.http.cookies
+        self.navegar(r.json()["logoutUrl"])
+
+
+@pytest.fixture()
+def navegador(workos, monkeypatch) -> _Navegador:
+    nav = _Navegador(workos, monkeypatch)
+    assert nav.pulsar_ingresar("user_ana") == "/clientes"
+    assert nav.quien() == "user_ana"
+    return nav
+
+
+def _caducar(nav: _Navegador, causa: str, monkeypatch) -> None:
+    if causa == "revocada":
+        assert nav.sid
+        nav.invalidadas.add(hashlib.sha256(nav.sid.encode()).digest())
+    elif causa == "vencida":
+        sellada = nav.http.cookies[COOKIE_SESION]
+        nav.workos.sesiones[sellada] = "usada"
+        assert nav.sid
+        nav.invalidadas.add(hashlib.sha256(nav.sid.encode()).digest())
+    elif causa == "inactiva":
+        from app.modules.auth import sesiones
+
+        anterior = nav.sid
+        monkeypatch.setattr(
+            sesiones,
+            "comprobar_actividad",
+            lambda sid: "Inactividad" if sid == anterior else None,
+        )
+    elif causa == "llaves_no_disponibles":
+        nav.workos.error_jwks = PyJWKClientConnectionError("sin red")
+
+
+CAUSAS = ["ninguna", "revocada", "vencida", "inactiva", "llaves_no_disponibles"]
+
+
+@pytest.mark.parametrize("causa", CAUSAS)
+def test_cerrar_sesion_y_entrar_con_otra_cuenta(navegador, monkeypatch, causa):
+    anterior = navegador.sid
+    _caducar(navegador, causa, monkeypatch)
+    navegador.salir()
+    navegador.workos.error_jwks = None
+
+    assert navegador.sid is None  # AuthKit también la olvidó
+    assert hashlib.sha256(anterior.encode()).digest() in navegador.invalidadas
+    assert navegador.pulsar_ingresar("user_beto") == "/clientes"
+    assert navegador.quien() == "user_beto"
+    assert navegador.sid != anterior
+
+
+@pytest.mark.parametrize("causa", ["revocada", "vencida", "inactiva"])
+@pytest.mark.parametrize("ruta", ["/me", "/refresh"])
+def test_tras_un_401_el_ingreso_cierra_antes_authkit(
+    navegador, monkeypatch, causa, ruta
+):
+    _caducar(navegador, causa, monkeypatch)
+    r = navegador.http.request("GET" if ruta == "/me" else "POST", f"{BASE}{ruta}")
+    assert r.status_code == 401
+    assert "Max-Age=0" in _cookies(r)[COOKIE_SESION]
+    cierre = _cookies(r)[COOKIE_CIERRE]
+    for atributo in ("HttpOnly", "Secure", "SameSite=lax", "Path=/"):
+        assert atributo in cierre
+    assert navegador.sid not in cierre
+
+    # La primera pulsación cierra AuthKit y vuelve a /login; la segunda entra
+    assert navegador.pulsar_ingresar("user_beto") == "/login"
+    assert navegador.pulsar_ingresar("user_beto") == "/clientes"
+    assert navegador.quien() == "user_beto"
+
+
+def test_tras_un_401_el_logout_tambien_cierra_authkit(navegador, monkeypatch):
+    _caducar(navegador, "revocada", monkeypatch)
+    assert navegador.quien() == "SESION_REVOCADA"
+    navegador.salir()
+    assert navegador.sid is None
+    assert COOKIE_CIERRE not in navegador.http.cookies
+    assert navegador.pulsar_ingresar("user_beto") == "/clientes"
+
+
+def test_un_sid_invalidado_nunca_vuelve_a_entrar(navegador, monkeypatch):
+    """AuthKit lo repite (navegador reabierto): se rechaza y el siguiente se recupera."""
+    _caducar(navegador, "revocada", monkeypatch)
+    navegador.http.cookies.clear()
+
+    destino = navegador.pulsar_ingresar("user_ana")
+    assert destino == "/login?error=CREDENCIALES_INVALIDAS"
+    assert COOKIE_SESION not in navegador.http.cookies
+    assert navegador.pulsar_ingresar("user_beto") == "/login"
+    assert navegador.pulsar_ingresar("user_beto") == "/clientes"
+
+
+def test_si_authkit_no_olvida_la_sesion_no_hay_bucle(navegador, monkeypatch):
+    _caducar(navegador, "revocada", monkeypatch)
+    navegador.quien()
+    monkeypatch.setattr(navegador, "navegar", lambda _url: None)
+    for _ in range(2):
+        assert navegador.pulsar_ingresar("user_ana") == "/login"
+        assert navegador.pulsar_ingresar("user_ana").endswith("CREDENCIALES_INVALIDAS")
+    assert COOKIE_SESION not in navegador.http.cookies
+
+
+def test_logout_sin_validar_y_sin_base_revoca_en_workos(
+    navegador, monkeypatch, eventos_auditados
+):
+    """Si la base no guarda el cierre, la sesión se corta al menos en WorkOS."""
+    from sqlalchemy.exc import OperationalError
+
+    sid = navegador.sid
+    _caducar(navegador, "llaves_no_disponibles", monkeypatch)
+
+    def sin_base(*_: Any) -> None:
+        raise OperationalError("x", {}, Exception())
+
+    monkeypatch.setattr(service.repository, "invalidar_sesion", sin_base)
+    navegador.salir()
+    assert sid in _revocadas(navegador.workos)
+    assert security.motivo_revocacion(sid) == "SESION_REVOCADA"
+    evento = eventos_auditados[-1]
+    assert (evento.accion, evento.resultado) == ("LOGOUT", "Fallido")
+    assert (evento.sesion, evento.sujeto) == (sid, None)
+
+
+def test_cierre_sin_validar_se_audita_en_la_entidad_de_la_sesion(workos, monkeypatch):
+    fijadas = []
+    monkeypatch.setattr(service.entidad, "resolver", lambda org: f"entidad de {org}")
+    monkeypatch.setattr(service.entidad, "fijar", fijadas.append)
+    monkeypatch.setattr(service, "_auditar", lambda *a, **k: None)
+    clave = get_settings().workos_cookie_password.get_secret_value()
+    token = pyjwt.encode({"sid": "session_b", "org_id": "org_b"}, "x" * 32)
+    sellada = Fernet(clave).encrypt(json.dumps({"access_token": token}).encode())
+    url = service._cerrar_sin_validar(sellada.decode(), None, FRONT)
+    assert url is not None and "session_id=session_b" in url
+    assert fijadas == ["entidad de org_b"]
+
+
+@pytest.mark.parametrize("caso", ["ajena", "de_sesion", "vencida", "basura"])
+def test_cookie_de_cierre_manipulada_no_hace_nada(client, workos, monkeypatch, caso):
+    clave = get_settings().workos_cookie_password.get_secret_value()
+    datos = json.dumps({"cierre": "session_1"}).encode()
+    valor = {
+        "ajena": Fernet(Fernet.generate_key()).encrypt(datos).decode(),
+        "de_sesion": _sellar(workos, "vigente"),
+        "vencida": Fernet(clave)
+        .encrypt_at_time(datos, int(time.time()) - 86_401)
+        .decode(),
+        "basura": "x.y",
+    }[caso]
+    cabeceras = {"Cookie": f"{COOKIE_CIERRE}={valor}"}
+    r = client.get(f"{BASE}/login", headers=cabeceras)
+    assert r.headers["location"].startswith(AUTHORIZE)
+    r = client.post(f"{BASE}/logout", headers=cabeceras)
+    assert r.json() == {"logoutUrl": f"{FRONT}/login"}
+
+
+def test_cookie_de_cierre_no_da_acceso(client, workos):
+    from fastapi import Response
+
+    respuesta = Response()
+    security.guardar_cookie_cierre(respuesta, "session_1")
+    valor = respuesta.headers["set-cookie"].split(";")[0].split("=", 1)[1]
+    assert security.sid_de_cierre(valor) == "session_1"
+    r = client.get(f"{BASE}/me", headers=_con_sesion(valor))
+    assert (r.status_code, r.json()["code"]) == (401, "NO_AUTENTICADO")
+
+
+def test_workos_caido_en_el_canje_no_deja_cierre_pendiente(client, workos):
+    workos.error = httpx.ConnectError("sin red")
+    state, cookie = _iniciar(client)
+    r = _callback(client, cookie, code="code-1", state=state)
+    assert r.headers["location"].endswith("error=AUTENTICACION_NO_DISPONIBLE")
+    assert not {COOKIE_SESION, COOKIE_CIERRE} & _cookies(r).keys()
 
 
 def test_logout_desde_otro_sitio_403(client, workos):
