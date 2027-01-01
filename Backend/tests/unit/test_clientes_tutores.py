@@ -149,6 +149,7 @@ def fila_historial(id_relacion, nombre, inicio, fin=None):
     return {
         "id_relacion": id_relacion,
         "nombre": nombre,
+        "identificacion": "1712345678",
         "fecha_inicio": inicio,
         "fecha_fin": fin,
         "tipo_respaldo_alta": "Acta",
@@ -170,6 +171,7 @@ def test_historial_reconstruye_fecha_efectiva_y_detecta_dos_vigentes():
     datos = tutores.listar(1, conn)
     assert datos.admite_tutor and datos.id_vigente == 8
     assert [r.nombre for r in datos.historial] == ["Luis", "Ana"]
+    assert {r.identificacion for r in datos.historial} == {"******5678"}
     conn.execute.return_value.mappings.return_value = [
         nuevo,
         {**previo, "fecha_fin": None},
