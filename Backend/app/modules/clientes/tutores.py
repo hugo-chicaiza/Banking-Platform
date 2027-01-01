@@ -11,6 +11,7 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
+from app.core.csv import enmascarar_documento
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.core.security.auth import (
@@ -187,6 +188,8 @@ def registrar_cambio_de_representacion(
 class Tutor(CamelModel):
     id_relacion: int
     nombre: str
+    # Enmascarado (LOPDP): distingue a dos tutores con el mismo nombre.
+    identificacion: str
     fecha_inicio: date
     fecha_fin: date | None
     tipo_respaldo_alta: str | None
@@ -257,6 +260,7 @@ def listar(idCliente: int, conn: Db) -> HistorialTutor:
     admite = _titular(conn, idCliente, fecha)
     consulta = text("""
         SELECT r.IdRelacion AS id_relacion, CONCAT(c.Nombres,' ',c.Apellidos) AS nombre,
+            c.Identificacion AS identificacion,
             r.FechaInicio AS fecha_inicio, r.FechaFin AS fecha_fin,
             r.TipoRespaldoAlta AS tipo_respaldo_alta, r.RespaldoAlta AS respaldo_alta,
             r.TipoRespaldoFin AS tipo_respaldo_fin, r.RespaldoFin AS respaldo_fin,
@@ -269,7 +273,12 @@ def listar(idCliente: int, conn: Db) -> HistorialTutor:
         ORDER BY r.FechaInicio DESC, r.IdRelacion DESC
         """)
     filas = conn.execute(consulta, {"id": idCliente}).mappings()
-    historial = [Tutor.model_validate(fila) for fila in filas]
+    historial = [
+        Tutor.model_validate(
+            {**fila, "identificacion": enmascarar_documento(fila["identificacion"])}
+        )
+        for fila in filas
+    ]
     if historial and _tiene_respaldo_fin(conn):
         respaldos = conn.execute(
             text("""

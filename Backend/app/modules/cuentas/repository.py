@@ -84,6 +84,7 @@ def consultar_cuentas(
     *,
     id_cliente: int | None = None,
     numero_cuenta: str | None = None,
+    numero_anterior: str | None = None,
     estado: str | None = None,
     id_agencia: str | None = None,
     page: int = 1,
@@ -140,6 +141,11 @@ def consultar_cuentas(
                                      ELSE p.TipoCuenta END AS tipo_cuenta) AS clase
             WHERE (:id_cliente IS NULL OR c.IdCliente = :id_cliente)
               AND (:numero_cuenta IS NULL OR c.NumeroCuenta = :numero_cuenta)
+              -- PAR-I09: el número que tenía en una entidad absorbida.
+              AND (:numero_anterior IS NULL
+                   OR c.IdCuenta IN (SELECT IdCuenta FROM Sistema.AbsorcionNumero
+                                     WHERE Tipo = 'CUENTA'
+                                       AND NumeroAnterior = :numero_anterior))
               AND (:estado IS NULL OR c.Estado = :estado)
               AND (:id_agencia IS NULL OR c.IdAgencia = :id_agencia)
         )
@@ -152,6 +158,7 @@ def consultar_cuentas(
         {
             "id_cliente": id_cliente,
             "numero_cuenta": numero_cuenta,
+            "numero_anterior": numero_anterior,
             "estado": _ESTADOS_CUENTA_BD.get(estado, estado)
             if estado is not None
             else None,

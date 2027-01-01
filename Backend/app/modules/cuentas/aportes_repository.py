@@ -19,7 +19,7 @@ from app.modules.organizacion.repository import obtener_entidad
 def cuenta(
     conn: Connection,
     id_cuenta: int,
-    agencia: str,
+    agencia: str | None,
     *,
     bloquear_titular: bool = False,
 ) -> dict[str, Any]:
@@ -50,7 +50,8 @@ def cuenta(
             JOIN ProductosFinancieros.SubProducto AS s WITH (HOLDLOCK) ON s.IdSubProducto=c.IdSubProducto
             JOIN ProductosFinancieros.Producto AS p WITH (HOLDLOCK) ON p.IdProducto=s.IdProducto
             JOIN ProductosFinancieros.TipoProducto AS t WITH (HOLDLOCK) ON t.IdTipoProducto=p.IdTipoProducto
-            WHERE c.IdCuenta=:cuenta AND c.IdAgencia=:agencia
+            WHERE c.IdCuenta=:cuenta
+              AND (CAST(:agencia AS char(3)) IS NULL OR c.IdAgencia=:agencia)
               AND t.Codigo='CERTIFICADO_APORTACION' AND s.CodigoSubProducto='APO001-STD'
         """),
             parametros,

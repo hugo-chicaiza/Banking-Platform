@@ -125,6 +125,13 @@ class BuscarCuentas(CamelModel):
     ) = None
     estado: EstadoCuenta | None = None
     id_agencia: Annotated[str | None, Field(min_length=3, max_length=3)] = None
+    # PAR-I09: número que tenía la cuenta en una entidad absorbida.
+    numero_anterior: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)
+        ]
+        | None
+    ) = None
     page: Annotated[int, Field(ge=1, le=21474836)] = 1
     page_size: Annotated[int, Field(ge=1, le=100)] = 20
     sort: Annotated[str | None, Field(max_length=40)] = None
