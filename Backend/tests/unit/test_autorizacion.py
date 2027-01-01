@@ -584,6 +584,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
         "ADMIN",
     ),
+    ("GET", "/api/v1/clientes/{idCliente}/requisitos-aportes"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "AUDITOR",
+        "ADMIN",
+    ),
     ("GET", "/api/v1/clientes/{idCliente}/habilitacion"): (
         "ASESOR",
         "SUPERVISOR",
@@ -807,6 +813,30 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ASESOR",
         "ADMIN",
     ),
+    ("GET", "/api/v1/cuentas/{idCuenta}/aportes-automaticos"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+        "CUMPLIMIENTO",
+    ),
+    ("GET", "/api/v1/cuentas/{idCuenta}/aportes-automaticos/opciones"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/aportes-automaticos"): ("ASESOR", "ADMIN"),
+    (
+        "POST",
+        "/api/v1/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/verificacion",
+    ): ("SUPERVISOR", "ADMIN"),
+    ("POST", "/api/v1/cuentas/{idCuenta}/aportes-automaticos/{idAporte}/suspension"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    (
+        "POST",
+        "/api/v1/cuentas/{idCuenta}/aportes-automaticos/cobros/{idCobro}/reverso",
+    ): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/cuentas/{idCuenta}/certificados-aportacion"): (
         "ASESOR",
         "CAJERO",
@@ -2053,6 +2083,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre")
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre/liquidacion-intereses")
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes")
+        or ruta[1].endswith("/aportes-automaticos/cobros/{idCobro}/reverso")
         or ruta == ("POST", "/api/v1/tarjetas")
         or (ruta[0] == "PUT" and ruta[1].startswith("/api/v1/creditos/"))
         or ruta[1].startswith("/api/v1/creditos/solicitudes/{idSolicitud}/desembolso")

@@ -26,7 +26,7 @@ from app.modules.catalogos import service as catalogos_service
 from app.modules.catalogos.subproductos import PREFIJO_TIPO_TARJETA, tipo_tarjeta_de
 from app.modules.clientes.relaciones import relacion_vigente
 from app.modules.cuentas.certificados import es_cuenta_certificado
-from app.modules.productos import activacion, vinculos
+from app.modules.productos import activacion, requisitos_aportes, vinculos
 from app.modules.productos import repository as repo
 from app.modules.productos.schemas import (
     ComisionFicha,
@@ -1002,6 +1002,13 @@ def cliente_elegible(
         ]
         if limites:
             maximo = min(limites) if maximo is None else min(maximo, min(limites))
+    if datos["codigo_sub_producto"] != requisitos_aportes.CERTIFICADOS:
+        motivos.extend(
+            faltante.codigo
+            for faltante in requisitos_aportes.de_producto(
+                conn, id_cliente, id_subproducto, fecha
+            )
+        )
     if maximo is not None:
         cantidad = sum(
             item["id_subproducto"] == id_subproducto

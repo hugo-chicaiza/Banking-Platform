@@ -14,6 +14,7 @@ from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.parametros.service import hoy
+from app.modules.productos import requisitos_aportes
 from app.modules.productos.programacion_schemas import (
     Cambio,
     CondicionNueva,
@@ -255,14 +256,30 @@ class Programador:
                 "TIPO_PRODUCTO_INVALIDO",
                 "Este tipo de producto no tiene cupos por canal.",
             )
+        # Los requisitos de aportes también limitan la solicitud de un crédito
+        requisito = (
+            cambio.accion != "programar"
+            or (cambio.datos or {}).get("tipoRestriccion") in requisitos_aportes.TIPOS
+        )
         if clase == "restricciones" and sub["TipoProducto"] not in (
-            "Cuenta",
-            "Inversion",
+            ("Cuenta", "Inversion", "Credito") if requisito else ("Cuenta", "Inversion")
         ):
             raise problema(
                 422,
                 "TIPO_PRODUCTO_INVALIDO",
                 "Las restricciones corresponden a productos de cuenta o de inversion.",
+            )
+        if (
+            clase == "restricciones"
+            and cambio.accion == "programar"
+            and requisito
+            and sub["CodigoSubProducto"] == requisitos_aportes.CERTIFICADOS
+        ):
+            # Nadie llega con aportes a la cuenta donde se hacen los aportes
+            raise problema(
+                422,
+                "RESTRICCION_INVALIDA",
+                "Los certificados no pueden exigir aportes previos.",
             )
         actuales = filas(conn, clase, id_sub)
         if cambio.accion == "programar":

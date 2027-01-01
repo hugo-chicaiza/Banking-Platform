@@ -29,6 +29,15 @@
     ]
   },
   {
+    "familia": "APORTE_DESDE_AHORRO",
+    "tipo": "APORTE_DESDE_AHORRO",
+    "concepto": "APORTE_DESDE_AHORRO",
+    "lineas": [
+      ["DEBITO","PRINCIPAL","PRODUCTO","CAPITAL","21013505"],
+      ["CREDITO","PRINCIPAL","CONTRAPRODUCTO","CAPITAL","3103"]
+    ]
+  },
+  {
     "familia": "APORTE_REDENCION_AHORRO",
     "tipo": "APORTE_REDENCION",
     "concepto": "APORTE_REDENCION",

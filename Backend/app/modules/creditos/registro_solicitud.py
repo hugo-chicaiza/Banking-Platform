@@ -25,6 +25,7 @@ from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import SimulacionRequest, SistemaAmortizacion
 from app.modules.organizacion import socios
 from app.modules.parametros.service import hoy
+from app.modules.productos import requisitos_aportes
 
 Id = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
 Motivo = Annotated[
@@ -206,6 +207,14 @@ def registrar(
             422,
             "SUBPRODUCTO_NO_ELEGIBLE",
             "Seleccione un subproducto de crédito activo.",
+        )
+    faltantes = requisitos_aportes.de_producto(conn, cliente, id_subproducto, fecha)
+    if faltantes:
+        raise problema(
+            422,
+            "REQUISITO_APORTES_NO_CUMPLIDO",
+            "El cliente no cumple los aportes que exige el producto.",
+            bloqueos=[faltante.detalle for faltante in faltantes],
         )
     if conn.execute(
         _ABIERTA, {"cliente": cliente, "subproducto": id_subproducto}
