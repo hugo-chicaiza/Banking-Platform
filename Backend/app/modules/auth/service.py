@@ -1597,12 +1597,6 @@ def actualizar_usuario(
                     estado=nuevo_estado,
                     agencia_id=int(agencia) if agencia else None,
                 )
-                acceso_personal.evento(
-                    conn,
-                    id_usuario,
-                    nuevo_estado or "Datos",
-                    nuevo_estado in ("Bloqueado", "Inactivo"),
-                )
                 if nuevo_estado:
                     if fila["Estado"] == "Bloqueado":
                         repository.cerrar_bloqueos(conn, id_usuario, id_admin)
@@ -1636,6 +1630,14 @@ def actualizar_usuario(
                     )
                     if diario is not None:
                         recuperacion_correo.completar(conn, diario)
+                # Después de sincronizar: _revocar_sesiones guarda las mismas huellas
+                # por otra conexión y esperaría para siempre a esta transacción.
+                acceso_personal.evento(
+                    conn,
+                    id_usuario,
+                    nuevo_estado or "Datos",
+                    nuevo_estado in ("Bloqueado", "Inactivo"),
+                )
         except IntegrityError:
             _deshacer(deshacer)
             raise _duplicado() from None
