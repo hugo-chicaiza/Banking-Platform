@@ -8,7 +8,8 @@ WorkOS y no hay red. SOLO contra bases `*_desechable` locales, después de
 
 Falla si una cooperativa lee o cambia algo de la otra. Lo que la copia no deja
 comprobar sale como aviso. La copia trae datos de A; la B es toda sintética: por eso
-un descuadre propio de A se avisa y uno de B es un fallo.
+un saldo o una cadena de A que ya venga mal se avisa y uno de B es un fallo. En los
+reportes, cualquier respuesta distinta de 200 o balance descuadrado es un fallo.
 """
 
 import asyncio
@@ -47,14 +48,16 @@ from app.modules.atm import terminales_repository
 from app.modules.atm.schemas import CuentaATM
 from app.modules.atm.service import AccesoATMValidado
 from app.modules.auditoria import integridad
+from app.modules.auth import eventos_proveedor
 from app.modules.contabilidad import cierre_diario_repository as diario
 from app.modules.contabilidad import cierre_mensual
 from app.modules.contabilidad import cierre_mensual_repository as mensual
 from app.modules.contabilidad import repository as contabilidad
+from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 from app.modules.transacciones.numeracion import bloquear_numeracion
-from scripts import conciliar_entidades, datos_sinteticos
+from scripts import conciliar_entidades, datos_sinteticos, probar_objetos_sql
 from scripts.datos_entidad import ErrorDatos, describir
 from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
 
@@ -406,7 +409,7 @@ def reportes(pedir: Pedir, informe: Informe) -> None:
         respuestas = (("balance", balance), ("asientos", lista), ("export", archivo))
         for nombre, respuesta in respuestas:
             if respuesta.status_code != 200:
-                informe.aviso(996, f"{nombre} de {quien}: {_codigo(respuesta)}")
+                informe.fallo(996, f"{nombre} de {quien}: {_codigo(respuesta)}")
             elif de == A and trae_marca(respuesta.content):
                 informe.fallo(996, f"{nombre} de A trae datos de B")
         if balance.status_code == 200:
@@ -414,10 +417,8 @@ def reportes(pedir: Pedir, informe: Informe) -> None:
             cuadra = totales["cuadra"] and totales["debitos"] == totales["creditos"]
             if cuadra and Decimal(str(totales["debitos"])) > 0:
                 informe.ok(996, f"el balance de {quien} cuadra")
-            elif de == B:
-                informe.fallo(996, "el balance de B no cuadra o está vacío")
             else:
-                informe.aviso(996, "el balance de A no cuadra en la copia")
+                informe.fallo(996, f"el balance de {quien} no cuadra o está vacío")
         if lista.status_code == 200 and de == A:
             vistos = {a.get("idAsiento") for a in lista.json()["items"]}
             if vistos & de_b:
@@ -469,9 +470,58 @@ def fallo_de_tarea(informe: Informe, corridas: list[str]) -> None:
         informe.fallo(999, f"resultados A={resultados[A]} B={resultados[B]}")
 
 
+def _activar_devengo() -> None:
+    """Sin fecha de activación CRE_DEVENGO se niega a correr. A la recibe desde el día
+    siguiente a su último cierre: desde ahí no hay días cerrados que conciliar."""
+    with _en(A), get_engine("cooperativa").connect() as conn:
+        with conn.begin():
+            cerrado = conn.execute(
+                text(
+                    "SELECT MAX(f.Fecha) FROM Contabilidad.CierreDiario c "
+                    "JOIN Contabilidad.FechaContable f "
+                    "ON f.IdFechaContable = c.IdFechaContable WHERE c.IdEntidad = :e"
+                ),
+                {"e": A},
+            ).scalar()
+            vigente = obtener_fecha_contable_actual(conn)["fecha"]
+        inicio = vigente if cerrado is None else cerrado + timedelta(days=1)
+        with conn.begin():
+            general.programar(
+                conn,
+                "CRE_INICIO_DEVENGO",
+                min(inicio, vigente, hoy()).isoformat(),
+                hoy(),
+                actor=datos_sinteticos.ACTOR_PARAMETRO,
+            )
+
+
+def _eventos_simulados(desde: datetime) -> list[dict[str, Any]]:
+    """WorkOS sin red: un cambio de factor de alguien de A y otro de un desconocido."""
+    with _en(A), get_engine("seguridad").connect() as conn:
+        propio = conn.execute(
+            text(
+                "SELECT TOP 1 KeyUsuario FROM Organizacion.Usuarios "
+                "WHERE IdEntidad = :e AND KeyUsuario LIKE 'user[_]%'"
+            ),
+            {"e": A},
+        ).scalar()
+    return [
+        {
+            "id": f"event_ensayo_{numero}",
+            "event": "authentication_factor.verified",
+            "created_at": datetime.now(UTC).isoformat(),
+            "data": {"user_id": usuario},
+        }
+        for numero, usuario in enumerate((propio, "user_ensayo_ajeno"))
+    ]
+
+
 def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
     """#1000: cada tarea corrida para A deja las filas de B como estaban."""
     registrada = next(e for e in entidad.registro() if e.id == A)
+    _activar_devengo()
+    leer = eventos_proveedor.leer
+    eventos_proveedor.leer = _eventos_simulados
     _esperar_avisos(B)
     antes = huellas(B)
     sin_correr: list[str] = []
@@ -487,13 +537,16 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
                     registro.TAREAS[codigo].funcion()
                 directas += 1
         except Exception as exc:  # noqa: BLE001 - sin red varias no terminan
-            # Solo el tipo: deja ver la causa sin publicar el mensaje
-            sin_correr.append(f"{codigo} ({type(exc).__name__})")
+            # Solo el tipo y el código de negocio: nunca el mensaje
+            detalle = getattr(exc, "detail", None)
+            causa = detalle.get("code") if isinstance(detalle, dict) else None
+            sin_correr.append(f"{codigo} ({causa or type(exc).__name__})")
         despues = huellas(B)
         if tablas := _cambiadas(antes, despues):
             cambian += 1
             informe.fallo(1000, f"{codigo} de A cambió {', '.join(tablas[:10])} de B")
         antes = despues
+    eventos_proveedor.leer = leer
     if not cambian:
         informe.ok(
             1000,
@@ -501,7 +554,7 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
             f"{directas} deshabilitadas en la copia por su función",
         )
     if sin_correr:
-        informe.aviso(1000, f"no terminaron en el ensayo: {', '.join(sin_correr)}")
+        informe.fallo(1000, f"no terminaron en el ensayo: {', '.join(sin_correr)}")
 
 
 def bitacora(informe: Informe) -> None:
@@ -989,6 +1042,12 @@ def objetos_sql(informe: Informe) -> None:
                 informe.ok(993, f"{base} {tipo} {nombre}{sufijo}")
 
 
+def _invocar_objetos(informe: Informe) -> None:
+    _esperar_avisos(B)
+    cuenta, transaccion = _una_cuenta(B)
+    probar_objetos_sql.invocar(informe, cuenta, transaccion)
+
+
 def _correr() -> int:
     pedir = preparar()
     asegurar_operador_de_b()
@@ -1001,6 +1060,8 @@ def _correr() -> int:
         (996, lambda: creditos(informe)),
         (996, lambda: reportes(pedir, informe)),
         (996, lambda: mayor(pedir, informe)),
+        # Con el crédito de B ya creado; todo lo que invoca se deshace
+        (993, lambda: _invocar_objetos(informe)),
         (997, lambda: paralelo(informe)),
         (984, lambda: numeracion_de_asientos(informe)),
         (1000, lambda: tareas_de_a(informe, corridas)),
