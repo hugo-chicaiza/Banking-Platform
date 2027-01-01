@@ -1104,6 +1104,54 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/organizacion/gobierno/dignidades/{id_dignidad}/cese"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/gobierno/comites"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/organizacion/gobierno/comites"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/gobierno/comites/{id_comite}/integrantes"): (
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/organizacion/gobierno/integrantes/{id_integrante}/cese"): (
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/organizacion/gobierno/integrantes/{id_integrante}/anulacion"): (
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/organizacion/gobierno/personal"): ("ADMIN",),
+    (
+        "GET",
+        "/api/v1/organizacion/gobierno/impedimentos",
+    ): ("ADMIN",),
+    (
+        "GET",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/expediente",
+    ): ("ADMIN", "AUDITOR"),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/declaraciones",
+    ): ("ADMIN",),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/parentescos",
+    ): ("ADMIN",),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/parentescos/{id_parentesco}/anulacion",
+    ): ("ADMIN",),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/documentos",
+    ): ("ADMIN",),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/documentos/{id_documento}/anulacion",
+    ): ("ADMIN",),
+    (
+        "GET",
+        "/api/v1/organizacion/gobierno/documentos/{id_documento}/contenido",
+    ): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),

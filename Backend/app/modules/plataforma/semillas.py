@@ -596,7 +596,11 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "EnvioComposicion EnvioContactoAnterior EnvioContenido "
             "Intento OrdenCanal PreferenciaAviso Suscripcion"
         ),
-        "Organizacion": "DignidadGobierno MiembroGobierno OrganoGobierno",
+        "Organizacion": (
+            "ComiteGobierno ComiteIncompatible DeclaracionGobierno DignidadGobierno "
+            "DocumentoGobierno ImpedimentoGobierno IntegranteComite MiembroGobierno "
+            "OrganoGobierno ParentescoGobierno"
+        ),
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada CodigoVerificacion",
         "Tarjeta": (

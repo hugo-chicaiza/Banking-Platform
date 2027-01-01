@@ -70,6 +70,21 @@ def socio_desde(conn: Connection, id_cliente: int) -> date | None:
     return activacion.replace(tzinfo=UTC).astimezone(_ECUADOR).date()
 
 
+def desde_de(conn: Connection, clientes: list[int]) -> dict[int, date]:
+    """`socio_desde` de varios a la vez; quien no consta no sale."""
+    cliente = _SOCIOS.c.IdCliente
+    consulta = (
+        select(cliente, func.min(_SOCIOS.c.FechaActivacion))
+        .where(cliente.in_(clientes))
+        .group_by(cliente)
+    )
+    return {
+        id_: activacion.replace(tzinfo=UTC).astimezone(_ECUADOR).date()
+        for id_, activacion in conn.execute(consulta)
+        if activacion is not None
+    }
+
+
 def _regla(conn: Connection) -> tuple[str | None, str | None]:
     """(tipo de cooperativa, referencia de la autorización para operar con terceros)."""
     entidad = repository.obtener_entidad(conn) or {}

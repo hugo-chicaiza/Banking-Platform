@@ -1,5 +1,5 @@
-"""Recoge los archivos de Clientes y de plantillas de avisos sin metadatos después del
-plazo de gracia. No toca los de otros módulos."""
+"""Recoge los archivos de Clientes, de plantillas de avisos y de Gobierno sin metadatos
+después del plazo de gracia. No toca los de otros módulos."""
 
 from datetime import UTC, datetime, timedelta
 from json import dumps
@@ -15,6 +15,7 @@ from app.core.tareas.catalogo import PRINCIPAL
 from app.core.tareas.ejecutor import Conteo, TareaRechazada
 from app.modules.clientes.archivos import ORIGEN
 from app.modules.notificaciones.adjuntos import ORIGEN as ORIGEN_AVISOS
+from app.modules.organizacion.expediente import ORIGEN as ORIGEN_GOBIERNO
 
 _GRACIA = timedelta(hours=24)
 _LOTE = 200
@@ -27,7 +28,7 @@ def ejecutar() -> Conteo:
     if destino is None:
         raise TareaRechazada("Almacenamiento de archivos sin configurar")
     filtro = {
-        "origen": {"$in": [ORIGEN, ORIGEN_AVISOS]},
+        "origen": {"$in": [ORIGEN, ORIGEN_AVISOS, ORIGEN_GOBIERNO]},
         "creadoEn": {"$lt": datetime.now(UTC) - _GRACIA},
     }
     conteo = Conteo()
@@ -90,8 +91,24 @@ def _en_la_entidad(conn: Connection, lote: list[str]) -> set[str]:
         ).scalars()
     )
     avisos = _de_plantillas(conn, lote)
+    gobierno = _de_gobierno(conn, lote)
     conn.rollback()
-    return referidos | temporales | avisos
+    return referidos | temporales | avisos | gobierno
+
+
+def _de_gobierno(conn: Connection, lote: list[str]) -> set[str]:
+    # También los anulados: siguen registrados
+    return set(
+        conn.execute(
+            text("""
+        SELECT d.ClaveAlmacenamiento
+        FROM OPENJSON(:lote) WITH (clave varchar(200) '$') AS m
+        JOIN Organizacion.DocumentoGobierno d
+            ON d.ClaveAlmacenamiento=m.clave COLLATE DATABASE_DEFAULT
+    """),
+            {"lote": dumps(lote)},
+        ).scalars()
+    )
 
 
 def _de_plantillas(conn: Connection, lote: list[str]) -> set[str]:

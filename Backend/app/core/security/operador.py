@@ -279,6 +279,9 @@ ERROR_INTERNO = "ERROR_INTERNO"
 
 
 def _codigo_fallo(exc: BaseException, *, generico: bool = False) -> str:
+    # La bitácora no dice cuál de varios motivos reservados fue
+    if reservado := getattr(exc, "codigo_auditado", None):
+        return str(reservado)
     if isinstance(exc, StarletteHTTPException) and isinstance(exc.detail, dict):
         return str(exc.detail.get("code", exc.status_code))
     return ERROR_INTERNO if generico else type(exc).__name__

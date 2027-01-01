@@ -29,9 +29,15 @@ on:
       - "Backend/migrations/*/2026123112*_trx_operacion_inusual*"
       - "Backend/tests/integration/test_alertas_negocio_sql.py"
       - "Backend/app/modules/organizacion/gobierno*.py"
+      - "Backend/app/modules/organizacion/comites*.py"
+      - "Backend/app/modules/organizacion/expediente*.py"
       - "Backend/app/modules/organizacion/socios.py"
       - "Backend/tests/integration/test_gobierno_sql.py"
+      - "Backend/tests/integration/test_comites_sql.py"
+      - "Backend/tests/integration/test_expediente_sql.py"
       - "Backend/migrations/*/2026123109*_gob_i01_*"
+      - "Backend/migrations/*/2026123110*_gob_i01_*"
+      - "Backend/migrations/*/2026123113*_gob_i01_*"
       - "Backend/migrations/*/20261229210*_not_i04_alertas_negocio.*"
       - "Backend/app/core/database/tras_confirmar.py"
       - "Backend/app/modules/transacciones/repository.py"
@@ -94,3 +100,5 @@ jobs:
           Backend/tests/integration/test_operacion_inusual_sql.py
           Backend/tests/integration/test_alertas_negocio_sql.py
           Backend/tests/integration/test_gobierno_sql.py
+          Backend/tests/integration/test_comites_sql.py
+          Backend/tests/integration/test_expediente_sql.py

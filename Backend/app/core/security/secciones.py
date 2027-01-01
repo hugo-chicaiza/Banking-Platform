@@ -528,6 +528,44 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/anulacion"),
     ("POST", "/api/v1/organizacion/gobierno/miembros/{id_miembro}/dignidades"),
     ("POST", "/api/v1/organizacion/gobierno/dignidades/{id_dignidad}/cese"),
+    ("GET", "/api/v1/organizacion/gobierno/comites"),
+    ("POST", "/api/v1/organizacion/gobierno/comites"),
+    ("POST", "/api/v1/organizacion/gobierno/comites/{id_comite}/integrantes"),
+    ("POST", "/api/v1/organizacion/gobierno/integrantes/{id_integrante}/cese"),
+    ("POST", "/api/v1/organizacion/gobierno/integrantes/{id_integrante}/anulacion"),
+    ("GET", "/api/v1/organizacion/gobierno/personal"),
+    (
+        "GET",
+        "/api/v1/organizacion/gobierno/impedimentos",
+    ),
+    (
+        "GET",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/expediente",
+    ),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/declaraciones",
+    ),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/parentescos",
+    ),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/parentescos/{id_parentesco}/anulacion",
+    ),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/{tipo}/{id_persona}/documentos",
+    ),
+    (
+        "POST",
+        "/api/v1/organizacion/gobierno/documentos/{id_documento}/anulacion",
+    ),
+    (
+        "GET",
+        "/api/v1/organizacion/gobierno/documentos/{id_documento}/contenido",
+    ),
 )
 
 AMBITOS = (
