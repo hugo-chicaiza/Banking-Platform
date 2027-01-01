@@ -68,7 +68,7 @@ class Cuadre(CamelModel):
 
 
 class Repetido(CamelModel):
-    """Fila de socios que se une a una persona que ya está."""
+    """Fila de clientes que se une a una persona que ya está."""
 
     numero_fila: int
     numero_anterior: str
