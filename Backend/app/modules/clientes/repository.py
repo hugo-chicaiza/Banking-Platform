@@ -450,6 +450,12 @@ def listar_direcciones(conn: Connection, id_cliente: int) -> list[dict[str, Any]
     return _direcciones_por_clientes(conn, [id_cliente], solo_activas=False)
 
 
+_POR_NUMERO_ANTERIOR = """
+              AND IdCliente IN (SELECT IdCliente FROM Sistema.AbsorcionNumero
+                                WHERE NumeroAnterior = :numero_anterior)
+"""
+
+
 def consultar_clientes(
     conn: Connection,
     *,
@@ -466,6 +472,7 @@ def consultar_clientes(
     campo: str = "IdCliente",
     direccion: str = "asc",
     solo_direcciones_activas: bool = False,
+    numero_anterior: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Consulta compartida por listado y detalle, con total aun fuera de página.
 
@@ -565,6 +572,10 @@ def consultar_clientes(
               AND (:agencia IS NULL OR IdAgenciaRegistro = :agencia)
               AND (:tipo_cliente IS NULL OR TipoCliente = :tipo_cliente)
               AND (:estado IS NULL OR Estado = :estado)
+              """
+        # PAR-I09: la tabla solo se toca cuando se busca por ella.
+        + ("" if numero_anterior is None else _POR_NUMERO_ANTERIOR)
+        + """
               -- Solo dígitos y por el final: el prefijo del país o el 0 no importan.
               AND (:telefono IS NULL
                    OR REPLACE(TRANSLATE(TelefonoCelular, '+-(). ', '      '), ' ', '')
@@ -600,6 +611,7 @@ def consultar_clientes(
             "agencia": id_agencia_registro,
             "tipo_cliente": tipo_cliente,
             "estado": estado,
+            "numero_anterior": numero_anterior,
             "campo": campo,
             "direccion": direccion,
             "offset": (page - 1) * page_size,

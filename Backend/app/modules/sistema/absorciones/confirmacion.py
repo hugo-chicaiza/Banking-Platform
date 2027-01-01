@@ -142,7 +142,7 @@ def preparar(
     actor: int,
     ip: str,
 ) -> Preparacion:
-    """Crea hasta `limite` socios o cuentas; se repite hasta que no quede ninguno."""
+    """Crea hasta `limite` clientes o cuentas; se repite hasta que no quede ninguno."""
     absorcion = service._abierta(conn, id_absorcion)
     _exigir_cuadre(service.calcular(conn, id_absorcion))
     anexos, _ = _anexos(conn, id_absorcion)
@@ -194,7 +194,7 @@ def preparar(
                     raise problema(
                         409,
                         "SOCIO_NO_ACTIVADO",
-                        f"El socio {numero} no quedó Activo: regístrelo en Clientes.",
+                        f"El cliente {numero} no quedó Activo: regístrelo en Clientes.",
                     )
                 evaluado = True
             _anotar_numero(conn, id_absorcion, origen, "CLIENTE", numero, id_cliente)
@@ -271,7 +271,7 @@ def listo_para_el_corte(
     """Lo que exige pedir el corte, y otra vez al aprobarlo."""
     if service.obtener(conn, id_absorcion).estado != "SIMULADA":
         raise problema(
-            409, "ABSORCION_SIN_PREPARAR", "Primero prepare los socios y las cuentas."
+            409, "ABSORCION_SIN_PREPARAR", "Primero prepare los clientes y las cuentas."
         )
     simulacion = service.calcular(conn, id_absorcion, soltar=False)
     _exigir_cuadre(simulacion)
@@ -281,7 +281,7 @@ def listo_para_el_corte(
         raise problema(
             409,
             "ABSORCION_SIN_PREPARAR",
-            f"Faltan {faltan} socios o cuentas por preparar.",
+            f"Faltan {faltan} clientes o cuentas por preparar.",
         )
     return simulacion, anexos, huella
 
@@ -615,7 +615,7 @@ class AprobacionAbsorcion:
             {"estado": "SIMULADA"},
             {
                 "estado": "CONFIRMADA",
-                "socios": simulacion.clientes,
+                "clientes": simulacion.clientes,
                 "cuentas": simulacion.cuentas,
                 "totalCuentas": str(simulacion.total_cuentas),
                 "totalDebito": str(simulacion.total_deudor),

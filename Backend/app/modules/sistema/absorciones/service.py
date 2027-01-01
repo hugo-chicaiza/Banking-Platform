@@ -259,7 +259,7 @@ def calcular(conn: Connection, id_absorcion: int, *, soltar: bool = True) -> Sim
             raise problema(
                 422,
                 "ALTA_MANUAL",
-                "La entidad exige archivos para activar un socio: regístrelo antes "
+                "La entidad exige archivos para activar un cliente: regístrelo antes "
                 "en Clientes.",
             )
 
