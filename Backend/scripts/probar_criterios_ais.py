@@ -523,9 +523,10 @@ def cierre_del_mes(informe: Informe) -> None:
         None,
     )
     if mes is None:
-        informe.aviso(984, "no hay un mes abierto en las dos cooperativas")
+        informe.fallo(984, "no hay un mes abierto en las dos cooperativas")
         return
     antes = _negocio(A)
+    fallos = informe.fallos
     with _en(B), get_engine("cooperativa").connect() as conn:
         # Los días se dan por cerrados: el cierre diario ya se prueba en #1001
         with conn.begin():
@@ -549,7 +550,7 @@ def cierre_del_mes(informe: Informe) -> None:
         except HTTPException as exc:
             detalle: Any = exc.detail
             bloqueos = [b.split(":")[0] for b in detalle.get("bloqueos", [])]
-            informe.aviso(
+            informe.fallo(
                 984,
                 f"B no cerró el mes: {detalle.get('code')} {', '.join(bloqueos)}",
             )
@@ -560,7 +561,7 @@ def cierre_del_mes(informe: Informe) -> None:
         informe.fallo(984, "el mes de B no quedó cerrado")
     elif _estado_del_mes(A, mes) != "ABIERTO":
         informe.fallo(984, "cerrar el mes de B cerró el de A")
-    else:
+    elif informe.fallos == fallos:
         informe.ok(984, f"B cerró {mes.id} y ese mes de A sigue abierto")
 
 
@@ -690,6 +691,19 @@ def _sin_verificar_pin(
     return sesion
 
 
+def _denegados_atm(de: int) -> int:
+    """Rechazos de movimientos ATM en la bitácora de una cooperativa."""
+    with _en(de), get_engine("seguridad").connect() as conn:
+        return conn.execute(
+            text(
+                "SELECT COUNT(*) FROM Auditoria.Auditoria WHERE IdEntidad = :e "
+                "AND NombreAccion = 'ACCESO_DENEGADO' "
+                "AND Descripcion LIKE '401 GET %/atm/movimientos %'"
+            ),
+            {"e": de},
+        ).scalar_one()
+
+
 def cajero(pedir: Pedir, informe: Informe) -> None:
     """#989: un terminal de A no lee ni mueve la cuenta de B."""
     propia, _ = _una_cuenta(A)
@@ -728,17 +742,23 @@ def cajero(pedir: Pedir, informe: Informe) -> None:
             movimientos = {"params": {"idCuenta": ajena}}
             control = desde(B, B, "GET", "movimientos", **movimientos)
             if control.status_code != 200 or not control.json():
-                informe.aviso(989, f"control: B no ve los suyos: {_codigo(control)}")
+                informe.fallo(989, f"control: B no ve los suyos: {_codigo(control)}")
                 return
-            _esperar_avisos(B)
-            antes = huellas(B)
             fallos = informe.fallos
-            vista = desde(A, A, "GET", "movimientos", **movimientos)
-            if vista.status_code < 400 and vista.json():
-                informe.fallo(989, "el terminal de A lee movimientos de B")
+            # Antes de la foto de B: la sesión es suya y el rechazo va a su bitácora
+            denegados = _denegados_atm(B)
             cruzada = desde(A, B, "GET", "movimientos", **movimientos)
             if cruzada.status_code != 401:
                 informe.fallo(989, f"terminal de A con sesión de B: {_codigo(cruzada)}")
+            elif _denegados_atm(B) != denegados + 1:
+                informe.fallo(989, "el rechazo no quedó en la bitácora de B")
+            _esperar_avisos(B)
+            antes = huellas(B)
+            vista = desde(A, A, "GET", "movimientos", **movimientos)
+            if vista.status_code != 200:
+                informe.fallo(989, f"movimientos de A sobre B: {_codigo(vista)}")
+            elif vista.json():
+                informe.fallo(989, "el terminal de A lee movimientos de B")
             operaciones = (
                 (
                     "consulta-saldo",
@@ -767,7 +787,7 @@ def cajero(pedir: Pedir, informe: Informe) -> None:
                 if respuesta.status_code < 400:
                     informe.fallo(989, f"{ruta} de A sobre B: {_codigo(respuesta)}")
                 elif _codigo(respuesta).split()[-1] not in _SIN_RECURSO:
-                    informe.aviso(
+                    informe.fallo(
                         989, f"{ruta} rechazada por otra causa: {_codigo(respuesta)}"
                     )
                 else:
