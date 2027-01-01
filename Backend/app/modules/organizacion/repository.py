@@ -7,6 +7,7 @@ la petición.
 import json
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import (
     Connection,
     column,
@@ -24,6 +25,10 @@ from app.core.database.entidad import id_actual as id_entidad_actual
 from app.modules.catalogos import vigencia_ubicaciones, vigencias
 
 
+class CorteOcupado(HTTPException):
+    """Solo el timeout inmediato de sp_getapplock."""
+
+
 def bloquear_corte_asignaciones(conn: Connection) -> None:
     """Serializa las asignaciones y bajas durante el corte, sin esperar con otros locks."""
     resultado = conn.scalar(
@@ -36,9 +41,12 @@ def bloquear_corte_asignaciones(conn: Connection) -> None:
     """)
     )
     if resultado is None or resultado < 0:
-        raise problema(
+        error = problema(
             409, "ASIGNACIONES_CAJA_OCUPADAS", "Hay un cambio concurrente de agencias."
         )
+        if resultado == -1:
+            raise CorteOcupado(error.status_code, error.detail)
+        raise error
 
 
 _COLUMNAS_ENTIDAD = {
