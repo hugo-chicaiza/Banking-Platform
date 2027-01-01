@@ -50,7 +50,7 @@ from app.modules.atm.service import AccesoATMValidado
 from app.modules.auditoria import integridad
 from app.modules.auth import eventos_proveedor
 from app.modules.contabilidad import cierre_diario_repository as diario
-from app.modules.contabilidad import cierre_mensual
+from app.modules.contabilidad import cierre_mensual, verificacion_saldos
 from app.modules.contabilidad import cierre_mensual_repository as mensual
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
@@ -516,7 +516,16 @@ def _eventos_simulados(desde: datetime) -> list[dict[str, Any]]:
     ]
 
 
-def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
+def _descuadres(de: int) -> set[tuple[int, Decimal]]:
+    """(cuenta contable, saldo guardado menos sus líneas), con la regla de la tarea."""
+    with _en(de), get_engine("cooperativa").connect() as conn, conn.begin():
+        _, diferencias = verificacion_saldos.comparar(conn)
+    return {(d.id_cuenta, d.diferencia) for d in diferencias}
+
+
+def tareas_de_a(
+    informe: Informe, corridas: list[str], heredados: set[tuple[int, Decimal]]
+) -> None:
     """#1000: cada tarea corrida para A deja las filas de B como estaban."""
     registrada = next(e for e in entidad.registro() if e.id == A)
     _activar_devengo()
@@ -535,6 +544,21 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
                 nueva = _ultima(A, codigo, previa)
                 if nueva is not None and nueva[1] == "Exitoso":
                     corridas.append(codigo)
+                elif (
+                    codigo == "CON_VERIFICAR_SALDOS"
+                    and nueva is not None
+                    and nueva[1] == "Parcial"
+                    and heredados
+                    and _descuadres(A) == heredados
+                ):
+                    # La tarea hace su trabajo: el descuadre es de los datos de la copia
+                    corridas.append(codigo)
+                    informe.aviso(
+                        1000,
+                        f"en la copia, {len(heredados)} cuentas contables de A ya "
+                        "tenían saldo distinto de sus líneas antes de estos criterios; "
+                        "la tarea las detecta y queda Parcial",
+                    )
                 else:
                     sin_correr.append(f"{codigo} ({nueva[1] if nueva else 'sin fila'})")
             except TareaRechazada:
@@ -556,6 +580,9 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
             informe.fallo(1000, f"{codigo} de A cambió {', '.join(tablas[:10])} de B")
         antes = despues
     eventos_proveedor.leer = leer
+    # B es toda sintética: sus saldos salen solo de operaciones reales
+    if de_b := _descuadres(B):
+        informe.fallo(1000, f"{len(de_b)} cuentas contables de B no cuadran")
     if not cambian:
         informe.ok(
             1000,
@@ -1066,6 +1093,8 @@ def _correr() -> int:
     asegurar_operador_de_b()
     informe = Informe()
     corridas: list[str] = []
+    # Antes de que estos criterios escriban nada
+    heredados = _descuadres(A)
     partes: tuple[tuple[int, Callable[[], Any]], ...] = (
         (985, lambda: conciliacion(informe)),
         (993, lambda: objetos_sql(informe)),
@@ -1077,7 +1106,7 @@ def _correr() -> int:
         (993, lambda: _invocar_objetos(informe)),
         (997, lambda: paralelo(informe)),
         (984, lambda: numeracion_de_asientos(informe)),
-        (1000, lambda: tareas_de_a(informe, corridas)),
+        (1000, lambda: tareas_de_a(informe, corridas, heredados)),
         (999, lambda: fallo_de_tarea(informe, corridas)),
         (1008, lambda: bitacora(informe)),
         # Deja un día de B cerrado, que la cartera necesita como corte
