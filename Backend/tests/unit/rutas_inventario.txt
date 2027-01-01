@@ -480,6 +480,12 @@ entidad POST /api/v1/organizacion/entidad/operacion-terceros
 entidad GET /api/v1/organizacion/entidad/segmentos
 entidad POST /api/v1/organizacion/entidad/segmentos
 entidad GET /api/v1/organizacion/gobierno
+entidad GET /api/v1/organizacion/gobierno/comites
+entidad POST /api/v1/organizacion/gobierno/comites
+entidad POST /api/v1/organizacion/gobierno/comites/{id_comite}/integrantes
+entidad POST /api/v1/organizacion/gobierno/integrantes/{id_integrante}/anulacion
+entidad POST /api/v1/organizacion/gobierno/integrantes/{id_integrante}/cese
+entidad GET /api/v1/organizacion/gobierno/personal
 entidad POST /api/v1/organizacion/gobierno/organos
 entidad POST /api/v1/organizacion/gobierno/miembros
 entidad POST /api/v1/organizacion/gobierno/miembros/{id_miembro}/registro
