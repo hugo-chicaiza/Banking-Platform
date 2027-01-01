@@ -907,7 +907,7 @@ def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
         or "seg:directorio:sincronizar" not in actor.permisos
     ):
         raise problema(403, "SIN_PERMISO", "Falta permiso de sincronización.")
-    return sincronizar()
+    return sincronizar(actor.sujeto)
 
 
 @router_usuarios.get("/acceso/politica", operation_id="SEG011Politica")

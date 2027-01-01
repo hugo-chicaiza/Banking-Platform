@@ -141,6 +141,8 @@ def test_movimiento_aprobado(entorno, datos, caplog):
             assert d.sincronizar().modificados == 1
         evento = cast(Mock, d.audit.registrar_en_transaccion).call_args.args[1]
         assert evento.correlacion == "traza-exito"
+        assert (evento.usuario, evento.sujeto) == (None, "sys")
+        assert evento.cambios["solicitante"] == 1 and evento.cambios["aprobador"] == 2
         assert "entidad=1 solicitud=20 resultado=Exitoso" in caplog.text
     assert (
         cast(Mock, d.audit.registrar_en_transaccion)
@@ -158,7 +160,7 @@ def test_trazas_independientes_fuera_de_peticion(entorno, monkeypatch):
     _, conn = entorno
     token = trace_id_actual.set(SIN_TRAZA)
     try:
-        d._finalizar(conn, 7, 19, "Baja")
+        d._finalizar(conn, 7, 19, "Baja", d._Autoria(1, 2))
         baja = cast(Mock, d.audit.registrar_en_transaccion).call_args.args[1]
         assert trace_id_actual.get() == SIN_TRAZA
         monkeypatch.setattr(d, "_pendientes", lambda: [20])
@@ -175,6 +177,49 @@ def test_trazas_independientes_fuera_de_peticion(entorno, monkeypatch):
         assert len(ids) == 3 and not ids.intersection({None, SIN_TRAZA})
     finally:
         trace_id_actual.reset(token)
+
+
+def test_la_baja_la_ejecuta_quien_aprueba(entorno):
+    _, conn = entorno
+    conn.execute.return_value.rowcount = 1
+    conn.execute.return_value.first.return_value = SimpleNamespace(
+        IdInternoSolicitante=1, IdInternoResolutor=2
+    )
+    destino = d.Movimiento.model_validate(BAJA).objetivo()
+    d.Directorio().aplicar(conn, destino, BAJA, "1", 20)
+    evento = cast(Mock, d.audit.registrar_en_transaccion).call_args.args[1]
+    assert (evento.usuario, evento.sujeto) == (2, None)
+    assert evento.cambios == {
+        "solicitud": 20,
+        "accion": "Baja",
+        "solicitante": 1,
+        "aprobador": 2,
+    }
+
+
+@pytest.mark.parametrize("ejecutor", [None, "user_admin"])
+def test_fallo_de_sincronizacion_identifica_al_ejecutor(entorno, monkeypatch, ejecutor):
+    monkeypatch.setattr(d, "_pendientes", lambda: [20])
+    recibido = Mock(side_effect=ValueError)
+    monkeypatch.setattr(d, "_sincronizar", recibido)
+    registro = Mock()
+    monkeypatch.setattr(d.audit, "registrar", registro)
+    assert (d.sincronizar(ejecutor) if ejecutor else d.sincronizar()).errores == 1
+    recibido.assert_called_once_with(20, ejecutor or "sys")
+    assert registro.call_args.args[0].sujeto == (ejecutor or "sys")
+
+
+def test_sincronizacion_manual_identifica_a_la_persona(monkeypatch):
+    from app.modules.aprobaciones import router
+    from app.modules.auth.router import sincronizar_directorio
+
+    permiso = ("seg:directorio:sincronizar",)
+    actor = _actor_directorio(1, permisos=permiso)
+    monkeypatch.setattr(router, "actual", lambda _: actor)
+    sync = Mock()
+    monkeypatch.setattr(d, "sincronizar", sync)
+    sincronizar_directorio(MagicMock(permisos=permiso))
+    sync.assert_called_once_with("1")
 
 
 def test_sin_comprobante_no_sincroniza(entorno):
@@ -469,7 +514,11 @@ def test_cambio_concurrente_impide_sincronizar(entorno):
         }
     )
     decision = SimpleNamespace(
-        Contenido=prueba.texto, HashContenido=prueba.huella, IdObjetivo=destino.id
+        Contenido=prueba.texto,
+        HashContenido=prueba.huella,
+        IdObjetivo=destino.id,
+        IdInternoSolicitante=8,
+        IdInternoResolutor=9,
     )
     lectura.side_effect = [decision, (*inicial[:2], "ASESOR", *inicial[3:])]
     with pytest.raises(HTTPException) as exc:
