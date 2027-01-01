@@ -604,6 +604,27 @@ def _no_revocada(valida: SesionValida) -> SesionValida | None:
     return valida
 
 
+def _recordar_cierre(sid: str) -> None:
+    """Un bloqueo o una baja debe decir "revocada" y no "duración máxima". El acceso ya
+    está denegado: si la base falla solo cambia el motivo."""
+    if motivo_revocacion(sid) is not None:
+        return
+    try:
+        with get_engine("seguridad").connect() as conn:
+            cerrada = conn.scalar(
+                text("""
+                    SELECT 1 FROM Seguridad.SesionInvalidada WHERE HuellaSesion=:huella
+                      AND Motivo='Administrador' AND ExpiraUTC>SYSUTCDATETIME()
+                """),
+                {"huella": hashlib.sha256(sid.encode()).digest()},
+            )
+    except SQLAlchemyError as exc:
+        logger.warning("auth: sin motivo de cierre tipo=%s", type(exc).__name__)
+        return
+    if cerrada == 1:
+        revocar_sesion_local(sid)
+
+
 def sesion_invalidada(sid: str, *, conexion: Connection | None = None) -> bool:
     """Verifica revocaciones emitidas por otra instancia del backend."""
     consulta = text("""
@@ -637,6 +658,7 @@ def _personal(
         if ingreso is None
         else verificar(usuario, sellada, ingreso, decision=decision)
     ):
+        _recordar_cierre(usuario.id_sesion)
         return None
     return _no_revocada(SesionValida(usuario, nueva, decision.solicitud))
 

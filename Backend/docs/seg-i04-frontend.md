@@ -32,6 +32,29 @@ Solo con la identidad verificada en el canje, un ingreso de los últimos cinco m
 
 No se avisa antes del segundo factor: Hosted AuthKit no documenta un punto de control entre la contraseña y el TOTP, y hacerlo confirmaría a quien solo tiene la contraseña que es correcta.
 
+### Qué recibe un usuario bloqueado
+
+Sin cambios de rutas ni de esquemas. El aviso de `BLOQUEO_TEMPORAL` puede llegar en el mismo ingreso que sigue a los fallos, sin esperar a la tarea.
+
+Con una sesión abierta, la petición siguiente a un bloqueo o una baja devuelve 401 y borra la cookie. `code` es `SESION_REVOCADA`. Antes podía llegar `SESION_EXPIRADA` tras una baja o un bloqueo por intentos.
+
+Una pantalla sin peticiones no se entera hasta la siguiente. Con actividad, el cliente renueva la sesión cada dos minutos (`RENOVAR_TRAS_MS`), y ese es el tiempo que se percibe. Ninguna operación se acepta mientras tanto. Para mostrarlo antes, revisar accesos con `GET /api/v1/auth/me` cuando haya actividad y hayan pasado 30 s desde la última revisión. No usar un temporizador sin actividad: cada petición cuenta como actividad e impediría el cierre por inactividad.
+
+## Integración en Usuarios
+
+No hay un módulo de directorio aparte. Todo está en `/api/v1/usuarios` y la aprobación en `/api/v1/aprobaciones`.
+
+| Necesidad | Ruta |
+|---|---|
+| Listar y buscar personal | `GET /usuarios`, `POST /usuarios/busqueda` |
+| Ficha y estado de acceso | `GET /usuarios/{idUsuario}`, `GET /usuarios/{idUsuario}/acceso` |
+| Alta, cambio de roles o vigencia, baja laboral | `POST /usuarios/directorio/movimientos` |
+| Aplicar altas y cambios aprobados | `POST /usuarios/directorio/sincronizar` |
+| Bloquear, inactivar o reactivar | `PATCH /usuarios/{idUsuario}` |
+| Desbloqueo por intentos | `POST /usuarios/{idUsuario}/acceso/desbloquear` |
+
+`GET /seguridad/directorio-usuarios` es la consulta de auditoría, no el directorio corporativo. La baja laboral no se sustituye con `estado: "Inactivo"`: solo la baja impide la reactivación.
+
 ## DetalleUsuarioPage
 
 ### Expiración retroactiva y sincronización · #1070 #1071

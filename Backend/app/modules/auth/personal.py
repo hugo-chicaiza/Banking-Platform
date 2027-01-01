@@ -112,6 +112,20 @@ class DecisionMfa:
     solicitud: int | None = None
 
 
+def _bloqueado_al_ingresar(u: Usuario, inicio: int) -> bool:
+    """Solo en el callback: una petición con sesión no consulta los eventos de WorkOS."""
+    from app.modules.auth.acceso_personal import vigente
+    from app.modules.auth.control_personal import anotar_bloqueo, en_callback
+    from app.modules.auth.fallos_personal import comprobar_ingreso
+
+    if not en_callback() or not comprobar_ingreso(u.id_usuario) or vigente(u, inicio):
+        return False
+    # Hasta aquí todo lo demás era válido. El corte lo puso este mismo bloqueo, así que
+    # el aviso se consulta con la hora actual y no con la del ingreso.
+    anotar_bloqueo(u, int(time.time()) + 1)
+    return True
+
+
 def verificar(
     u: Usuario,
     sellada: str,
@@ -141,7 +155,7 @@ def verificar(
             if not permite(u, inicio, sellada, ingreso, token, decision):
                 return False
         if vigente(u, inicio):
-            return True
+            return not _bloqueado_al_ingresar(u, inicio)
         if u.id_organizacion and time.time() - inicio <= 300:
             from app.modules.auth.control_personal import acreditar, anotar_bloqueo
 
