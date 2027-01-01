@@ -36,7 +36,12 @@ from app.core.database.entidad import id_actual
 from app.core.pdf.documento import DocumentoPdf
 from app.core.pdf.institucion import institucion_actual
 from app.core.security.auth import Usuario
-from app.core.security.operador import auditar, exigir_agencia, exigir_id_interno
+from app.core.security.operador import (
+    agencia_de_lectura_de_cuentas,
+    auditar,
+    exigir_agencia,
+    exigir_id_interno,
+)
 from app.modules.cuentas import aportes_repository as repo
 from app.modules.verificacion import codigos
 from app.modules.verificacion.contratos import Campo, Contenido
@@ -315,7 +320,14 @@ def redimir(conn: Connection, id_cuenta: int, causa: str, id_transaccion: int) -
 def listar(
     conn: Connection, usuario: Usuario, id_cuenta: int
 ) -> list[CertificadoAportacion]:
-    repo.cuenta(conn, id_cuenta, exigir_agencia(usuario))
+    repo.cuenta(
+        conn,
+        id_cuenta,
+        # None: el cajero consulta el libro de cualquier agencia
+        agencia_de_lectura_de_cuentas(usuario, None)
+        if "CAJERO" in usuario.roles
+        else exigir_agencia(usuario),
+    )
     entidad = id_actual()
     filas = (
         conn.execute(

@@ -74,6 +74,17 @@ def agencia_de_consulta(usuario: Usuario, pedida: str | None) -> str | None:
     return exigir_agencia_autorizada(usuario, seleccion)
 
 
+def agencia_de_lectura_de_cuentas(usuario: Usuario, pedida: str | None) -> str | None:
+    """El cajero consulta las cuentas de toda su cooperativa; los demás, como siempre.
+
+    Solo para lecturas: operar sigue limitado por agencia y jornada.
+    """
+    if "CAJERO" in usuario.roles:
+        exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+        return pedida
+    return agencia_de_consulta(usuario, pedida)
+
+
 # E0-05 B: montos que el evento lleva en `cambios`, leídos del mismo registro al que
 # apunta y dentro de la misma transacción (coinciden con lo guardado). Solo montos,
 # saldos y roles; sin números de cuenta ni datos del cliente.
