@@ -5,8 +5,6 @@ import re
 import threading
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,7 +15,6 @@ from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 from workos.exceptions import BaseRequestException
 
-from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.database import entidad
 from app.core.database.db import get_engine
@@ -354,12 +351,6 @@ def recibir() -> Conteo:
     return _registrar("SEG_EVENTOS_PERSONAL")
 
 
-# Tiempo total que un ingreso espera por Events API: páginas, membresías y SQL incluidos.
-# Los límites de cada petición no lo acotan, porque se suman.
-LIMITE_INGRESO = 10.0
-_consultas = ThreadPoolExecutor(max_workers=8, thread_name_prefix="eventos-ingreso")
-
-
 @en_traza_vigente()
 def comprobar_ingreso(usuario: str) -> bool:
     """Cuenta los fallos del titular que la tarea aún no procesó. True si hubo alguno.
@@ -367,34 +358,7 @@ def comprobar_ingreso(usuario: str) -> bool:
     Sin esto, quien acierta antes de la siguiente pasada entra y su ingreso pone el
     contador a cero. Solo abre SQL si hay fallos del titular. Si WorkOS no responde, el
     ingreso se decide con lo ya registrado y queda constancia en el log técnico.
-
-    Pasado LIMITE_INGRESO lanza 503 y no se ingresa: aceptar sin el resultado dejaría
-    fallos sin contar. La consulta ya empezada termina aparte y cuenta en el reintento.
     """
-    consulta = _consultas.submit(
-        # La entidad y la traza de la petición
-        copy_context().run,
-        _registrar,
-        "SEG_EVENTOS_INGRESO",
-        usuario,
-        paginas=10,
-        espera=3,
+    return (
+        _registrar("SEG_EVENTOS_INGRESO", usuario, paginas=10, espera=3).modificados > 0
     )
-    try:
-        return consulta.result(timeout=LIMITE_INGRESO).modificados > 0
-    except TimeoutError:
-        consulta.cancel()
-        actual = entidad.actual()
-        log_evento(
-            _logger,
-            "SEG_EVENTOS_INGRESO",
-            entidad=actual.id if actual else None,
-            nivel=logging.WARNING,
-            errores=1,
-            causa="LIMITE_TOTAL_AGOTADO",
-        )
-        raise problema(
-            503,
-            "AUTENTICACION_NO_DISPONIBLE",
-            "No se pudo completar el ingreso. Intente nuevamente.",
-        ) from None

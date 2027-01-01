@@ -28,11 +28,9 @@ Una cuenta bloqueada se rechaza en la petición siguiente a la confirmación en 
 | El titular completa el ingreso con fallos sin procesar | El callback, antes de crear la cookie | La de publicación del evento en WorkOS |
 | Fallos sin un ingreso posterior, con otra sesión abierta | `SEG_INACTIVAR_PERSONAL` | Hasta 60 s más lo que dure el ciclo completo de tareas |
 
-El callback lee como máximo diez páginas de la ventana de 30 minutos, con 3 s por petición y 10 s en total (`LIMITE_INGRESO`), y solo abre SQL si hay fallos del titular. Si WorkOS no responde decide con lo ya registrado y deja `SEG_EVENTOS_INGRESO` con su `causa`. Requiere `WORKOS_EVENTOS_PERSONAL=true`.
+El callback lee como máximo diez páginas de la ventana de 30 minutos, con 3 s por petición, y solo abre SQL si hay fallos del titular. Si WorkOS no responde decide con lo ya registrado y deja `SEG_EVENTOS_INGRESO` con su `causa`. Requiere `WORKOS_EVENTOS_PERSONAL=true`.
 
 **Limitación por publicación tardía.** [Events API](https://workos.com/docs/reference/events/list) no documenta cuánto tarda en publicar un evento ni lo garantiza. Un fallo que aún no está publicado cuando el titular completa el ingreso no se puede contar en ese momento. El ingreso se acepta, fija `IngresoPersonalUTC` y la tarea registra después ese fallo como `Intento`, sin sumarlo ni bloquear, porque es anterior al ingreso. Un evento publicado más de 30 minutos después queda fuera de la ventana y no se registra. Medir en QA la diferencia entre `OrigenUTC` y `CreadoUTC` de `Seguridad.EventoPersonal`, que incluye la espera de la tarea. Una decisión síncrona exigiría evaluar [AuthKit Actions](https://workos.com/docs/authkit/actions).
-
-**Límite total.** Los 10 s incluyen páginas, membresías y SQL. Si se agotan, el ingreso no continúa: vuelve a `/login` con `AUTENTICACION_NO_DISPONIBLE`, sin crear la sesión, y deja `causa=LIMITE_TOTAL_AGOTADO`. Así ningún ingreso se acepta con una consulta a medias. Lo que ya estaba en curso termina aparte y registra los fallos, que cuentan en el reintento. La espera en cola también suma: hay ocho consultas simultáneas por proceso. Si la causa se repite, revisar la latencia de WorkOS y el volumen de eventos antes de subir el límite.
 
 **Reintentos.** Cada evento cuenta una vez por entidad. La fila del titular se bloquea antes de buscar el evento y la clave de `EventoPersonal` es entidad y evento, así que la tarea y el ingreso pueden leer el mismo fallo a la vez. Una transacción revertida no deja conteo. Lo comprueba `test_reintentos_y_concurrencia_no_duplican_fallos`.
 
