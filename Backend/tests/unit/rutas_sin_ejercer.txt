@@ -124,6 +124,7 @@ POST /api/v1/creditos/{idCredito}/pagos/cancelacion/efectivo
 POST /api/v1/creditos/{idCredito}/refinanciaciones
 POST /api/v1/creditos/{idCredito}/refinanciaciones/cotizacion
 POST /api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/decision
+POST /api/v1/cuentas/{idCuenta}/aportes-automaticos
 POST /api/v1/cuentas/{idCuenta}/liquidacion-aportes/pago-ahorro
 POST /api/v1/organizacion/agencias
 POST /api/v1/organizacion/agencias/{id_agencia}/bovedas

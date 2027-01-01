@@ -18,6 +18,8 @@ TipoRestriccion = Literal[
     "SALDO_MAXIMO",
     "MAXIMO_CUENTAS_CLIENTE",
     "SIN_TRANSFERENCIAS_SALIDA",
+    "APORTE_MINIMO",
+    "ANTIGUEDAD_APORTES_DIAS",
 ]
 
 

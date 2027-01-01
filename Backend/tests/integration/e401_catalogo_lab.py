@@ -50,7 +50,7 @@ def _familias() -> list[Familia]:
         )
         for f in datos
     ]
-    assert len(familias) == len({f.codigo for f in familias}) == 34
+    assert len(familias) == len({f.codigo for f in familias}) == 35
     return familias
 
 
@@ -348,4 +348,4 @@ def probar_catalogo(
         engine, deposito, versiones[deposito.codigo], anterior, dia_anterior, modelo
     )
     _probar_asiento(engine, deposito, version_nueva, siguiente, dia_siguiente, modelo)
-    print("34 familias, transición v1/v2, saldos, idempotencia y rollback: OK")
+    print("35 familias, transición v1/v2, saldos, idempotencia y rollback: OK")

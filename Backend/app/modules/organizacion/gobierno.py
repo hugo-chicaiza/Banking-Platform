@@ -38,6 +38,7 @@ from app.core.security.operador import auditar, exigir_id_interno
 from app.modules.organizacion import gobierno_reglas as reglas
 from app.modules.organizacion import socios
 from app.modules.parametros.service import hoy
+from app.modules.productos import requisitos_aportes
 
 _T_ORGANO = "Organizacion.OrganoGobierno"
 _T_MIEMBRO = "Organizacion.MiembroGobierno"
@@ -1433,6 +1434,9 @@ def registrar_miembro(
             _exigir_plaza_libre(_solo(miembros), nuevo)
         else:
             _exigir_sin_secretaria(conn, nuevo)
+            requisitos_aportes.exigir_para_cargo(
+                conn, nuevo.id_cliente, nuevo.cargo, hoy()
+            )
             nuevo, vencidos, avisos = _habilitar(miembros, organos, nuevo)
         id_ = _insertar(conn, nuevo, usuario, ReferenciaActa=datos.referencia_acta)
         for m in vencidos:
@@ -1495,6 +1499,9 @@ def anotar_registro(
         else:
             _exigir_principal(miembros, antes)
             _exigir_sin_secretaria(conn, antes)
+            requisitos_aportes.exigir_para_cargo(
+                conn, antes.id_cliente, antes.cargo, hoy()
+            )
             nuevo, vencidos, avisos = _habilitar(
                 miembros,
                 organos,
