@@ -1236,6 +1236,29 @@ def test_bloquear_usuario_vinculado(client, base, workos):
     assert ("revoke_session", "session_b") not in workos.llamadas
 
 
+def test_bloquear_cierra_las_sesiones_antes_de_registrar_el_evento(
+    client, workos, monkeypatch
+):
+    """El evento guarda las huellas dentro de la transacción; si va antes, la
+    revocación, que usa otra conexión, espera para siempre a esa transacción."""
+    from app.modules.auth import acceso_personal
+
+    registrar = acceso_personal.evento
+
+    def anotar(*args, **kwargs):
+        workos.llamadas.append(("evento", args[2]))
+        return registrar(*args, **kwargs)
+
+    monkeypatch.setattr(acceso_personal, "evento", anotar)
+
+    r = client.patch(f"{BASE}/2", json={"estado": "Bloqueado", "motivo": "Fraude"})
+
+    assert r.status_code == 200
+    assert workos.llamadas.index(
+        ("revoke_session", "session_a")
+    ) < workos.llamadas.index(("evento", "Bloqueado"))
+
+
 def test_desactivar_usuario_vinculado_cierra_sus_sesiones(client, workos):
     auth._revocadas.clear()
 

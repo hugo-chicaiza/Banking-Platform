@@ -159,13 +159,27 @@ def vincular(conn: Connection, id_workos: str, email: str) -> bool:
 
 
 def invitado_para_ingreso(conn: Connection, id_workos: str, email: str) -> int | None:
+    """Corre en cada ingreso. Primero sin bloquear: la lectura con UPDLOCK espera a
+    cualquier cambio de usuarios en curso y detendría también a quien no tiene
+    invitación pendiente."""
+    params = {"id_workos": id_workos, "email": email}
+    hay = conn.scalar(
+        text("""
+            SELECT UsuarioID FROM Organizacion.Usuarios
+            WHERE Email=:email AND Estado='Invitado' AND AgenciaID BETWEEN 1 AND 999
+              AND (KeyUsuario IS NULL OR KeyUsuario=:id_workos)
+        """),
+        params,
+    )
+    if hay is None:
+        return None
     return conn.scalar(
         text("""
             SELECT UsuarioID FROM Organizacion.Usuarios WITH (UPDLOCK,HOLDLOCK)
             WHERE Email=:email AND Estado='Invitado' AND AgenciaID BETWEEN 1 AND 999
               AND (KeyUsuario IS NULL OR KeyUsuario=:id_workos)
         """),
-        {"id_workos": id_workos, "email": email},
+        params,
     )
 
 
