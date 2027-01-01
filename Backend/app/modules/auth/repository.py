@@ -97,6 +97,27 @@ def cambio_roles_en_recuperacion(
     )
 
 
+def solicitud_pendiente(
+    conn: Connection, organizacion: str, tipo: str, objetivo: str
+) -> bool:
+    """Otra solicitud sin decidir sobre la misma persona, con otro tipo de objetivo.
+
+    La cola ya impide repetirla dentro del mismo tipo.
+    """
+    return (
+        conn.scalar(
+            text("""
+            SELECT TOP (1) 1
+            FROM Seguridad.SolicitudAprobacion WITH (UPDLOCK, HOLDLOCK)
+            WHERE IdOrganizacion=:org AND TipoObjetivo=:tipo AND IdObjetivo=:id
+              AND Estado='Pendiente'
+        """),
+            {"org": organizacion, "tipo": tipo, "id": objetivo},
+        )
+        == 1
+    )
+
+
 def bloquear_cambios_administrativos(conn: Connection) -> bool:
     resultado = conn.scalar(
         text(f"""

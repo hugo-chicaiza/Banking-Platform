@@ -87,11 +87,28 @@ def test_quien_no_es_administrador_no_solicita(client, cola):
     assert cola.llamadas == []
 
 
-def test_quitar_administrador_y_otros_roles_siguen_directos(client, base, cola):
-    assert client.put(f"{BASE}/2/roles", json={"rol": "CONTADOR"}).status_code == 200
-    assert base.usuarios[2]["RolesWorkOS"] == "CONTADOR"
-    assert client.post(BASE, json=NUEVO).status_code == 201
-    assert cola.llamadas == []
+@pytest.mark.parametrize("previos", ["CAJERO,ADMIN", "CAJERO"])
+def test_quitar_administrador_y_otros_roles_se_aprueban_por_el_directorio(
+    client, base, cola, previos
+):
+    base.usuarios[2]["RolesWorkOS"] = previos
+    r = client.put(f"{BASE}/2/roles", json={"roles": ["CONTADOR"]})
+
+    assert r.status_code == 202, r.text
+    assert [llamada[1] for llamada in cola.llamadas] == ["SEG-DIRECTORIO"]
+    assert base.usuarios[2]["RolesWorkOS"] == previos
+
+
+def test_quien_opera_en_caja_no_propone_roles_ordinarios(client, cola):
+    from app.modules.auth.directorio import OPERACION_DIRECTORIO, PERMISO
+
+    mixto = Actor(
+        "user_1", "org_1", "QA", 1, ("ADMIN", "CAJERO"), frozenset({PERMISO}), ()
+    )
+    with pytest.raises(HTTPException, match="SIN_PERMISO"):
+        servicio.Servicio.puede_solicitar(
+            mixto, OPERACION_DIRECTORIO, Objetivo("Directorio", "2", None)
+        )
 
 
 def test_copia_local_administrador_no_lo_restaura_en_el_proveedor(
@@ -142,6 +159,7 @@ def test_la_persona_afectada_no_aprueba():
 def test_la_solicitud_no_admite_otra_cosa_que_administrador(monkeypatch):
     fila = {"RolesWorkOS": "CAJERO", "KeyUsuario": "k", "Estado": "Activo"}
     manejador = aprobacion_roles.CambioRoles(administrador=True)
+    monkeypatch.setattr(service, "get_organizacion_id", lambda: "org_1")
     monkeypatch.setattr(manejador, "_fila", lambda *_: fila)
     with pytest.raises(HTTPException, match="ROLES_DESINCRONIZADOS"):
         manejador.preparar(

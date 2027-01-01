@@ -8,9 +8,32 @@ Para habilitar la cola, aplique `202611240900_e104_roles_aprobacion.up.sql` medi
 
 Para habilitar el diario de correo, aplique `202611240901_e104_recuperacion_correo.up.sql` en SeguridadDB, confirme que `APR_RECUPERACION` se ejecuta y habilite `recuperar_correo`. El flujo cubre el correo de una cuenta ya vinculada. En ese modo el correo se envía en una solicitud separada. La cola recupera el resultado tomando como destino el correo confirmado en SQL y comprobando la respuesta vigente de WorkOS.
 
-Antes de habilitar el diario, aplique también `202611240902_e104_conciliacion_roles_invitacion.up.sql`. La misma tarea recupera roles directos de membresías ya vinculadas. Si una edición deja una invitación en estado ambiguo, conserva el trabajo pendiente y suspende el vínculo hasta verificar la invitación. Consulte el [contrato de frontend](e104-contrato-frontend.md).
+Antes de habilitar el diario, aplique también `202611240902_e104_conciliacion_roles_invitacion.up.sql`. La misma tarea recupera los roles directos de membresías ya vinculadas registrados antes de exigir aprobación en todo cambio; AUT-09 ya no crea trabajos nuevos. Si una edición deja una invitación en estado ambiguo, conserva el trabajo pendiente y suspende el vínculo hasta verificar la invitación. Consulte el [contrato de frontend](e104-contrato-frontend.md).
 
 Mientras la política está suspendida, se pausa la ejecución de solicitudes institucionales de roles. Se conservan el diario de conciliación y la protección de usuarios con un cambio aprobado en recuperación cuando sus opciones correspondientes están configuradas. Revisar cualquier solicitud `Aprobada` con su evidencia SQL y el estado de WorkOS antes de reanudar la cola o retirar esas opciones.
+
+## Cambio de comportamiento: todo cambio de roles requiere aprobación (#363, #1070)
+
+| | Antes | Ahora |
+|---|---|---|
+| `PUT /usuarios/{idUsuario}/roles` (AUT-09), roles no privilegiados o retiradas | 200, se aplicaba en la petición | 202 con `idSolicitud`; se aplica tras la aprobación de otra persona, en la siguiente ejecución de `SEG_DIRECTORIO_PERSONAL` (cada minuto) o al sincronizar manualmente |
+| Agregar un rol privilegiado con la política activa | 202, `SEG-USUARIO-ROLES` | Igual |
+| Otorgar `ADMIN` | 202, `SEG-ADMIN-ROL` | Igual |
+| Pedir los roles que ya tiene | 200 | Igual |
+| `POST /usuarios` (AUT-06, #362) | Según su política de altas | Igual |
+
+**Quién puede solicitar.** Los cambios que van por `SEG-DIRECTORIO` exigen `ADMIN` sin `CAJERO` ni `ASESOR` y `seg:directorio:solicitar`. Decide otro administrador con la misma condición y `seg:directorio:aprobar`. Otros roles adicionales, como `AUDITOR`, no lo impiden. Quien tenga `ADMIN` con `CAJERO` o `ASESOR`, o no tenga el permiso, recibe 403 en estos cambios. Conserva la solicitud de `ADMIN` y el bloqueo o la inactivación de usuarios.
+
+**Revocación urgente.** Bloquear o inactivar con `PATCH /usuarios/{idUsuario}` no pasa por la cola: aplica al instante, cierra las sesiones y no exige los permisos del directorio, aunque haya una solicitud de roles pendiente. También invalida un cambio aprobado que aún no se haya aplicado. Retirar un rol a quien debe seguir activo sí espera la aprobación: si urge, bloquear primero. La baja laboral mantiene su aprobación. Si hay un movimiento de directorio pendiente de la misma persona, antes se cancela o se rechaza; mientras tanto, bloquear o inactivar.
+
+**Antes de desplegar, por entidad:**
+
+- Al menos dos administradores que cumplan la condición anterior, con `seg:directorio:solicitar` y `seg:directorio:aprobar`. Con uno solo nadie puede decidir.
+- `SEG_POLITICA_ROLES` vigente. Sin ella, estos cambios responden 503 `POLITICA_ROLES_NO_CONFIGURADA`.
+- `SEG_DIRECTORIO_PERSONAL` activa.
+- Cliente que trate el 202 de `PUT /roles` como solicitud pendiente. Ver el [contrato](seg-i04-frontend.md#cambio-de-roles).
+
+No requiere migración.
 
 ## Asignación de cajeros
 

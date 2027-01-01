@@ -26,7 +26,7 @@ ALTA = {
 CAMBIO = {
     "accion": "Cambio",
     "usuario": 7,
-    "roles": ["ADMIN"],
+    "roles": ["ASESOR"],
     "soporte": True,
     "desde": "2026-12-01T00:00:00Z",
     "hasta": "2099-12-31T00:00:00Z",
@@ -60,6 +60,7 @@ def entorno(monkeypatch):
     monkeypatch.setattr(d, "get_engine", lambda _: motor)
     monkeypatch.setattr(d, "id_actual", lambda: 1)
     monkeypatch.setattr(d, "get_organizacion_id", lambda: "org_1")
+    monkeypatch.setattr(d.service, "get_organizacion_id", lambda: "org_1")
     monkeypatch.setattr(d.acceso_personal, "evento", MagicMock())
     monkeypatch.setattr(d.acceso_personal, "despachar", lambda: 0)
     monkeypatch.setattr(d.audit, "registrar_en_transaccion", MagicMock())
@@ -74,6 +75,7 @@ def entorno(monkeypatch):
         "_invitar",
         "impedir_edicion_durante_recuperacion",
         "comprobar_alta_disponible",
+        "_validar_ultimo_admin",
     ):
         monkeypatch.setattr(d.service, nombre, MagicMock())
     monkeypatch.setattr(d.service, "insertar_alta", lambda *_: 7)
@@ -427,7 +429,7 @@ def test_fotografia_de_directorio_y_version(entorno, datos):
         assert plan.despues["estado"] == "Inactivo" and plan.despues["roles"] == []
         assert plan.despues["finInmediato"] and plan.despues["revocarAgencias"]
     elif datos == CAMBIO:
-        assert plan.despues["soporte"] and plan.despues["roles"] == ["ADMIN"]
+        assert plan.despues["soporte"] and plan.despues["roles"] == ["ASESOR"]
     elif datos != ALTA:
         assert plan.antes["roles"] == plan.despues["roles"]
         assert plan.despues["desde"] is None and plan.despues["hasta"] is None
@@ -694,7 +696,7 @@ def test_rechaza_periodo_vencido_no_restrictivo(entorno, caso):
     if caso == "alta":
         datos = ALTA | {"hasta": EXPIRAR["hasta"]}
     if caso == "roles":
-        datos["roles"] = ["ADMIN"]
+        datos["roles"] = ["ASESOR"]
     fin = {"extension": datetime(2000, 1, 1), "igual": datetime(2001, 1, 2, 13)}.get(
         caso
     )
@@ -918,3 +920,187 @@ def test_fallo_de_lote_conserva_traza_y_entidad(entorno, monkeypatch, caplog, fa
         assert evento.id_registro == ("20" if fase == "movimiento" else None)
         assert f"entidad={entidad} " in caplog.text
     assert "privado" not in caplog.text + repr(registro.call_args_list)
+
+
+def _decidida(conn, datos, foto):
+    """Prepara el movimiento y deja su decisión independiente lista para sincronizar."""
+    lectura = conn.execute.return_value.one_or_none
+    lectura.side_effect = None
+    lectura.return_value = foto
+    conn.execute.return_value.rowcount = 1
+    destino = d.Movimiento.model_validate(datos).objetivo()
+    plan = d.Directorio().preparar(conn, destino, datos, date.today())
+    prueba = congelar(
+        {
+            "cambio": plan.contenido,
+            "version": plan.version,
+            "antes": plan.antes,
+            "despues": plan.despues,
+        }
+    )
+    assert d._completo(d.verificar(prueba.texto, prueba.huella))
+    lectura.side_effect = [
+        SimpleNamespace(
+            Contenido=prueba.texto,
+            HashContenido=prueba.huella,
+            SolicitadoPor="1",
+            ResueltoPor="2",
+            IdObjetivo=destino.id,
+            IdInternoSolicitante=1,
+            IdInternoResolutor=2,
+            IdEncargo=None,
+        ),
+        foto,
+    ]
+    return plan
+
+
+SOLO_ROLES = {"accion": "Cambio", "usuario": 7, "roles": ["ASESOR"]}
+
+
+def _vigencia_guardada(conn):
+    return next(
+        c.args[1]
+        for c in conn.execute.call_args_list
+        if "SET VigenteDesdeUTC=:d" in str(c.args[0])
+    )
+
+
+@pytest.mark.parametrize("soporte", [True, False])
+def test_cambio_solo_de_roles_conserva_la_vigencia(entorno, soporte):
+    from datetime import datetime
+
+    _, conn = entorno
+    desde, hasta = datetime(2026, 12, 1, 5, 0, 0, 123456), datetime(2099, 1, 1)
+    foto = ("user_7", "Activo", "CAJERO", 2, desde, hasta, soporte)
+    plan = _decidida(conn, SOLO_ROLES, foto)
+
+    for campo in ("desde", "hasta", "soporte", "estado", "agencia"):
+        assert plan.antes[campo] == plan.despues[campo]
+    assert plan.despues["roles"] == ["ASESOR"]
+    assert d._sincronizar(20)
+    guardada = _vigencia_guardada(conn)
+    assert (guardada["d"], guardada["h"], guardada["t"]) == (desde, hasta, int(soporte))
+
+
+@pytest.mark.parametrize(
+    "vigencia", [{"soporte": False}, {"hasta": None}, {"desde": None, "hasta": None}]
+)
+def test_vigencia_enviada_reemplaza_la_anterior(entorno, vigencia):
+    from datetime import datetime
+
+    _, conn = entorno
+    foto = ("user_7", "Activo", "CAJERO", 2, None, datetime(2099, 1, 1), False)
+    plan = _decidida(conn, SOLO_ROLES | vigencia, foto)
+
+    assert plan.antes["hasta"] is not None and plan.despues["hasta"] is None
+
+
+def test_vigencia_modificada_tras_solicitar_no_se_pisa(entorno):
+    from datetime import datetime
+
+    _, conn = entorno
+    foto = ("user_7", "Activo", "CAJERO", 2, None, datetime(2099, 1, 1), False)
+    _decidida(conn, SOLO_ROLES, foto)
+    lectura = conn.execute.return_value.one_or_none
+    decision = next(lectura.side_effect)
+    lectura.side_effect = [decision, (*foto[:5], datetime(2050, 1, 1), False)]
+
+    with pytest.raises(HTTPException) as error:
+        d._sincronizar(20)
+    assert d._motivo(error.value) == "SOLICITUD_DESACTUALIZADA"
+
+
+def _persona(monkeypatch, **campos):
+    fila = {
+        "UsuarioID": 7,
+        "Email": "x@example.com",
+        "Estado": "Invitado",
+        "RolesWorkOS": "CAJERO",
+        "AgenciaID": 2,
+        "KeyUsuario": None,
+        **campos,
+    }
+    monkeypatch.setattr(d.service, "_cargar", lambda *a, **kw: fila)
+    monkeypatch.setattr(d.repository, "actualizar_rol", Mock())
+    return fila, (
+        fila["KeyUsuario"],
+        fila["Estado"],
+        fila["RolesWorkOS"],
+        2,
+        None,
+        None,
+        False,
+    )
+
+
+@pytest.mark.parametrize("acepto", [None, "user_7"])
+def test_invitado_cambia_de_rol_solo_con_la_decision(entorno, monkeypatch, acepto):
+    _, conn = entorno
+    fila, foto = _persona(monkeypatch)
+    monkeypatch.setattr(d.service, "_resolver_sin_vinculo", lambda *_: acepto)
+    _decidida(conn, SOLO_ROLES, foto)
+    aplicar = cast(Mock, d.service._aplicar_rol_en_workos)
+    aplicar.assert_not_called()
+
+    assert d._sincronizar(20)
+    # Sin aceptar: se reemplaza la invitación. Ya aceptada: se actualiza la membresía
+    assert aplicar.call_args.args[:3] == (fila, acepto, ("ASESOR",))
+    cast(Mock, d.repository.actualizar_rol).assert_called_once_with(conn, 7, "ASESOR")
+
+
+def test_invitado_no_recibe_varios_roles(entorno, monkeypatch):
+    _, conn = entorno
+    _, foto = _persona(monkeypatch)
+    conn.execute.return_value.one_or_none.return_value = foto
+    datos = SOLO_ROLES | {"roles": ["ASESOR", "CAJERO"]}
+    destino = d.Movimiento.model_validate(datos).objetivo()
+
+    with pytest.raises(HTTPException) as error:
+        d.Directorio().preparar(conn, destino, datos, date.today())
+    assert d._motivo(error.value) == "USUARIO_PENDIENTE_DE_VINCULO"
+
+
+def test_vigencia_de_un_invitado_no_reenvia_la_invitacion(entorno, monkeypatch):
+    _, conn = entorno
+    _, foto = _persona(monkeypatch)
+    monkeypatch.setattr(d.service, "_resolver_sin_vinculo", lambda *_: None)
+    datos = SOLO_ROLES | {"roles": ["CAJERO"], "hasta": "2099-01-01T00:00:00Z"}
+    _decidida(conn, datos, foto)
+
+    assert d._sincronizar(20)
+    cast(Mock, d.service._aplicar_rol_en_workos).assert_not_called()
+
+
+def test_retirar_roles_a_un_usuario_inactivo(entorno, monkeypatch):
+    _, conn = entorno
+    _, foto = _persona(
+        monkeypatch, Estado="Inactivo", KeyUsuario="user_7", RolesWorkOS="ADMIN,CAJERO"
+    )
+    ultimo = Mock()
+    monkeypatch.setattr(d.service, "_validar_ultimo_admin", ultimo)
+    monkeypatch.setattr(d.service, "_exigir_administrador_en_proveedor", Mock())
+    _decidida(conn, SOLO_ROLES | {"roles": ["CAJERO"]}, foto)
+
+    assert d._sincronizar(20)
+    ultimo.assert_called_once()
+    espera = cast(Mock, d.service.impedir_edicion_durante_recuperacion)
+    assert espera.call_args.kwargs == {"quita_roles": True}
+
+
+def test_conservar_administrador_no_lo_restaura_en_el_proveedor(entorno, monkeypatch):
+    _, conn = entorno
+    _, foto = _persona(
+        monkeypatch, Estado="Activo", KeyUsuario="user_7", RolesWorkOS="ADMIN"
+    )
+    monkeypatch.setattr(
+        d.service,
+        "_membresia",
+        lambda _: SimpleNamespace(roles=[{"slug": "org-cajero"}], role=None),
+    )
+    _decidida(conn, SOLO_ROLES | {"roles": ["ADMIN", "AUDITOR"]}, foto)
+
+    with pytest.raises(HTTPException) as error:
+        d._sincronizar(20)
+    assert d._motivo(error.value) == "ROLES_DESINCRONIZADOS"
+    cast(Mock, d.service._aplicar_rol_en_workos).assert_not_called()
