@@ -14,6 +14,8 @@ from tests.integration.atm_http_scenarios import preparar_fallo_autenticacion
 from tests.integration.test_atm_transferencias_local import http  # noqa: F401 -- fixture con spies de escritores y SQL prohibido.
 from tests.unit.test_atm_api import api  # noqa: F401 -- RSA/credencial efimeras.
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 URL = "/api/v1/atm/retiros"
 BODY = {"idCuenta": 77, "monto": 150, "registroUnico": "A1B2C3D4E5F6"}
 

@@ -26,6 +26,8 @@ from app.modules.atm.service import AccesoATMValidado
 from app.modules.tarjetas import repository as tarjetas_repo
 from tests.pin_version import FECHA_PIN, VERSION_PIN
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 
 @pytest.fixture
 def lab(monkeypatch):
