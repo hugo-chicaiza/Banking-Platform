@@ -850,7 +850,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         raise problema(
             400,
             "FILTRO_REQUERIDO",
-            "Indica documento, nombre, teléfono, correo, estado o agencia para buscar.",
+            "Indica documento, nombre, teléfono, correo, número anterior, estado o agencia para buscar.",
         )
     campo, direccion = _orden_clientes(filtros.sort)
     filas, total = repository.consultar_clientes(
@@ -862,6 +862,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         id_agencia_registro=filtros.id_agencia_registro,
         tipo_cliente=filtros.tipo_cliente,
         estado=filtros.estado,
+        numero_anterior=filtros.numero_anterior,
         page=filtros.page,
         page_size=filtros.page_size,
         campo=campo,

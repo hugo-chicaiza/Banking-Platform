@@ -466,6 +466,7 @@ def consultar_clientes(
     campo: str = "IdCliente",
     direccion: str = "asc",
     solo_direcciones_activas: bool = False,
+    numero_anterior: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Consulta compartida por listado y detalle, con total aun fuera de página.
 
@@ -565,6 +566,10 @@ def consultar_clientes(
               AND (:agencia IS NULL OR IdAgenciaRegistro = :agencia)
               AND (:tipo_cliente IS NULL OR TipoCliente = :tipo_cliente)
               AND (:estado IS NULL OR Estado = :estado)
+              -- PAR-I09: el número que tenía en una entidad absorbida.
+              AND (:numero_anterior IS NULL
+                   OR IdCliente IN (SELECT IdCliente FROM Sistema.AbsorcionNumero
+                                    WHERE NumeroAnterior = :numero_anterior))
               -- Solo dígitos y por el final: el prefijo del país o el 0 no importan.
               AND (:telefono IS NULL
                    OR REPLACE(TRANSLATE(TelefonoCelular, '+-(). ', '      '), ' ', '')
@@ -600,6 +605,7 @@ def consultar_clientes(
             "agencia": id_agencia_registro,
             "tipo_cliente": tipo_cliente,
             "estado": estado,
+            "numero_anterior": numero_anterior,
             "campo": campo,
             "direccion": direccion,
             "offset": (page - 1) * page_size,
