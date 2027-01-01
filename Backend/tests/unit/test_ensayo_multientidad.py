@@ -816,6 +816,8 @@ def test_sembrar_dos_veces(tmp_path, monkeypatch, segunda, a_despues, esperado):
         (2, 4, 20, 1),
         (0, 5, 20, 1),
         (0, 4, 19, 2),
+        # Cada una viendo también los de la otra
+        (0, 4, 40, 2),
     ],
 )
 def test_datos_sinteticos_dos_veces(
@@ -829,10 +831,19 @@ def test_datos_sinteticos_dos_veces(
     vistas = iter([{"t": 4}, {"t": filas}])
     monkeypatch.setattr(f, "destinos", dict)
     monkeypatch.setattr(f, "particiones", lambda *_: next(vistas))
-    monkeypatch.setattr(f, "contar", lambda *a, **k: {"Clientes.Cliente": socios})
+    filtros = []
+
+    def contar(*_, donde):
+        filtros.append(donde)
+        return {"Clientes.Cliente": socios}
+
+    monkeypatch.setattr(f, "contar", contar)
     monkeypatch.setattr(f, "esperar_avisos", lambda: None)
     e.Ensayo.sinteticos_dos_veces(f)
     assert len(f.fallos) == esperado
+    # Solo los documentos del generador: otros «SINT…» de la copia no cuentan
+    assert [d.count("'SINT0000") for d in filtros] == [datos_sinteticos.SOCIOS] * 2
+    assert not any("LIKE" in d for d in filtros)
 
 
 @pytest.mark.parametrize(

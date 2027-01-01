@@ -1374,12 +1374,18 @@ class Ensayo:
             self.fallo(
                 f"datos sintéticos repetidos: cambian {', '.join(distintas[:20])}"
             )
+        # Solo los del generador: la copia puede traer otros «SINT…» cargados a mano.
+        # Las dos usan los mismos documentos, así que ver los de la otra daría el doble.
+        documentos = ", ".join(
+            f"'{datos_sinteticos.identificacion(i)}'"
+            for i in range(1, datos_sinteticos.SOCIOS + 1)
+        )
         for entidad in (1, self.entidad_b):
             socios = self.contar(
                 "cooperativa",
                 ["Clientes.Cliente"],
                 entidad,
-                donde=" WHERE Identificacion LIKE 'SINT%'",
+                donde=f" WHERE Identificacion IN ({documentos})",
             )["Clientes.Cliente"]
             print(f"   entidad {entidad}: {socios} socios sintéticos visibles")
             if socios != datos_sinteticos.SOCIOS:
