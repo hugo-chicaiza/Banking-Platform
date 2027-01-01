@@ -286,6 +286,20 @@ def filas_de(
 ) -> list[dict[str, Any]]:
     """Lo que la entidad `e` puede ver. Lo que no reconoce no devuelve filas."""
     propio = IDS[e]
+    # Calendario: sin él, las rutas que fechan su operación se quedan en un 500
+    if sql.lstrip().startswith("SELECT Contabilidad.fn_IdFechaContable("):
+        return [{"id_fecha_contable": 1}]
+    if "WHERE IdFechaContable = :id_fecha_contable" in sql:
+        return [
+            {
+                "id_fecha_contable": 1,
+                "fecha": HOY,
+                "es_dia_contable": True,
+                "es_feriado": False,
+                "es_fin_de_semana": False,
+                "hora_corte": None,
+            }
+        ]
     if "FROM Seguridad.TransaccionesInterfaz" in sql and p.get("codigo") in {
         "SEG-DIRECTORIO",
         "SEG-MFA-EXCEPCION",
@@ -960,6 +974,86 @@ def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     )
 
 
+_RANGO = {"fechaDesde": HOY.isoformat(), "fechaHasta": HOY.isoformat()}
+_PERIODO = {"anio": 2026, "mes": 11}
+_SOCIO = {"nombres": "Socio", "apellidos": "Prueba"}
+_DESGLOSE = {"desglose": [{"idDenominacion": 1, "cantidad": 1}]}
+# Lo que la petición genérica no sabe formar: valores por nombre, y cuerpo o consulta
+_ENTRADAS: dict[str, dict[str, Any]] = {
+    "POST /api/v1/auditoria/eventos/busqueda": {"json": RANGO},
+    "POST /api/v1/auditoria/eventos/opciones": {"json": RANGO},
+    "POST /api/v1/auditoria/eventos/exportacion": {"json": {**RANGO, "formato": "csv"}},
+    "POST /api/v1/auditoria/verificaciones": {"json": RANGO},
+    "GET /api/v1/contabilidad/balance-comprobacion": {"params": _RANGO},
+    "GET /api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor": {
+        "params": _RANGO
+    },
+    "GET /api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor/export": {
+        "params": {**_RANGO, "formato": "csv"}
+    },
+    "GET /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
+    "POST /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
+    "GET /api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos": {
+        "valores": _PERIODO
+    },
+    "GET /api/v1/contabilidad/fechas-contables/{fecha}": {
+        "valores": {"fecha": HOY.isoformat()}
+    },
+    "GET /api/v1/catalogos/paises/{codigo_pais}/ciudades": {
+        "valores": {"codigopais": "ECU"}
+    },
+    "PATCH /api/v1/agencias/{id_agencia}/estado": {"valores": {"idagencia": AGENCIA}},
+    "PATCH /api/v1/organizacion/agencias/{id_agencia}/estado": {
+        "valores": {"idagencia": AGENCIA}
+    },
+    "POST /api/v1/clientes/busqueda": {"json": {"nombre": NOMBRE[B]}},
+    "POST /api/v1/clientes/busqueda/exportacion": {"json": {"nombre": NOMBRE[B]}},
+    "POST /api/v1/clientes": {"valores": _SOCIO},
+    "POST /api/v1/clientes/reincorporaciones": {"valores": _SOCIO},
+    "POST /api/v1/clientes/alta-temporal/{tramite}/confirmacion": {"valores": _SOCIO},
+    "PATCH /api/v1/clientes/{idCliente}/documentos/{idDocumento}": {
+        "valores": {"version": "0" * 16}
+    },
+    "PUT /api/v1/clientes/{idCliente}/documentos/{idDocumento}/principal": {
+        "valores": {"version": "0" * 16}
+    },
+    "POST /api/v1/creditos/simulaciones": {"valores": {"plazomeses": 12}},
+    "POST /api/v1/creditos/solicitudes": {"valores": {"plazomeses": 12}},
+    "POST /api/v1/creditos/{idCredito}/pagos/cancelacion/efectivo": {
+        "valores": {"cantidad": 1}
+    },
+    "PUT /api/v1/cuentas/{idCuenta}/cupos/{idCanal}": {
+        "valores": {"maxtransaccionesdia": 1}
+    },
+    "POST /api/v1/caja/jornadas/{idJornada}/solicitudes-dotacion": {"json": _DESGLOSE},
+    "POST /api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion": {
+        "valores": {"cantidad": 1}
+    },
+    "POST /api/v1/caja/jornadas/{idJornada}/devoluciones": {"valores": {"cantidad": 1}},
+    "PUT /api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador": {
+        "valores": {"cantidad": 1}
+    },
+    "POST /api/v1/caja/jornadas/{idJornada}/pagos-credito": {
+        "valores": {"cantidad": 1}
+    },
+    "PUT /api/v1/notificaciones/reglas-negocio/{codigo}": {
+        "valores": {"frecuenciaminutos": 60}
+    },
+    "POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar": {
+        "valores": {"version": 1}
+    },
+}
+
+
+def _generada(ruta: str) -> dict[str, Any]:
+    entrada = _ENTRADAS.get(ruta, {})
+    datos = peticion(app.openapi(), ruta, IDS[B], entrada.get("valores"))
+    if "json" in entrada:
+        datos["json"] = entrada["json"]
+    datos["params"] |= entrada.get("params", {})
+    return datos
+
+
 def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatch):
     """Cada ruta `entidad` del inventario, pedida por A con un id de B. La lista de las
     no ejercidas es exacta: falla si falta una ruta y si sobra."""
@@ -1254,7 +1348,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         else:
             respuesta = pedir(A, metodo, camino, json=carga)
             if not _cuenta_como_ejercida(motor, respuesta):
-                generada = peticion(app.openapi(), ruta, IDS[B])
+                generada = _generada(ruta)
                 motor.sentencias.clear()
                 contador.reiniciar()
                 respuesta = pedir(A, metodo, generada.pop("camino"), **generada)
