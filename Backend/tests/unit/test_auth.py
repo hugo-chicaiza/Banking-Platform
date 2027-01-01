@@ -1687,3 +1687,18 @@ def test_integracion_seg009(client, workos, monkeypatch, eventos_auditados, caso
         consulta.assert_not_called()
     else:
         assert consulta.call_count == 2
+
+
+@pytest.mark.parametrize("invitado", [None, 7])
+def test_ingreso_solo_bloquea_filas_si_hay_invitacion_pendiente(invitado):
+    from app.modules.auth import repository
+
+    conn = MagicMock()
+    conn.scalar.return_value = invitado
+
+    assert repository.invitado_para_ingreso(conn, "user_1", "a@b.test") == invitado
+
+    consultas = [str(c.args[0]) for c in conn.scalar.call_args_list]
+    assert "UPDLOCK" not in consultas[0]
+    assert len(consultas) == (1 if invitado is None else 2)
+    assert all("UPDLOCK" in c for c in consultas[1:])
