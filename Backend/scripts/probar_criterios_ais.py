@@ -12,24 +12,46 @@ un descuadre propio de A se avisa y uno de B es un fallo.
 """
 
 import asyncio
+import base64
+import hashlib
+import json
+import secrets
 import sys
+import tempfile
 import time
 import traceback
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import Depends, HTTPException
+from pydantic import SecretStr
 from sqlalchemy import column, func, insert, select, table, text
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config.settings import get_settings
 from app.core.database import entidad
 from app.core.database.db import get_engine
+from app.core.security.pin_version import version_desde_fecha
 from app.core.tareas import planificador, registro
 from app.core.tareas.catalogo import GLOBALES
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
+from app.main import app
+from app.modules.atm import session as sesion_atm
+from app.modules.atm import terminales_repository
+from app.modules.atm.schemas import CuentaATM
+from app.modules.atm.service import AccesoATMValidado
 from app.modules.auditoria import integridad
+from app.modules.contabilidad import cierre_diario_repository as diario
+from app.modules.contabilidad import cierre_mensual
+from app.modules.contabilidad import cierre_mensual_repository as mensual
+from app.modules.contabilidad import repository as contabilidad
+from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 from app.modules.transacciones.numeracion import bloquear_numeracion
 from scripts import conciliar_entidades, datos_sinteticos
@@ -422,6 +444,346 @@ def cierre(pedir: Pedir, informe: Informe) -> None:
     informe.ok(1001, "B cerró su día y A siguió con su fecha y operando")
 
 
+def _siguiente_asiento(de: int, fecha: date) -> str:
+    """El número que recibiría el próximo asiento de la matriz; no escribe nada."""
+    with _en(de), get_engine("cooperativa").connect() as conn:
+        agencia = datos_sinteticos._agencia(conn, de)[0]
+        conn.commit()
+        with conn.begin():
+            return contabilidad.generar_numero_asiento(conn, fecha, agencia)
+
+
+def _ultimo_asiento(de: int) -> tuple[date, str]:
+    with _en(de), get_engine("cooperativa").connect() as conn:
+        fecha, numero = conn.execute(
+            text(
+                "SELECT TOP 1 FechaAsiento, NumeroAsiento "
+                "FROM Contabilidad.AsientoContable WHERE IdEntidad = :e "
+                "ORDER BY IdAsientoContable DESC"
+            ),
+            {"e": de},
+        ).one()
+    return fecha, str(numero).strip()
+
+
+def numeracion_de_asientos(informe: Informe) -> None:
+    """#984: cada cooperativa numera sus asientos sin contar los de la otra."""
+    propia, _ = _una_cuenta(A)
+    ajena, _ = _una_cuenta(B)
+    _depositar(A, propia, "sint:criterio:numero:1")
+    fecha, primero = _ultimo_asiento(A)
+    de_b = _siguiente_asiento(B, fecha)
+    _depositar(A, propia, "sint:criterio:numero:2")
+    _, segundo = _ultimo_asiento(A)
+    if int(segundo[-6:]) <= int(primero[-6:]):
+        informe.fallo(984, "la numeración de asientos de A no avanzó")
+    elif _siguiente_asiento(B, fecha) != de_b:
+        informe.fallo(984, "un asiento de A movió la numeración de B")
+    else:
+        _depositar(B, ajena, "sint:criterio:numero:3")
+        if _ultimo_asiento(B)[1] != de_b:
+            informe.fallo(984, "el asiento de B no tomó su propio número siguiente")
+        else:
+            informe.ok(984, "la numeración de asientos de cada una es independiente")
+
+
+_MESES_ABIERTOS = text(
+    "SELECT p.Anio, p.Mes FROM Contabilidad.PeriodoContable AS p "
+    "WHERE p.IdEntidad = :e AND p.Estado = 'ABIERTO' AND EXISTS ("
+    "SELECT 1 FROM Contabilidad.FechaContable AS f WHERE f.IdEntidad = :e "
+    "AND f.EsDiaContable = 1 AND YEAR(f.Fecha) = p.Anio AND MONTH(f.Fecha) = p.Mes) "
+    "ORDER BY p.Anio, p.Mes"
+)
+_DIAS_SIN_CIERRE = text(
+    "SELECT f.IdFechaContable FROM Contabilidad.FechaContable AS f "
+    "WHERE f.IdEntidad = :e AND f.EsDiaContable = 1 "
+    "AND f.Fecha BETWEEN :desde AND :hasta AND NOT EXISTS ("
+    "SELECT 1 FROM Contabilidad.CierreDiario AS c WHERE c.IdEntidad = :e "
+    "AND c.IdFechaContable = f.IdFechaContable)"
+)
+
+
+def _estado_del_mes(de: int, mes: cierre_mensual.Mes) -> str | None:
+    with _en(de), get_engine("cooperativa").connect() as conn:
+        fila = mensual.periodo(conn, mes.anio, mes.mes)
+    return None if fila is None else str(fila["estado"]).strip()
+
+
+def cierre_del_mes(informe: Informe) -> None:
+    """#984: B cierra un mes y el mismo mes de A sigue abierto y sin cambios."""
+    actor = datos_sinteticos.actor_sistema()
+    with _en(B), get_engine("cooperativa").connect() as conn:
+        abiertos = conn.execute(_MESES_ABIERTOS, {"e": B}).all()
+    mes = next(
+        (
+            m
+            for anio, numero in abiertos
+            if _estado_del_mes(A, m := cierre_mensual.Mes(anio, numero)) == "ABIERTO"
+        ),
+        None,
+    )
+    if mes is None:
+        informe.aviso(984, "no hay un mes abierto en las dos cooperativas")
+        return
+    antes = _negocio(A)
+    with _en(B), get_engine("cooperativa").connect() as conn:
+        # Los días se dan por cerrados: el cierre diario ya se prueba en #1001
+        with conn.begin():
+            dias = conn.execute(
+                _DIAS_SIN_CIERRE, {"e": B, "desde": mes.desde, "hasta": mes.hasta}
+            ).scalars()
+            for dia in dias.all():
+                diario.insertar_cierre(
+                    conn,
+                    {
+                        "id": dia,
+                        "actor": actor,
+                        "numero_asientos": 0,
+                        "total_debitos": 0,
+                        "total_creditos": 0,
+                    },
+                )
+        try:
+            with conn.begin():
+                cierre_mensual.cerrar(conn, cierre_mensual.objetivo_periodo(mes), actor)
+        except HTTPException as exc:
+            detalle: Any = exc.detail
+            bloqueos = [b.split(":")[0] for b in detalle.get("bloqueos", [])]
+            informe.aviso(
+                984,
+                f"B no cerró el mes: {detalle.get('code')} {', '.join(bloqueos)}",
+            )
+            return
+    if tablas := _cambiadas(antes, _negocio(A)):
+        informe.fallo(984, f"cerrar el mes de B cambió {', '.join(tablas[:10])} de A")
+    if _estado_del_mes(B, mes) != "CERRADO":
+        informe.fallo(984, "el mes de B no quedó cerrado")
+    elif _estado_del_mes(A, mes) != "ABIERTO":
+        informe.fallo(984, "cerrar el mes de B cerró el de A")
+    else:
+        informe.ok(984, f"B cerró {mes.id} y ese mes de A sigue abierto")
+
+
+# El mismo código en las dos: cada cooperativa tiene sus terminales
+_CODIGO_ATM = "AISPRUEB"
+_FUNCIONES_ATM = (
+    "FUNCION_ATM_RETIRO",
+    "FUNCION_ATM_TRANSFERENCIA",
+    "FUNCION_ATM_REVERSO",
+)
+_SIN_RECURSO = (
+    "CUENTA_NO_ENCONTRADA",
+    "CUENTA_DESTINO_NO_ENCONTRADA",
+    "TRANSACCION_NO_ENCONTRADA",
+)
+
+
+def _terminal(de: int) -> int:
+    """El terminal de prueba de una cooperativa; lo crea si falta."""
+    with _en(de), get_engine("cooperativa").connect() as conn, conn.begin():
+        existente = conn.execute(
+            text("SELECT IdATM FROM ATM.ATM WHERE IdEntidad = :e AND CodigoATM = :c"),
+            {"e": de, "c": _CODIGO_ATM},
+        ).scalar()
+        if existente is not None:
+            return int(existente)
+        canal = conn.execute(
+            text(
+                "SELECT TOP 1 IdCanal FROM Canal.Canal "
+                "WHERE Estado = 'A' AND RequiereTarjeta = 1 AND RequierePin = 1 "
+                "AND RequiereTerminal = 1 "
+                "ORDER BY CASE WHEN CodigoCanal = 'ATM' THEN 0 ELSE 1 END"
+            )
+        ).scalar_one()
+        return terminales_repository.insertar(
+            conn,
+            {
+                "codigo_atm": _CODIGO_ATM,
+                "codigo_adquirente": "AIS01",
+                "tipo_terminal": "ATM",
+                "id_canal": canal,
+                "id_agencia": datos_sinteticos._agencia(conn, de)[0],
+                "ubicacion": None,
+                "numero_serie_atm": None,
+                "fecha_instalacion": hoy(),
+            },
+        )
+
+
+def _habilitar_operaciones_atm() -> None:
+    """Deshabilitadas, el rechazo no probaría nada sobre la cuenta ajena."""
+    for clave in _FUNCIONES_ATM:
+        with _en(A), get_engine("cooperativa").connect() as conn:
+            try:
+                with conn.begin():
+                    general.programar(
+                        conn,
+                        clave,
+                        "true",
+                        hoy(),
+                        actor=datos_sinteticos.ACTOR_PARAMETRO,
+                    )
+            except (HTTPException, SQLAlchemyError):
+                pass  # ya habilitada o no programable: lo dirá el código de la respuesta
+
+
+def _credenciales(carpeta: Path) -> dict[int, str]:
+    """Credencial de terminal de cada cooperativa y clave de firma, solo para esta
+    corrida."""
+    ahora = datetime.now(UTC)
+    registro, cabeceras = {}, {}
+    for de in (A, B):
+        secreto = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=")
+        identificador = f"ais-criterio-989-{de:05d}"
+        registro[identificador] = {
+            "codigoATM": _CODIGO_ATM,
+            "sha256": hashlib.sha256(secreto).hexdigest(),
+            "enabled": True,
+            "notBefore": (ahora - timedelta(minutes=1)).isoformat(),
+            "expiresAt": (ahora + timedelta(hours=1)).isoformat(),
+            "auditUserId": datos_sinteticos.actor_sistema(),
+            "entidad": de,
+        }
+        cabeceras[de] = f"{identificador}.{secreto.decode()}"
+    archivo = carpeta / "terminales.json"
+    archivo.write_text(json.dumps(registro), encoding="utf-8")
+    ajustes = get_settings()
+    ajustes.atm_terminal_credentials_file = str(archivo)
+    ajustes.atm_jwt_private_key_pem = SecretStr(
+        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        .private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        .decode()
+    )
+    ajustes.atm_jwt_issuer = "ensayo"
+    ajustes.atm_jwt_audience = "ensayo"
+    return cabeceras
+
+
+def _sesion(de: int, id_atm: int, cuenta: int) -> str:
+    """Sesión firmada por la aplicación, con una cuenta que el ingreso real no daría."""
+    with _en(de):
+        return sesion_atm.emitir_sesion_atm(
+            AccesoATMValidado(
+                id_atm,
+                2_000_000_000,
+                "Prueba",
+                [
+                    CuentaATM(
+                        id_cuenta=cuenta,
+                        numero_cuenta_enmascarado="****",
+                        tipo_cuenta="Ahorro",
+                    )
+                ],
+                pin_version=version_desde_fecha(datetime(2027, 1, 1)),
+            )
+        ).session_token
+
+
+def _sin_verificar_pin(
+    sesion: Annotated[sesion_atm.SesionATM, Depends(sesion_atm.require_sesion_atm)],
+) -> sesion_atm.SesionATM:
+    """Sin HSM ni tarjeta en el ensayo; la firma y la entidad sí se comprueban."""
+    return sesion
+
+
+def cajero(pedir: Pedir, informe: Informe) -> None:
+    """#989: un terminal de A no lee ni mueve la cuenta de B."""
+    propia, _ = _una_cuenta(A)
+    ajena, transaccion = _una_cuenta(B)
+    terminales = {de: _terminal(de) for de in (A, B)}
+    _habilitar_operaciones_atm()
+    with _en(A), get_engine("cooperativa").connect() as conn:
+        numero = conn.execute(
+            select(_CUENTA.c.NumeroCuenta).where(_CUENTA.c.IdCuenta == propia)
+        ).scalar_one()
+    ajustes = get_settings()
+    nombres = (
+        "atm_terminal_credentials_file",
+        "atm_jwt_private_key_pem",
+        "atm_jwt_issuer",
+        "atm_jwt_audience",
+    )
+    previos = {n: getattr(ajustes, n) for n in nombres}
+    app.dependency_overrides[sesion_atm.require_sesion_pin_actual] = _sin_verificar_pin
+    try:
+        with tempfile.TemporaryDirectory() as carpeta:
+            cabeceras = _credenciales(Path(carpeta))
+
+            def desde(terminal: int, de: int, metodo: str, ruta: str, **datos: Any):
+                return pedir(
+                    terminal,
+                    metodo,
+                    f"/atm/{ruta}",
+                    headers={
+                        "X-ATM-Credential": cabeceras[terminal],
+                        "Authorization": "Bearer " + _sesion(de, terminales[de], ajena),
+                    },
+                    **datos,
+                )
+
+            movimientos = {"params": {"idCuenta": ajena}}
+            control = desde(B, B, "GET", "movimientos", **movimientos)
+            if control.status_code != 200 or not control.json():
+                informe.aviso(989, f"control: B no ve los suyos: {_codigo(control)}")
+                return
+            _esperar_avisos(B)
+            antes = huellas(B)
+            fallos = informe.fallos
+            vista = desde(A, A, "GET", "movimientos", **movimientos)
+            if vista.status_code < 400 and vista.json():
+                informe.fallo(989, "el terminal de A lee movimientos de B")
+            cruzada = desde(A, B, "GET", "movimientos", **movimientos)
+            if cruzada.status_code != 401:
+                informe.fallo(989, f"terminal de A con sesión de B: {_codigo(cruzada)}")
+            operaciones = (
+                (
+                    "consulta-saldo",
+                    {"idCuenta": ajena, "registroUnico": "AIS989000001"},
+                ),
+                (
+                    "retiros",
+                    {"idCuenta": ajena, "monto": 20, "registroUnico": "AIS989000002"},
+                ),
+                (
+                    "transferencias",
+                    {
+                        "idCuentaOrigen": ajena,
+                        "numeroCuentaDestino": str(numero).strip(),
+                        "monto": 5,
+                        "registroUnico": "AIS989000003",
+                    },
+                ),
+                (
+                    "reversos",
+                    {"idTransaccion": transaccion, "motivo": "OTRO"},
+                ),
+            )
+            for ruta, cuerpo in operaciones:
+                respuesta = desde(A, A, "POST", ruta, json=cuerpo)
+                if respuesta.status_code < 400:
+                    informe.fallo(989, f"{ruta} de A sobre B: {_codigo(respuesta)}")
+                elif _codigo(respuesta).split()[-1] not in _SIN_RECURSO:
+                    informe.aviso(
+                        989, f"{ruta} rechazada por otra causa: {_codigo(respuesta)}"
+                    )
+                else:
+                    informe.ok(989, f"{ruta} de A sobre B: {_codigo(respuesta)}")
+            if tablas := _cambiadas(antes, huellas(B)):
+                informe.fallo(
+                    989, f"el cajero de A cambió {', '.join(tablas[:10])} de B"
+                )
+            if informe.fallos == fallos:
+                informe.ok(989, "el terminal de A no leyó ni cambió la cuenta de B")
+    finally:
+        app.dependency_overrides.pop(sesion_atm.require_sesion_pin_actual, None)
+        for nombre, valor in previos.items():
+            setattr(ajustes, nombre, valor)
+
+
 def conciliacion(informe: Informe) -> None:
     """#985: ninguna fila sin cooperativa; los saldos de B son los de sus movimientos."""
     if nulas := conciliar_entidades.sin_entidad():
@@ -510,11 +872,16 @@ def _correr() -> int:
         (995, lambda: depositos(pedir, informe)),
         (996, lambda: reportes(pedir, informe)),
         (997, lambda: paralelo(informe)),
+        (984, lambda: numeracion_de_asientos(informe)),
         (1000, lambda: tareas_de_a(informe, corridas)),
         (999, lambda: fallo_de_tarea(informe, corridas)),
         (1008, lambda: bitacora(informe)),
-        # El último: deja un día de B cerrado
+        # Al final: deja un día de B cerrado
         (1001, lambda: cierre(pedir, informe)),
+        # Después del cierre: sus terminales no deben contar en el día de B
+        (989, lambda: cajero(pedir, informe)),
+        # El último: deja un mes de B cerrado
+        (984, lambda: cierre_del_mes(informe)),
     )
     for issue, parte in partes:
         try:
