@@ -34,6 +34,8 @@ _MENSAJES = {
     "RELACION_ENTRE_FICHAS": "Las dos fichas tienen una relación vigente entre sí.",
     "RESPONSABLES_DISTINTOS": "Cada ficha tiene un tutor o representante legal distinto.",
     "MISMA_EMPRESA": "Las dos fichas representan a la misma empresa.",
+    "MISMO_CARGO": "Las dos fichas ocupan un cargo que una persona no puede tener dos veces.",
+    "ABSORCION_EN_CURSO": "Una de las fichas viene de una absorción sin confirmar.",
     "APROBACION_EN_CURSO": "Una de las fichas tiene una solicitud pendiente de aprobación.",
 }
 
@@ -217,7 +219,30 @@ SELECT
           ON p.IdVersion = r.IdVersion AND p.IdRepresentante = @principal
         JOIN Clientes.RepresentacionEmpresarial AS v ON v.IdVersion = r.IdVersion
         WHERE r.IdRepresentante = @repetida AND (v.FechaFin IS NULL OR v.FechaFin >= @hoy)
-    ) THEN 1 ELSE 0 END AS MISMA_EMPRESA;
+    ) THEN 1 ELSE 0 END AS MISMA_EMPRESA,
+    -- Las mismas plazas que organizacion/gobierno.py: un vocal lo es de un solo consejo y, en lo
+    -- demás, se ocupa un puesto por órgano. El secretario puede no ser vocal.
+    CASE WHEN EXISTS (
+        SELECT 1 FROM (
+            SELECT IdCliente, IdOrgano, Cargo FROM Organizacion.MiembroGobierno
+            WHERE IdCliente = @repetida AND FechaAnulacionUTC IS NULL AND FechaCese IS NULL
+            UNION ALL
+            SELECT IdCliente, IdOrgano, Dignidad FROM Organizacion.DignidadGobierno
+            WHERE IdCliente = @repetida AND IdMiembro IS NULL AND FechaAnulacionUTC IS NULL AND Hasta IS NULL
+        ) AS r
+        JOIN (
+            SELECT IdCliente, IdOrgano, Cargo FROM Organizacion.MiembroGobierno
+            WHERE IdCliente = @principal AND FechaAnulacionUTC IS NULL AND FechaCese IS NULL
+            UNION ALL
+            SELECT IdCliente, IdOrgano, Dignidad FROM Organizacion.DignidadGobierno
+            WHERE IdCliente = @principal AND IdMiembro IS NULL AND FechaAnulacionUTC IS NULL AND Hasta IS NULL
+        ) AS p ON p.IdOrgano = r.IdOrgano OR p.Cargo = 'Vocal' AND r.Cargo = 'Vocal'
+    ) THEN 1 ELSE 0 END AS MISMO_CARGO,
+    CASE WHEN EXISTS (
+        SELECT 1 FROM Sistema.AbsorcionNumero AS n
+        JOIN Sistema.Absorcion AS a ON a.IdAbsorcion = n.IdAbsorcion
+        WHERE n.IdCliente IN (@repetida, @principal) AND a.Estado IN ('BORRADOR', 'SIMULADA')
+    ) THEN 1 ELSE 0 END AS ABSORCION_EN_CURSO;
 """)
 
 

@@ -1,7 +1,7 @@
 -- multientidad: una-vez
 /* #933 · Prepara los enlaces para unir dos fichas de la misma persona. Al cambiar el titular de
-   una cuenta o de una declaración financiera, la base mueve en cadena sus tarjetas, desembolsos
-   y solicitudes, sin suspender ningún enlace ni detener a las demás cooperativas. El reporte de
+   una cuenta o de una declaración financiera, la base mueve en cadena sus tarjetas, desembolsos,
+   solicitudes y números anteriores a una absorción, sin suspender ningún enlace ni detener a las demás cooperativas. El reporte de
    buró no se modifica y se queda en su ficha, así que la solicitud y el desembolso dejan de
    compararse por cliente en el enlace: lo exige un disparador al registrarlos.
    Ver docs/CLI-I02-identidad-fusiones.md. */
@@ -19,6 +19,8 @@ IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'')
     THROW 58452, N'Confirme la base destino de CLI-I02.', 1;
 IF OBJECT_ID(N'Clientes.PersonaFusion', N'U') IS NULL
     THROW 58453, N'Falta el registro de fichas unidas (202612301300).', 1;
+IF OBJECT_ID(N'Sistema.AbsorcionNumero', N'U') IS NULL
+    THROW 58453, N'Faltan los números de las entidades absorbidas (202612302200).', 1;
 
 BEGIN TRY
     BEGIN TRANSACTION;
@@ -30,7 +32,7 @@ BEGIN TRY
         ALTER TABLE Credito.CreditoSolicitud ADD CONSTRAINT UQ_CreditoSolicitud_TipoCredito
             UNIQUE (IdSolicitud, IdTipoCredito, IdEntidad);
 
-    -- 2. Los cinco enlaces ----------------------------------------------------------------
+    -- 2. Los seis enlaces -----------------------------------------------------------------
     DECLARE @enlaces TABLE (
         Nombre sysname COLLATE Latin1_General_100_BIN2 PRIMARY KEY,
         Hija nvarchar(60) COLLATE Latin1_General_100_BIN2 NOT NULL,
@@ -46,6 +48,9 @@ BEGIN TRY
         (N'FK_CreditoDesembolso_CuentaCliente', N'Credito.CreditoDesembolso', N'Cuentas.Cuenta',
          N'IdCliente>IdCliente,IdCuentaDesembolso>IdCuenta,IdEntidad>IdEntidad',
          N'IdCliente>IdCliente,IdCuentaDesembolso>IdCuenta,IdEntidad>IdEntidad', N'CASCADE'),
+        (N'FK_AbsorcionNumero_Cuenta', N'Sistema.AbsorcionNumero', N'Cuentas.Cuenta',
+         N'IdCliente>IdCliente,IdCuenta>IdCuenta,IdEntidad>IdEntidad',
+         N'IdCliente>IdCliente,IdCuenta>IdCuenta,IdEntidad>IdEntidad', N'CASCADE'),
         (N'FK_CreditoSolicitud_SituacionCliente', N'Credito.CreditoSolicitud', N'Credito.SituacionFinanciera',
          N'IdCliente>IdCliente,IdEntidad>IdEntidad,IdSituacion>IdSituacion',
          N'IdCliente>IdCliente,IdEntidad>IdEntidad,IdSituacion>IdSituacion', N'CASCADE'),

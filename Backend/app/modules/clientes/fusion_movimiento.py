@@ -1,8 +1,9 @@
 """CLI-I02.3 · Pasa a la ficha principal lo que tiene la repetida, en un solo lote.
 
-La base mueve en cadena tarjetas, desembolsos y solicitudes al cambiar el titular de la
-cuenta o de la declaración financiera (migración 202612301600). Se quedan en la ficha
-cerrada su historial, sus reportes de buró, sus avisos y sus evaluaciones de riesgo.
+La base mueve en cadena tarjetas, desembolsos, solicitudes y números anteriores a una
+absorción al cambiar el titular de la cuenta o de la declaración financiera (migración
+202701011900). Se quedan en la ficha cerrada su historial, sus reportes de buró, sus avisos,
+sus certificados emitidos, sus consentimientos y sus evaluaciones de riesgo.
 """
 
 from datetime import date
@@ -187,7 +188,11 @@ SELECT 'Credito.CreditoSolicitud', CAST(IdSolicitud AS varchar(80)), 'movido'
 FROM Credito.CreditoSolicitud WHERE IdCliente = @repetida
 UNION ALL
 SELECT 'Credito.CreditoDesembolso', CAST(IdDesembolso AS varchar(80)), 'movido'
-FROM Credito.CreditoDesembolso WHERE IdCliente = @repetida;
+FROM Credito.CreditoDesembolso WHERE IdCliente = @repetida
+UNION ALL
+SELECT 'Sistema.AbsorcionNumero', CONCAT(CodigoOrigen COLLATE DATABASE_DEFAULT, '/', Tipo, '/',
+    NumeroAnterior COLLATE DATABASE_DEFAULT), 'movido'
+FROM Sistema.AbsorcionNumero WHERE IdCliente = @repetida;
 UPDATE Cuentas.Cuenta SET IdCliente = @principal
 OUTPUT 'Cuentas.Cuenta', CAST(inserted.IdCuenta AS varchar(80)), 'movido' INTO @movido
 WHERE IdCliente = @repetida;
@@ -222,6 +227,33 @@ WHERE IdCliente = @repetida;
 UPDATE Transacciones.OperacionInusual SET IdCliente = @principal
 OUTPUT 'Transacciones.OperacionInusual', CAST(inserted.IdOperacion AS varchar(80)), 'movido' INTO @movido
 WHERE IdCliente = @repetida;
+-- El de la cuenta ya cambió con ella; éste es el número de cliente en la entidad absorbida.
+UPDATE Sistema.AbsorcionNumero SET IdCliente = @principal
+WHERE IdCliente = @repetida AND IdCuenta IS NULL;
+UPDATE Organizacion.MiembroGobierno SET IdCliente = @principal
+OUTPUT 'Organizacion.MiembroGobierno', CAST(inserted.IdMiembro AS varchar(80)), 'movido' INTO @movido
+WHERE IdCliente = @repetida;
+UPDATE Organizacion.DignidadGobierno SET IdCliente = @principal
+OUTPUT 'Organizacion.DignidadGobierno', CAST(inserted.IdDignidad AS varchar(80)), 'movido' INTO @movido
+WHERE IdCliente = @repetida;
+
+-- Avisos: pasa la preferencia del canal que la principal no había definido. El historial de
+-- envíos no se modifica, así que una baja u oposición posterior a lo último que consta en la
+-- principal se registra también en ella. Una autorización no se copia.
+UPDATE r SET IdCliente = @principal
+OUTPUT 'Notificaciones.PreferenciaAviso', CAST(inserted.Canal AS varchar(80)), 'movido' INTO @movido
+FROM Notificaciones.PreferenciaAviso AS r
+WHERE r.IdCliente = @repetida
+  AND NOT EXISTS (SELECT 1 FROM Notificaciones.PreferenciaAviso AS p
+                  WHERE p.IdCliente = @principal AND p.Canal = r.Canal);
+INSERT Notificaciones.Suscripcion (IdCliente, TipoEnvio, Accion, Medio, Referencia, RegistradoPor)
+OUTPUT 'Notificaciones.Suscripcion', CAST(inserted.IdSuscripcion AS varchar(80)), 'copiado' INTO @movido
+SELECT @principal, r.TipoEnvio, r.Accion, r.Medio, CONCAT(N'Unión de fichas, solicitud ', @solicitud), @actor
+FROM Notificaciones.Suscripcion AS r
+WHERE r.IdCliente = @repetida AND r.Accion IN ('BAJA', 'OPOSICION')
+  AND NOT EXISTS (SELECT 1 FROM Notificaciones.Suscripcion AS s
+                  WHERE s.IdCliente IN (@principal, @repetida) AND s.TipoEnvio = r.TipoEnvio
+                    AND s.IdSuscripcion > r.IdSuscripcion);
 
 -- 8. Límites propios: si las dos fichas tienen uno para la misma operación, queda el menor.
 UPDATE r SET Estado = 'C'
@@ -291,6 +323,7 @@ IF EXISTS (SELECT 1 FROM Cuentas.Cuenta WHERE IdCliente = @repetida)
    OR EXISTS (SELECT 1 FROM Credito.CreditoDesembolso WHERE IdCliente = @repetida)
    OR EXISTS (SELECT 1 FROM Credito.Credito WHERE IdCliente = @repetida)
    OR EXISTS (SELECT 1 FROM Credito.Garante WHERE IdCliente = @repetida)
+   OR EXISTS (SELECT 1 FROM Sistema.AbsorcionNumero WHERE IdCliente = @repetida)
     THROW 58460, N'Quedaron productos en la ficha repetida.', 1;
 SELECT Tabla, Clave, Accion FROM @movido ORDER BY Tabla, Accion, Clave;
 """)

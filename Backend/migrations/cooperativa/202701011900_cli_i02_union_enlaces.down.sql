@@ -1,5 +1,5 @@
 -- multientidad: una-vez
-/* #933 · Devuelve los cinco enlaces, el disparador de reglas del desembolso y quita los dos
+/* #933 · Devuelve los seis enlaces, el disparador de reglas del desembolso y quita los dos
    disparadores nuevos. Si ya se unieron fichas con créditos, los enlaces anteriores no admiten
    esos datos y no se cambia nada. */
 SET NOCOUNT ON;
@@ -29,6 +29,8 @@ BEGIN TRY
          N'IdCliente>IdCliente,IdCuenta>IdCuenta,IdEntidad>IdEntidad'),
         (N'FK_CreditoDesembolso_CuentaCliente', N'Credito.CreditoDesembolso', N'Cuentas.Cuenta',
          N'IdCliente>IdCliente,IdCuentaDesembolso>IdCuenta,IdEntidad>IdEntidad'),
+        (N'FK_AbsorcionNumero_Cuenta', N'Sistema.AbsorcionNumero', N'Cuentas.Cuenta',
+         N'IdCliente>IdCliente,IdCuenta>IdCuenta,IdEntidad>IdEntidad'),
         (N'FK_CreditoSolicitud_SituacionCliente', N'Credito.CreditoSolicitud', N'Credito.SituacionFinanciera',
          N'IdCliente>IdCliente,IdEntidad>IdEntidad,IdSituacion>IdSituacion'),
         (N'FK_CreditoSolicitud_BuroCliente', N'Credito.CreditoSolicitud', N'Credito.ReporteBuro',

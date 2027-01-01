@@ -12,7 +12,7 @@ pytestmark = [
 ]
 laboratorio = base.laboratorio
 
-MIGRACION = base.BACKEND / "migrations/seguridad/202612301601_cli_i02_fusion_aprobacion"
+MIGRACION = base.BACKEND / "migrations/seguridad/202701011901_cli_i02_fusion_aprobacion"
 # Como los crean 202611180800 y 202611191000
 CATALOGOS = """
     CREATE TABLE Seguridad.TransaccionesInterfaz(

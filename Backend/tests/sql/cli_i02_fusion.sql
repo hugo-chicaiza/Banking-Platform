@@ -184,7 +184,7 @@ CREATE TABLE Cuentas.Cuenta (
     Estado varchar(10) NOT NULL DEFAULT 'Activa', FechaApertura date NOT NULL DEFAULT '20260101',
     FechaCierre date NULL, CreadoPor int NOT NULL DEFAULT 1, IdSubProducto int NULL,
     CONSTRAINT PK_Cuenta PRIMARY KEY (IdCuenta, IdEntidad), @cliente@,
-    CONSTRAINT UQ_Cuenta_Titular UNIQUE (IdCuenta, IdCliente, IdEntidad));
+    CONSTRAINT UQ_Cuenta_Cuenta_Cliente UNIQUE (IdEntidad, IdCuenta, IdCliente));
 CREATE TABLE Cuentas.CuentaAutorizado (
     IdCuentaAutorizado int IDENTITY NOT NULL, @entidad@, IdCuenta int NOT NULL, IdClienteAutorizado int NOT NULL,
     Rol varchar(20) NOT NULL, IdClienteRelacion int NULL, FechaInicio date NOT NULL DEFAULT '20260101',
@@ -206,8 +206,8 @@ CREATE TABLE Tarjeta.Tarjeta (
     IdTarjeta int IDENTITY NOT NULL, @entidad@, IdCliente int NOT NULL, IdCuenta int NOT NULL,
     IdSubProducto int NULL, Estado varchar(20) NOT NULL DEFAULT 'Activa',
     CONSTRAINT PK_Tarjeta PRIMARY KEY (IdTarjeta, IdEntidad), @cliente@,
-    CONSTRAINT FK_Tarjeta_CuentaCliente FOREIGN KEY (IdCuenta, IdCliente, IdEntidad)
-        REFERENCES Cuentas.Cuenta (IdCuenta, IdCliente, IdEntidad));
+    CONSTRAINT FK_Tarjeta_CuentaCliente FOREIGN KEY (IdEntidad, IdCuenta, IdCliente)
+        REFERENCES Cuentas.Cuenta (IdEntidad, IdCuenta, IdCliente));
 CREATE TABLE Tarjeta.EnviosTarjeta (
     IdEnvio int IDENTITY NOT NULL, @entidad@, IdTarjeta int NOT NULL, IdCliente int NOT NULL,
     CONSTRAINT PK_EnviosTarjeta PRIMARY KEY (IdEnvio, IdEntidad), @cliente@,
@@ -297,8 +297,8 @@ CREATE TABLE Credito.CreditoDesembolso (
     Estado varchar(15) NOT NULL DEFAULT 'PENDIENTE', FechaDesembolso datetime2 NULL,
     FechaHoraSistema datetime2 NOT NULL DEFAULT SYSUTCDATETIME(), IdTransaccionDesembolso bigint NULL, IdSolicitud bigint NOT NULL,
     CONSTRAINT PK_CreditoDesembolso PRIMARY KEY (IdDesembolso, IdEntidad), @cliente@,
-    CONSTRAINT FK_CreditoDesembolso_CuentaCliente FOREIGN KEY (IdCuentaDesembolso, IdCliente, IdEntidad)
-        REFERENCES Cuentas.Cuenta (IdCuenta, IdCliente, IdEntidad),
+    CONSTRAINT FK_CreditoDesembolso_CuentaCliente FOREIGN KEY (IdEntidad, IdCuentaDesembolso, IdCliente)
+        REFERENCES Cuentas.Cuenta (IdEntidad, IdCuenta, IdCliente),
     CONSTRAINT FK_CreditoDesembolso_Solicitud FOREIGN KEY (IdSolicitud, IdCliente, IdTipoCredito, IdEntidad)
         REFERENCES Credito.CreditoSolicitud (IdSolicitud, IdCliente, IdTipoCredito, IdEntidad));
 CREATE TABLE Credito.Credito (
@@ -312,8 +312,56 @@ CREATE TABLE Notificaciones.Envio (
     IdEnvio bigint IDENTITY NOT NULL, @entidad@, IdCliente int NOT NULL,
     CONSTRAINT PK_Envio PRIMARY KEY (IdEntidad, IdEnvio), @cliente@);
 CREATE TABLE Notificaciones.PreferenciaAviso (
-    IdCliente int NOT NULL, Canal varchar(20) NOT NULL, @entidad@,
+    @entidad@, IdCliente int NOT NULL, Canal varchar(10) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    Activo bit NOT NULL, ActualizadoPor int NOT NULL DEFAULT 1,
     CONSTRAINT PK_PreferenciaAviso PRIMARY KEY (IdEntidad, IdCliente, Canal), @cliente@);
+CREATE TABLE Notificaciones.Suscripcion (
+    @entidad@, IdSuscripcion bigint IDENTITY NOT NULL, IdCliente int NOT NULL,
+    TipoEnvio varchar(12) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    Accion varchar(12) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    Medio varchar(10) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    Referencia nvarchar(100) NULL, VersionTexto nvarchar(80) NULL,
+    Otorgante varchar(13) COLLATE Latin1_General_100_BIN2 NULL, RegistradoPor int NOT NULL,
+    CONSTRAINT PK_Suscripcion PRIMARY KEY (IdEntidad, IdSuscripcion), @cliente@,
+    CONSTRAINT CK_Suscripcion_Autorizacion CHECK (
+        TipoEnvio <> 'COMERCIAL' OR Accion NOT IN ('ALTA','CONFIRMACION')
+        OR (Referencia IS NOT NULL AND VersionTexto IS NOT NULL AND Otorgante IS NOT NULL)));
+
+CREATE TABLE Organizacion.MiembroGobierno (
+    @entidad@, IdMiembro int IDENTITY NOT NULL, IdOrgano int NOT NULL, IdCliente int NOT NULL,
+    Cargo varchar(20) NOT NULL, FechaCese date NULL, FechaAnulacionUTC datetime2(0) NULL,
+    CONSTRAINT PK_MiembroGobierno PRIMARY KEY (IdEntidad, IdMiembro), @cliente@);
+CREATE TABLE Organizacion.DignidadGobierno (
+    @entidad@, IdDignidad int IDENTITY NOT NULL, IdOrgano int NOT NULL, IdCliente int NOT NULL,
+    IdMiembro int NULL, Dignidad varchar(15) NOT NULL, Hasta date NULL, FechaAnulacionUTC datetime2(0) NULL,
+    CONSTRAINT PK_DignidadGobierno PRIMARY KEY (IdEntidad, IdDignidad), @cliente@,
+    CONSTRAINT FK_DignidadGobierno_Miembro FOREIGN KEY (IdEntidad, IdMiembro)
+        REFERENCES Organizacion.MiembroGobierno (IdEntidad, IdMiembro));
+
+CREATE TABLE Sistema.Absorcion (
+    @entidad@, IdAbsorcion int IDENTITY NOT NULL, Estado varchar(12) NOT NULL DEFAULT 'CONFIRMADA',
+    CONSTRAINT PK_Absorcion PRIMARY KEY (IdEntidad, IdAbsorcion));
+CREATE TABLE Sistema.AbsorcionNumero (
+    @entidad@, IdAbsorcion int NOT NULL, CodigoOrigen varchar(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    Tipo varchar(7) NOT NULL, NumeroAnterior varchar(40) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    IdCliente int NOT NULL, IdCuenta int NULL,
+    CONSTRAINT PK_AbsorcionNumero PRIMARY KEY (IdEntidad, CodigoOrigen, Tipo, NumeroAnterior), @cliente@,
+    CONSTRAINT FK_AbsorcionNumero_Absorcion FOREIGN KEY (IdEntidad, IdAbsorcion)
+        REFERENCES Sistema.Absorcion (IdEntidad, IdAbsorcion),
+    CONSTRAINT FK_AbsorcionNumero_Cuenta FOREIGN KEY (IdEntidad, IdCuenta, IdCliente)
+        REFERENCES Cuentas.Cuenta (IdEntidad, IdCuenta, IdCliente),
+    CONSTRAINT CK_AbsorcionNumero_Tipo CHECK (
+        (Tipo = 'CLIENTE' AND IdCuenta IS NULL) OR (Tipo = 'CUENTA' AND IdCuenta IS NOT NULL)));
+GO
+CREATE TRIGGER Notificaciones.trg_Suscripcion_Inmutable
+ON Notificaciones.Suscripcion
+AFTER UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (SELECT 1 FROM deleted)
+        THROW 59101, 'Las altas y bajas de envios no se modifican ni se eliminan.', 1;
+END;
 GO
 CREATE TRIGGER Clientes.TR_Cliente_EmailRevision ON Clientes.Cliente AFTER UPDATE AS
 BEGIN

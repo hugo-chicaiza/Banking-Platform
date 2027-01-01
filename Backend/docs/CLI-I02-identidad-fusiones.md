@@ -90,6 +90,9 @@ reglas con las dos fichas bloqueadas. Si alguna cambió desde el pedido, respond
   curso sobre cualquiera de las dos.
 - Tienen una relación vigente entre sí, tutores o representantes legales distintos, o representan
   a la misma empresa.
+- Las dos ocupan la misma plaza en un consejo, o son vocales de dos consejos. Un vocal que además
+  es representante sí se une.
+- Una viene de una absorción sin confirmar.
 
 ### Qué se mueve y qué se queda
 
@@ -100,8 +103,10 @@ Todo pasa en una sola transacción. Si algo falla, no cambia nada.
 | Cuentas, tarjetas y sus envíos | Historial del cliente |
 | Solicitudes, desembolsos, créditos y declaraciones financieras | Reportes de buró, atados al consentimiento de esa ficha |
 | Registros de garante y de autorizado en cuentas | Evaluaciones de riesgo y sus turnos |
-| Documentos, archivos, direcciones y correos | Avisos enviados y preferencias de aviso |
+| Documentos, archivos, direcciones y correos | Avisos enviados y orden de canales |
 | Relaciones, representación de empresas y contacto del tutor | Trámite con el que se abrió |
+| Cargos en consejos y representaciones | Consentimientos y consultas externas hechas con ellos |
+| Números que tenía en una entidad absorbida | Certificados de aportación ya emitidos, cuya huella incluye al cliente; se consultan por la cuenta |
 | Atenciones, tareas, límites propios y operaciones registradas a su nombre | |
 
 Cuando las dos tienen lo mismo:
@@ -110,14 +115,17 @@ Cuando las dos tienen lo mismo:
   principal. Los de la repetida se conservan sin esa marca.
 - Un autorizado o una relación que quedaría repetida termina ese día.
 - De dos límites para la misma operación queda el menor.
+- La preferencia de aviso de la principal manda en cada canal; pasa la del canal que no tenía.
+- Una baja o una oposición a los envíos vale para la persona si fue lo último que pidió. Una
+  autorización para recibirlos no se copia.
 - Un bloqueo o una suspensión de la repetida pasa a la principal. Si su riesgo era mayor, se pide
   evaluar de nuevo a la principal.
 
 Un crédito que ya tenía a las dos fichas como garantes conserva ambos registros, que ahora son de
 la misma persona. En los créditos nuevos esa persona cuenta una sola vez.
 
-`202612301600` cambia cinco enlaces entre tablas: tarjetas, desembolsos y solicitudes acompañan a
-su cuenta o a su declaración cuando cambian de ficha.
+`202701011900` cambia seis enlaces entre tablas: tarjetas, desembolsos, solicitudes y números
+anteriores a una absorción acompañan a su cuenta o a su declaración cuando cambian de ficha.
 
 ### Después de unir
 
@@ -133,14 +141,14 @@ Una tabla nueva ligada al cliente debe moverse en `clientes/fusion_movimiento.py
 
 1. `202612301300_cli_i02_identidad_fusiones` se aplica una vez.
 2. `202612301301_cli_i02_garantes_ficha` se aplica en cada entidad.
-3. `202612301600_cli_i02_union_enlaces` se aplica una vez.
-4. `202612301601_cli_i02_fusion_aprobacion` se aplica una vez, en SeguridadDB.
+3. `202701011900_cli_i02_union_enlaces` se aplica una vez.
+4. `202701011901_cli_i02_fusion_aprobacion` se aplica una vez, en SeguridadDB.
 5. `scripts/sql/multientidad/verificar_cli_i02.sql` revisa el resultado, solo lectura.
 
 Se detienen sin cambiar nada si hay documentos repetidos en una entidad (58442), un garante que
 apunta a una ficha inexistente o un enlace distinto del esperado (58454). `202612301300` se revierte
-solo mientras no haya fichas unidas (58444) y `202612301600`, mientras ninguna unión haya movido
-créditos (58458). `202612301301` no deshace los enlaces, porque siguen siendo correctos sin el resto del cambio. `202612301601`
+solo mientras no haya fichas unidas (58444) y `202701011900`, mientras ninguna unión haya movido
+créditos (58458). `202612301301` no deshace los enlaces, porque siguen siendo correctos sin el resto del cambio. `202701011901`
 retira la operación; si ya se usó, la deja inactiva.
 
 Las fichas cerradas por una unión aparecen en `ClientesSinDocumento` del verificador: su documento

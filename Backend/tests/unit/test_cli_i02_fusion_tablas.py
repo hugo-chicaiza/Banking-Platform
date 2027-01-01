@@ -12,11 +12,14 @@ from app.modules.clientes import fusion_movimiento
 BACKEND = Path(__file__).resolve().parents[2]
 
 SE_QUEDAN = {
+    "Clientes.ConsentimientoFinalidad": "evidencia de lo que se aceptó en esa ficha",
+    "Clientes.ConsultaExterna": "constancia atada al consentimiento de esa ficha",
     "Clientes.PersonaFusion": "es el vínculo entre las dos fichas",
     "Clientes.RiesgoEvaluacionIntento": "evaluación hecha con los datos de esa ficha",
     "Clientes.RiesgoReevaluacion": "turno de esa evaluación; la principal abre el suyo",
     "Clientes.TramiteAlta": "constancia de cómo se abrió esa ficha",
     "Credito.ReporteBuro": "inmutable y atado al consentimiento de esa ficha",
+    "Cuentas.CertificadoAportacion": "su huella cubre a quien se emitió; se consulta por la cuenta",
     "Notificaciones.Envio": "constancia de lo que ya se envió",
     "Notificaciones.OrdenCanal": "preferencia de aviso; vale la de la principal",
 }

@@ -20,6 +20,7 @@ from app.modules.clientes import (
 )
 from app.modules.clientes.schemas import ConsultaDocumentoBody
 from app.modules.creditos import garantes
+from app.modules.notificaciones import preferencias_repository
 from tests.integration import test_cli_i02_union_enlaces_sql as union
 from tests.integration import test_par_i03_calculo_sql as calculo
 from tests.integration import test_par_i03_migracion_sql as base
@@ -464,6 +465,138 @@ def test_un_bloqueo_y_un_riesgo_mayor_no_se_pierden(bd):
     ) == [(repetida,)]
 
 
+def _numeros_anteriores(bd, ficha: union.Ficha, estado: str = "CONFIRMADA") -> None:
+    """Los números de cliente y de cuenta que tenía en la entidad absorbida."""
+    bd.execute(
+        """
+        SET NOCOUNT ON;
+        DECLARE @cliente int = ?, @cuenta int = ?;
+        INSERT Sistema.Absorcion (Estado) VALUES (?);
+        INSERT Sistema.AbsorcionNumero (IdAbsorcion, CodigoOrigen, Tipo, NumeroAnterior, IdCliente, IdCuenta)
+        VALUES (SCOPE_IDENTITY(), 'PRUEBA', 'CLIENTE', CONCAT('S-', @cliente), @cliente, NULL),
+               (SCOPE_IDENTITY(), 'PRUEBA', 'CUENTA', CONCAT('C-', @cuenta), @cliente, @cuenta);
+        """,
+        ficha.cliente,
+        ficha.cuenta,
+        estado,
+    )
+
+
+def _cargo(bd, cliente: int, cargo: str, organo: int = 1, cese=None) -> None:
+    bd.execute(
+        "INSERT Organizacion.MiembroGobierno (IdOrgano, IdCliente, Cargo, FechaCese) VALUES (?, ?, ?, ?)",
+        organo,
+        cliente,
+        cargo,
+        cese,
+    )
+
+
+def _secretario(bd, cliente: int, organo: int = 1) -> None:
+    bd.execute(
+        "INSERT Organizacion.DignidadGobierno (IdOrgano, IdCliente, Dignidad) VALUES (?, ?, 'Secretario')",
+        organo,
+        cliente,
+    )
+
+
+def _suscripcion(bd, cliente: int, accion: str, tipo: str = "COMERCIAL") -> None:
+    bd.execute(
+        """
+        INSERT Notificaciones.Suscripcion (IdCliente, TipoEnvio, Accion, Medio, Referencia, VersionTexto,
+            Otorgante, RegistradoPor)
+        VALUES (?, ?, ?, 'OFICINA', N'PRUEBA', N'v1', 'TITULAR', 1)
+        """,
+        cliente,
+        tipo,
+        accion,
+    )
+
+
+def test_los_numeros_de_la_entidad_absorbida_llevan_a_la_principal(bd):
+    principal, repetida = union.ficha(bd, "9900000001"), union.ficha(bd, "9900000002")
+    for ficha in (principal, repetida):
+        _numeros_anteriores(bd, ficha)
+    solicitud = _unir(bd, repetida.cliente, principal.cliente)
+    assert _filas(bd, "SELECT DISTINCT IdCliente FROM Sistema.AbsorcionNumero") == [
+        (principal.cliente,)
+    ]
+    resumen = bd.execute(
+        "SELECT Resumen FROM Clientes.PersonaFusion WHERE IdSolicitud = ?",
+        solicitud,
+    ).fetchval()
+    assert json.loads(resumen)["tablas"]["Sistema.AbsorcionNumero"] == {
+        "movido": [
+            f"PRUEBA/CLIENTE/S-{repetida.cliente}",
+            f"PRUEBA/CUENTA/C-{repetida.cuenta}",
+        ]
+    }
+
+
+def test_los_cargos_de_gobierno_pasan_con_su_historia(bd):
+    principal, repetida = union.ficha(bd, "9900000001"), union.ficha(bd, "9900000002")
+    # Representante y vocal a la vez, y un período anterior en el mismo consejo: es válido
+    _cargo(bd, principal.cliente, "Representante", organo=3)
+    _cargo(bd, principal.cliente, "Vocal", cese="20251231")
+    _cargo(bd, repetida.cliente, "Vocal")
+    _secretario(bd, repetida.cliente, organo=2)
+    _unir(bd, repetida.cliente, principal.cliente)
+    for tabla, filas in (("MiembroGobierno", 3), ("DignidadGobierno", 1)):
+        assert (
+            _filas(bd, f"SELECT IdCliente FROM Organizacion.{tabla}")
+            == [(principal.cliente,)] * filas
+        )
+
+
+def test_la_preferencia_de_la_principal_manda_en_cada_canal(bd):
+    principal, repetida = union.ficha(bd, "9900000001"), union.ficha(bd, "9900000002")
+    for cliente, canal, activo in (
+        (principal.cliente, "SMS", 1),
+        (repetida.cliente, "SMS", 0),
+        (repetida.cliente, "CORREO", 0),
+    ):
+        bd.execute(
+            "INSERT Notificaciones.PreferenciaAviso (IdCliente, Canal, Activo) VALUES (?, ?, ?)",
+            cliente,
+            canal,
+            activo,
+        )
+    _unir(bd, repetida.cliente, principal.cliente)
+    assert _filas(
+        bd,
+        "SELECT Canal, Activo FROM Notificaciones.PreferenciaAviso WHERE IdCliente = ? ORDER BY Canal",
+        principal.cliente,
+    ) == [("CORREO", False), ("SMS", True)]
+
+
+@pytest.mark.parametrize(
+    ("acciones", "rige"),
+    [
+        ([("principal", "ALTA"), ("repetida", "OPOSICION")], "OPOSICION"),
+        ([("principal", "ALTA"), ("repetida", "BAJA")], "BAJA"),
+        ([("repetida", "OPOSICION"), ("principal", "ALTA")], "ALTA"),
+        ([("principal", "BAJA"), ("repetida", "ALTA")], "BAJA"),
+        ([("repetida", "BAJA"), ("repetida", "ALTA")], None),
+        ([("repetida", "ALTA"), ("repetida", "OPOSICION")], "OPOSICION"),
+    ],
+)
+def test_una_baja_de_envios_vale_para_la_persona_y_un_permiso_no_se_copia(
+    bd, acciones, rige
+):
+    fichas = {
+        "principal": union.ficha(bd, "9900000001").cliente,
+        "repetida": union.ficha(bd, "9900000002").cliente,
+    }
+    for quien, accion in acciones:
+        _suscripcion(bd, fichas[quien], accion)
+    _unir(bd, fichas["repetida"], fichas["principal"])
+    with calculo._aplicacion(bd, 41) as conn:
+        ultima = preferencias_repository.ultima_accion(
+            conn, fichas["principal"], "COMERCIAL"
+        )
+    assert ultima == rige
+
+
 def _con_garantia(bd, repetida, principal, _otra) -> None:
     bd.execute(
         """
@@ -503,6 +636,20 @@ def _con_tutores(bd, repetida, principal, otra) -> None:
 
 def _con_empresa(bd, repetida, principal, otra) -> None:
     _representacion(bd, otra.cliente, repetida.cliente, principal.cliente)
+
+
+def _con_dos_consejos(bd, repetida, principal, _otra) -> None:
+    _cargo(bd, principal.cliente, "Vocal", organo=1)
+    _cargo(bd, repetida.cliente, "Vocal", organo=2)
+
+
+def _con_secretaria(bd, repetida, principal, _otra) -> None:
+    _cargo(bd, principal.cliente, "Vocal")
+    _secretario(bd, repetida.cliente)
+
+
+def _con_absorcion(bd, repetida, _principal, _otra) -> None:
+    _numeros_anteriores(bd, repetida, "SIMULADA")
 
 
 def _con_cola_de_cuenta(bd, _repetida, principal, _otra) -> None:
@@ -549,6 +696,9 @@ def _con_estados(repetida_en: str, principal_en: str):
         (_con_relacion, "RELACION_ENTRE_FICHAS"),
         (_con_tutores, "RESPONSABLES_DISTINTOS"),
         (_con_empresa, "MISMA_EMPRESA"),
+        (_con_dos_consejos, "MISMO_CARGO"),
+        (_con_secretaria, "MISMO_CARGO"),
+        (_con_absorcion, "ABSORCION_EN_CURSO"),
         (_con_cola_de_cuenta, "APROBACION_EN_CURSO"),
         (_con_cola_de_transaccion, "APROBACION_EN_CURSO"),
         (_otro_tipo, "TIPOS_DISTINTOS"),

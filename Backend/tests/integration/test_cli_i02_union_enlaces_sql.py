@@ -21,7 +21,7 @@ laboratorio = base.laboratorio
 ESTRUCTURA = base.BACKEND / "tests/sql/cli_i02_fusion.sql"
 IDENTIDAD = base.MIGRACION.with_name("202612301300_cli_i02_identidad_fusiones")
 GARANTES = base.MIGRACION.with_name("202612301301_cli_i02_garantes_ficha")
-ENLACES = base.MIGRACION.with_name("202612301600_cli_i02_union_enlaces")
+ENLACES = base.MIGRACION.with_name("202701011900_cli_i02_union_enlaces")
 MARCAS = {
     "@entidad@": """IdEntidad smallint NOT NULL
         DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))""",
@@ -29,6 +29,7 @@ MARCAS = {
         REFERENCES Clientes.Cliente (IdCliente, IdEntidad)""",
 }
 CAMBIAN = (
+    "FK_AbsorcionNumero_Cuenta",
     "FK_CreditoDesembolso_CuentaCliente",
     "FK_CreditoDesembolso_Solicitud",
     "FK_CreditoSolicitud_BuroCliente",
@@ -138,7 +139,7 @@ def ficha(conn: pyodbc.Connection, documento: str, entidad: int = 41) -> Ficha:
 
 
 def _enlaces(conn: pyodbc.Connection) -> dict[str, tuple]:
-    """Columnas, acción y si la base confía en cada uno de los cinco."""
+    """Columnas, acción y si la base confía en cada uno de los seis."""
     filas = conn.execute(
         """
         SELECT f.name, f.update_referential_action_desc AS Accion,
@@ -148,7 +149,7 @@ def _enlaces(conn: pyodbc.Connection) -> dict[str, tuple]:
                 WITHIN GROUP (ORDER BY COL_NAME(c.parent_object_id, c.parent_column_id)) AS Pares
         FROM sys.foreign_keys AS f
         JOIN sys.foreign_key_columns AS c ON c.constraint_object_id = f.object_id
-        WHERE f.name IN (?, ?, ?, ?, ?)
+        WHERE f.name IN (?, ?, ?, ?, ?, ?)
         GROUP BY f.name, f.update_referential_action_desc, f.is_disabled, f.is_not_trusted
         """,
         *CAMBIAN,
