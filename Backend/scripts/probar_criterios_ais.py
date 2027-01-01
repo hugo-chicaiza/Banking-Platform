@@ -528,14 +528,23 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
     cambian = directas = 0
     for codigo in sorted(set(registro.TAREAS) - set(GLOBALES)):
         try:
+            previa = fila[0] if (fila := _ultima(A, codigo)) else 0
             try:
                 planificador.ejecutar_codigo(codigo, registrada)
-                corridas.append(codigo)
+                # El ejecutor no lanza si quedaron errores: manda lo que registró
+                nueva = _ultima(A, codigo, previa)
+                if nueva is not None and nueva[1] == "Exitoso":
+                    corridas.append(codigo)
+                else:
+                    sin_correr.append(f"{codigo} ({nueva[1] if nueva else 'sin fila'})")
             except TareaRechazada:
                 # Deshabilitada en la copia: se prueba su función, sin el ejecutor
                 with entidad.en_entidad(registrada):
-                    registro.TAREAS[codigo].funcion()
-                directas += 1
+                    conteo = registro.TAREAS[codigo].funcion()
+                if conteo.errores:
+                    sin_correr.append(f"{codigo} ({conteo.errores} errores)")
+                else:
+                    directas += 1
         except Exception as exc:  # noqa: BLE001 - sin red varias no terminan
             # Solo el tipo y el código de negocio: nunca el mensaje
             detalle = getattr(exc, "detail", None)
@@ -554,7 +563,9 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
             f"{directas} deshabilitadas en la copia por su función",
         )
     if sin_correr:
-        informe.fallo(1000, f"no terminaron en el ensayo: {', '.join(sin_correr)}")
+        informe.fallo(
+            1000, f"no terminaron con éxito en el ensayo: {', '.join(sin_correr)}"
+        )
 
 
 def bitacora(informe: Informe) -> None:
@@ -1043,6 +1054,8 @@ def objetos_sql(informe: Informe) -> None:
 
 
 def _invocar_objetos(informe: Informe) -> None:
+    # Un aviso pendiente cambiaría filas mientras se comparan las fotos
+    _esperar_avisos(A)
     _esperar_avisos(B)
     cuenta, transaccion = _una_cuenta(B)
     probar_objetos_sql.invocar(informe, cuenta, transaccion)

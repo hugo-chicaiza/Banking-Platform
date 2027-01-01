@@ -75,6 +75,10 @@ _FIJOS: dict[str, Any] = {
 }
 # Sin fila de B que señalar
 _SIN_FILA = 2_000_000_000
+# (error como A, error como B): A no encuentra la fila y B pasa de esa comprobación
+_PARES = {("51401", "51402"), ("51203", "51206"), ("55101", "55102"), ("52202", "2627")}
+# La llamada no llegó a ejecutarse como debía: argumentos mal armados
+_DEL_ARNES = ("102", "137", "201", "206", "220", "245", "257", "8114", "8115", "8144")
 
 
 def _tipo(tipo: str, largo: int, precision: int, escala: int) -> str:
@@ -87,25 +91,40 @@ def _tipo(tipo: str, largo: int, precision: int, escala: int) -> str:
     return tipo
 
 
+def _es_uuid(valor: Any) -> bool:
+    try:
+        uuid.UUID(str(valor))
+    except ValueError:
+        return False
+    return True
+
+
 def _argumento(nombre: str, tipo: str, fijos: dict[str, Any]) -> Any:
+    """Un valor del tipo del parámetro; de una fila de B cuando la hay."""
     if nombre == "identidad":
         return B
     if nombre in fijos:
         return fijos[nombre]
-    if tipo in ("date", "datetime", "datetime2"):
+    if tipo in ("date", "datetime", "datetime2", "smalldatetime"):
         return hoy()
-    if (valor := muestra(_COLUMNA.get(nombre, nombre))) is not None:
-        return valor
-    if tipo == "uniqueidentifier":
-        return str(uuid.uuid4())
     if tipo in ("binary", "varbinary"):
         return bytes(32)
-    if nombre in ("org", "organizacion"):
-        return f"org_ensayo_{B}"
-    if tipo in ("bigint", "int", "smallint", "tinyint"):
-        return {"anio": hoy().year, "mes": hoy().month}.get(nombre, _SIN_FILA)
+    if tipo in ("decimal", "numeric", "money", "smallmoney", "float", "real"):
+        return Decimal("1.00")
     if tipo == "bit":
         return 0
+    valor = muestra(_COLUMNA.get(nombre, nombre))
+    if tipo in ("bigint", "int", "smallint", "tinyint"):
+        if type(valor) is int:
+            return valor
+        defecto = _SIN_FILA if tipo in ("bigint", "int") else 1
+        return {"anio": hoy().year, "mes": hoy().month}.get(nombre, defecto)
+    if tipo == "uniqueidentifier":
+        return valor if _es_uuid(valor) else str(uuid.uuid4())
+    if nombre in ("org", "organizacion"):
+        return f"org_ensayo_{B}"
+    if isinstance(valor, str):
+        return valor
     return "[]" if "json" in nombre or nombre == "contenido" else "AIS993"
 
 
@@ -159,7 +178,8 @@ def _llamada(esquema: str, objeto: str, clase: str, parametros: list) -> str:
 
 def _ejecutar(base: str, como: int, sql: str, valores: list) -> dict[str, Any]:
     """Invoca dentro de una transacción que se deshace; antes de deshacer mira, con la
-    misma conexión, las filas de cada cooperativa."""
+    misma conexión, las filas de cada cooperativa. Solo el rechazo de la llamada es un
+    resultado: si falla la foto, se propaga."""
     resultado: dict[str, Any] = {"error": None, "filas": [], "cambia": {}}
     with _en(como), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
         transaccion = conn.begin()
@@ -174,31 +194,41 @@ def _ejecutar(base: str, como: int, sql: str, valores: list) -> dict[str, Any]:
 
         try:
             antes = mirar()
-            cursor = conn.connection.cursor()
             try:
-                cursor.execute(sql, *valores)
-                while True:
-                    if cursor.description:
-                        columnas = [c[0] for c in cursor.description]
-                        resultado["filas"] += [
-                            dict(zip(columnas, fila, strict=True))
-                            for fila in cursor.fetchall()
-                        ]
-                    if not cursor.nextset():
-                        break
-            finally:
-                cursor.close()
-            despues = mirar()
-            resultado["cambia"] = {
-                de: sorted(t for t, h in despues[de].items() if antes[de].get(t) != h)
-                for de in (A, B)
-            }
-        except Exception as exc:  # noqa: BLE001 - el rechazo es un resultado válido
-            numero = re.search(r"\((\d{3,6})\)", str(getattr(exc, "orig", exc)))
-            resultado["error"] = numero[1] if numero else type(exc).__name__
+                cursor = conn.connection.cursor()
+                try:
+                    cursor.execute(sql, *valores)
+                    while True:
+                        if cursor.description:
+                            columnas = [c[0] for c in cursor.description]
+                            resultado["filas"] += [
+                                dict(zip(columnas, fila, strict=True))
+                                for fila in cursor.fetchall()
+                            ]
+                        if not cursor.nextset():
+                            break
+                finally:
+                    cursor.close()
+            except Exception as exc:  # noqa: BLE001 - el rechazo es un resultado
+                numero = re.search(r"\((\d{3,6})\)", str(getattr(exc, "orig", exc)))
+                resultado["error"] = numero[1] if numero else type(exc).__name__
+            else:
+                despues = mirar()
+                resultado["cambia"] = {
+                    de: sorted(
+                        t for t, h in despues[de].items() if antes[de].get(t) != h
+                    )
+                    for de in (A, B)
+                }
         finally:
             transaccion.rollback()
     return resultado
+
+
+def _foto(base: str) -> dict:
+    """Las filas de B ya confirmadas."""
+    with _en(B), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
+        return huellas_en(conn, B)
 
 
 def _con_datos(resultado: dict[str, Any]) -> bool:
@@ -258,11 +288,21 @@ def invocar(informe: Any, cuenta_b: int, transaccion_b: int) -> None:
                     for n, v in zip(nombres, valores, strict=True)
                 )
                 sql = _llamada(esquema, objeto, clase, parametros)
+                antes = _foto(base)
                 control = _ejecutar(base, B, sql, valores)
                 ataque = _ejecutar(base, A, sql, valores)
+                sin_deshacer = _foto(base) != antes
             except Exception as exc:  # noqa: BLE001 - que sigan los demás objetos
                 informe.fallo(993, f"{quien} sin invocar: {type(exc).__name__}")
                 continue
+            if sin_deshacer:
+                informe.fallo(
+                    993, f"{quien}: las filas de B no volvieron a como estaban"
+                )
+            for como, corrida in (("A", ataque), ("B", control)):
+                error = corrida["error"]
+                if error and (error in _DEL_ARNES or not error.isdigit()):
+                    informe.fallo(993, f"{quien} no se ejecutó como {como}: {error}")
             if tablas := ataque["cambia"].get(B):
                 informe.fallo(993, f"{quien} de A cambió {', '.join(tablas[:10])} de B")
             filas = ataque["filas"]
@@ -277,7 +317,7 @@ def invocar(informe: Any, cuenta_b: int, transaccion_b: int) -> None:
             ):
                 informe.fallo(993, f"{quien} entrega a A datos de B")
             # El control vale si con esos ids B obtiene algo que A no
-            vale = (
+            vale = (ataque["error"], control["error"]) in _PARES or (
                 ajeno
                 and not control["error"]
                 and (control["cambia"].get(B) or _con_datos(control))
