@@ -33,6 +33,7 @@ from app.core.security.permisos import PERMISOS
 from app.main import app
 from app.modules.aprobaciones import identidad
 from app.modules.auth import personal
+from app.modules.seguridad import service as seguridad_service
 from scripts import datos_sinteticos
 from scripts.peticiones_openapi import normal, peticion
 
@@ -76,6 +77,20 @@ _COLUMNAS = text(
        WHERE REPLACE(c.name, '_', '') = :nombre
        ORDER BY c.is_identity DESC, s.name, t.name"""
 )
+
+
+# Parámetros de ruta cuyo nombre no es el de la columna que identifican
+_COLUMNA = {
+    "idaut": "idcuentaautorizado",
+    "idbien": "idgarantebien",
+    "idemail": "idclienteemail",
+    "idlimite": "idlimiteoperacion",
+    "idprogramacion": "idproductocanalcupo",
+    "idret": "idretencion",
+    "idsub": "idsubproducto",
+    "idtutor": "idcliente",
+    "idvalor": "idparametrovalor",
+}
 
 
 def _en(id_entidad: int):
@@ -183,6 +198,13 @@ def simular_workos(usuario: int) -> None:
         def get_organization_role(self, *_: Any) -> SimpleNamespace:
             return SimpleNamespace(permissions=_PERMISOS)
 
+        # Catálogo y roles vacíos: sin esto, /seguridad pide la clave real y da 500
+        def list_permissions(self, **_: Any) -> SimpleNamespace:
+            return SimpleNamespace(data=[], list_metadata=SimpleNamespace(after=None))
+
+        def list_organization_roles(self, *_: Any) -> SimpleNamespace:
+            return SimpleNamespace(data=[])
+
     def sin_red(*_: Any, **__: Any) -> Any:
         raise httpx.ConnectError("sin red en el ensayo")
 
@@ -229,6 +251,7 @@ def simular_workos(usuario: int) -> None:
     auth._agencia_operativa_db = matriz
     auth._agencias_permitidas_db = lambda *a: (matriz(),)
     identidad.get_workos = Identidad
+    seguridad_service.get_workos = Identidad
     # La acreditación personal depende de un ingreso real en WorkOS
     personal.verificar = lambda *_: True
     # Las dos cooperativas del ensayo, con todos los módulos contratados
@@ -281,7 +304,7 @@ def _correr() -> int:
         .get("parameters", [])
         if p["in"] == "path"
     }
-    valores = {n: v for n in nombres if (v := muestra(n)) is not None}
+    valores = {n: v for n in nombres if (v := muestra(_COLUMNA.get(n, n))) is not None}
     socio = muestra("idcliente")
     if socio is None:
         print("fallo: B no tiene socios; ejecute antes scripts.datos_sinteticos")

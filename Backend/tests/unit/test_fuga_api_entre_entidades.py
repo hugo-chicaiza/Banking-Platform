@@ -286,6 +286,20 @@ def filas_de(
 ) -> list[dict[str, Any]]:
     """Lo que la entidad `e` puede ver. Lo que no reconoce no devuelve filas."""
     propio = IDS[e]
+    # Calendario: sin él, las rutas que fechan su operación se quedan en un 500
+    if sql.lstrip().startswith("SELECT Contabilidad.fn_IdFechaContable("):
+        return [{"id_fecha_contable": 1}]
+    if "WHERE IdFechaContable = :id_fecha_contable" in sql:
+        return [
+            {
+                "id_fecha_contable": 1,
+                "fecha": HOY,
+                "es_dia_contable": True,
+                "es_feriado": False,
+                "es_fin_de_semana": False,
+                "hora_corte": None,
+            }
+        ]
     if "FROM Seguridad.TransaccionesInterfaz" in sql and p.get("codigo") in {
         "SEG-DIRECTORIO",
         "SEG-MFA-EXCEPCION",
@@ -937,8 +951,17 @@ def _sin_ejercer() -> set[str]:
     return {linea for linea in lineas if linea and not linea.startswith("#")}
 
 
+# Con el calendario doble llegan a SQL, pero se rechazan antes de buscar su recurso
+_PARADAS_ANTES = {
+    "GET /api/v1/contabilidad/redenciones-aportes/control-anual",
+    "POST /api/v1/contabilidad/redenciones-aportes/asignacion",
+    "POST /api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas",
+    "PUT /api/v1/creditos/parametros-politica/{clave}",
+}
+
+
 def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
-    """Llegó a SQL y no terminó en un rechazo de validación ni en un error 5xx."""
+    """Llegó a su recurso y no terminó en un rechazo de validación ni en un 5xx."""
     # La consulta de vigencia es común a toda sesión. La ruta debe llegar a su propio SQL.
     if (
         not any(
@@ -958,6 +981,53 @@ def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     return respuesta.status_code != 422 and not (
         respuesta.status_code == 400 and b'"DATOS_INVALIDOS"' in respuesta.content
     )
+
+
+_PERIODO = {"anio": 2026, "mes": 11}
+_CANTIDAD = {"cantidad": 1}
+# Lo que la petición genérica no sabe formar: valores por nombre, y cuerpo o consulta
+_ENTRADAS: dict[str, dict[str, Any]] = {
+    "GET /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
+    "POST /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
+    "GET /api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos": {
+        "valores": _PERIODO
+    },
+    "GET /api/v1/contabilidad/fechas-contables/{fecha}": {
+        "valores": {"fecha": HOY.isoformat()}
+    },
+    "GET /api/v1/catalogos/paises/{codigo_pais}/ciudades": {
+        "valores": {"codigopais": "ECU"}
+    },
+    "PATCH /api/v1/agencias/{id_agencia}/estado": {"valores": {"idagencia": AGENCIA}},
+    "PATCH /api/v1/organizacion/agencias/{id_agencia}/estado": {
+        "valores": {"idagencia": AGENCIA}
+    },
+    "POST /api/v1/clientes/busqueda": {"json": {"nombre": NOMBRE[B]}},
+    "POST /api/v1/clientes/busqueda/exportacion": {"json": {"nombre": NOMBRE[B]}},
+    "PATCH /api/v1/clientes/{idCliente}/documentos/{idDocumento}": {
+        "valores": {"version": "0" * 16}
+    },
+    "POST /api/v1/creditos/solicitudes": {"valores": {"plazomeses": 12}},
+    "PUT /api/v1/cuentas/{idCuenta}/cupos/{idCanal}": {
+        "valores": {"maxtransaccionesdia": 1}
+    },
+    "POST /api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion": {
+        "valores": _CANTIDAD
+    },
+    "POST /api/v1/caja/jornadas/{idJornada}/devoluciones": {"valores": _CANTIDAD},
+    "PUT /api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador": {
+        "valores": _CANTIDAD
+    },
+}
+
+
+def _generada(ruta: str) -> dict[str, Any]:
+    entrada = _ENTRADAS.get(ruta, {})
+    datos = peticion(app.openapi(), ruta, IDS[B], entrada.get("valores"))
+    if "json" in entrada:
+        datos["json"] = entrada["json"]
+    datos["params"] |= entrada.get("params", {})
+    return datos
 
 
 def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatch):
@@ -1254,7 +1324,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         else:
             respuesta = pedir(A, metodo, camino, json=carga)
             if not _cuenta_como_ejercida(motor, respuesta):
-                generada = peticion(app.openapi(), ruta, IDS[B])
+                generada = _generada(ruta)
                 motor.sentencias.clear()
                 contador.reiniciar()
                 respuesta = pedir(A, metodo, generada.pop("camino"), **generada)
@@ -1265,7 +1335,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         fuera += [
             f"{ruta}: entidad {s.entidad}" for s in motor.sentencias if s.entidad != A
         ]
-        if not _cuenta_como_ejercida(motor, respuesta):
+        if ruta in _PARADAS_ANTES or not _cuenta_como_ejercida(motor, respuesta):
             no_ejercidas.add(ruta)
     assert fuera == []
     anotadas = _sin_ejercer()
