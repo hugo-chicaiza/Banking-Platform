@@ -450,12 +450,6 @@ def listar_direcciones(conn: Connection, id_cliente: int) -> list[dict[str, Any]
     return _direcciones_por_clientes(conn, [id_cliente], solo_activas=False)
 
 
-_POR_NUMERO_ANTERIOR = """
-              AND IdCliente IN (SELECT IdCliente FROM Sistema.AbsorcionNumero
-                                WHERE NumeroAnterior = :numero_anterior)
-"""
-
-
 def consultar_clientes(
     conn: Connection,
     *,
@@ -572,10 +566,10 @@ def consultar_clientes(
               AND (:agencia IS NULL OR IdAgenciaRegistro = :agencia)
               AND (:tipo_cliente IS NULL OR TipoCliente = :tipo_cliente)
               AND (:estado IS NULL OR Estado = :estado)
-              """
-        # PAR-I09: la tabla solo se toca cuando se busca por ella.
-        + ("" if numero_anterior is None else _POR_NUMERO_ANTERIOR)
-        + """
+              -- PAR-I09: el número que tenía en una entidad absorbida.
+              AND (:numero_anterior IS NULL
+                   OR IdCliente IN (SELECT IdCliente FROM Sistema.AbsorcionNumero
+                                    WHERE NumeroAnterior = :numero_anterior))
               -- Solo dígitos y por el final: el prefijo del país o el 0 no importan.
               AND (:telefono IS NULL
                    OR REPLACE(TRANSLATE(TelefonoCelular, '+-(). ', '      '), ' ', '')
