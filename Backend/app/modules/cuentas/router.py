@@ -332,6 +332,7 @@ def buscar_cuentas(
             conn,
             id_cliente=datos.id_cliente,
             numero_cuenta=datos.numero_cuenta,
+            numero_anterior=datos.numero_anterior,
             estado=datos.estado,
             id_agencia=agencia,
             page=datos.page,

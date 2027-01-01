@@ -180,6 +180,7 @@ def test_cta02_sin_filtros_resumen_y_orden_predeterminado():
     assert params == {
         "id_cliente": None,
         "numero_cuenta": None,
+        "numero_anterior": None,
         "estado": None,
         "id_agencia": None,
         "campo": "IdCuenta",
@@ -236,7 +237,7 @@ def test_cta02_filtros_individuales_y_combinados(filtros, estado_bd):
             estado_bd if nombre == "estado" else filtros.get(nombre)
         )
         assert f"(:{nombre} IS NULL OR c.{columna} = :{nombre})" in sql
-    assert sql.count("AND (:") == 3
+    assert sql.count("AND (:") == 4
     assert "LIKE" not in sql
     assert len(db.consultas) == 1
     _assert_solo_lectura(db)
