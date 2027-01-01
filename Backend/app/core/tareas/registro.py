@@ -176,6 +176,12 @@ def _inactivar_personal() -> Conteo:
     return ejecutar()
 
 
+def _eventos_proveedor() -> Conteo:
+    from app.modules.auth.eventos_proveedor import ejecutar
+
+    return ejecutar()
+
+
 def _directorio_personal() -> Conteo:
     from app.modules.auth.directorio import sincronizar
 
@@ -189,6 +195,7 @@ TAREAS: dict[str, Tarea] = {
     ),
     "NOT_EVALUAR_REGLAS": Tarea("NOT_EVALUAR_REGLAS", _evaluar_reglas_negocio),
     "SEG_DIRECTORIO_PERSONAL": Tarea("SEG_DIRECTORIO_PERSONAL", _directorio_personal),
+    "SEG_EVENTOS_PROVEEDOR": Tarea("SEG_EVENTOS_PROVEEDOR", _eventos_proveedor),
     "SEG_INACTIVAR_PERSONAL": Tarea("SEG_INACTIVAR_PERSONAL", _inactivar_personal),
     "SES_CIERRE_VENCIDAS": Tarea("SES_CIERRE_VENCIDAS", _cerrar_sesiones_vencidas),
     **TAREAS_CLIENTES,
@@ -233,6 +240,7 @@ CADENCIAS: dict[str, Cadencia] = {
     "SES_CIERRE_VENCIDAS": cada(60),
     "TRX_VENCER_INUSUALES": cada(60),
     "SEG_DIRECTORIO_PERSONAL": cada(60),
+    "SEG_EVENTOS_PROVEEDOR": cada(60),
     "SEG_INACTIVAR_PERSONAL": cada(60),
     "APR_RECUPERACION": cada(60),
     "APR_AUD_RELEVO": cada(60),
