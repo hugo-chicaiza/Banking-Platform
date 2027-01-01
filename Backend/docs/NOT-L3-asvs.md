@@ -204,8 +204,8 @@ Según el campo y el estado:
 | 5.4.1 | cumple | `unit/test_notificaciones_plantillas.py::test_el_nombre_del_adjunto_no_lleva_ruta_y_conserva_la_extension` |
 | 5.4.2 | cumple | `unit/test_pdf.py::test_nombre_de_archivo_seguro`<br>`unit/test_documentos.py::test_enlace_de_descarga` |
 | 5.4.3 | cumple | `unit/test_notificaciones_plantillas.py::test_un_adjunto_pasa_por_el_antivirus` |
-| 6.3.5 | pendiente | En curso en #2185 |
-| 6.3.7 | pendiente | En curso en #2185 |
+| 6.3.5 | pendiente | `unit/test_eventos_proveedor.py`, `integration/test_eventos_avisos_sql.py`. Falta la prueba en QA con WorkOS (#2185) |
+| 6.3.7 | pendiente | `unit/test_eventos_proveedor.py`, `integration/test_eventos_avisos_sql.py`. Falta la prueba en QA con WorkOS (#2185) |
 | 8.1.1, 8.1.2 | cumple | Quién puede hacer qué, en este documento<br>`unit/test_autorizacion.py::test_tabla_de_roles_cubre_todas_las_rutas_protegidas` |
 | 8.1.3, 8.1.4, 8.2.4, 8.3.2, 8.4.2 | plataforma | Sesión, autenticación y acceso de administración: #2168 |
 | 8.2.1 | cumple | `unit/test_autorizacion.py::test_tabla_de_roles_cubre_todas_las_rutas_protegidas`<br>`unit/test_autorizacion.py::test_rol_fuera_de_la_tarea_recibe_403` |

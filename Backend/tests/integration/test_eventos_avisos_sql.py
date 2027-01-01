@@ -24,6 +24,7 @@ from app.core.config.logs import _AgregarTraceId
 from app.core.database import entidad, tras_confirmar
 from app.core.trazabilidad import en_traza
 from app.modules.auditoria import alertas
+from app.modules.auth import avisos_personal, eventos_proveedor
 from app.modules.clientes import repository as clientes
 from app.modules.clientes import tareas as clientes_tareas
 from app.modules.cuentas import service as cuentas
@@ -94,15 +95,31 @@ _OTRAS = f"""
         IdHistorial int IDENTITY PRIMARY KEY, IdTarjeta int, TipoEvento varchar(20),
         EstadoAnterior varchar(20), EstadoActual varchar(20), Descripcion nvarchar(100),
         RealizadoPor int);
-    CREATE TABLE Auditoria.ReglaAlerta(Codigo varchar(20) PRIMARY KEY, Nombre nvarchar(80));
+    CREATE TABLE Auditoria.ReglaAlerta(
+        Codigo varchar(50), Nombre nvarchar(120), Descripcion nvarchar(300),
+        CodigoEvento varchar(100), FiltroResultado varchar(20), FiltroTexto nvarchar(100),
+        CantidadMinima int, VentanaMinutos int, AgruparPor varchar(20),
+        Estado char(1) DEFAULT 'A', {_ENTIDAD}, PRIMARY KEY(IdEntidad, Codigo));
+    CREATE TABLE Auditoria.AlertaEvento(
+        IdAlerta int, AuditoriaID int, PRIMARY KEY(IdAlerta, AuditoriaID));
+    ALTER TABLE Auditoria.Bitacora ADD
+        AuditoriaID int, UsuarioID int, Resultado varchar(20), FechaHoraUTC datetime2;
+    CREATE TABLE Seguridad.EventoPersonal(
+        Evento varchar(100) NOT NULL, UsuarioID int NOT NULL, Tipo varchar(40) NOT NULL,
+        CreadoUTC datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        Avisado bit NOT NULL DEFAULT 0, OrigenUTC datetime2, {_ENTIDAD},
+        PRIMARY KEY(IdEntidad, Evento));
     CREATE TABLE Auditoria.Alerta(
-        IdAlerta int PRIMARY KEY, CodigoRegla varchar(20), Estado varchar(10),
+        IdAlerta int PRIMARY KEY, CodigoRegla varchar(50), Estado varchar(10),
         FechaCreacionUTC datetime2 DEFAULT SYSUTCDATETIME(), {_ENTIDAD});
     CREATE TABLE Organizacion.Usuarios(
         UsuarioID int PRIMARY KEY, Email varchar(100), Estado varchar(10),
-        RolesWorkOS varchar(200));
-    INSERT Auditoria.ReglaAlerta VALUES ('R1', N'Intentos fallidos de acceso');
-    INSERT Organizacion.Usuarios VALUES
+        RolesWorkOS varchar(200), KeyUsuario varchar(64), {_ENTIDAD});
+    INSERT Auditoria.ReglaAlerta(Codigo, Nombre, CodigoEvento) VALUES
+        ('R1', N'Intentos fallidos de acceso', 'LOGIN'),
+        ('R2', N'Reversos repetidos', 'REVERSO'),
+        ('R3', N'Accesos denegados repetidos', 'ACCESO_DENEGADO');
+    INSERT Organizacion.Usuarios(UsuarioID, Email, Estado, RolesWorkOS) VALUES
         (1, 'admin@example.com', 'Activo', 'CAJERO,ADMIN'),
         (2, 'baja@example.com', 'Inactivo', 'ADMIN'),
         (3, 'caja@example.com', 'Activo', 'CAJERO'),
@@ -118,6 +135,7 @@ _OTRAS = f"""
            ('4010000000003333', 13, '001', 1, 1000, 1, 1),
            ('4010000000002222', 22, '001', 1, 1000, 1, 1);
 """
+_PROVEEDOR = "seguridad/202612301800_seg_eventos_proveedor"
 # IdCuenta de cada cliente
 _CUENTA = {11: 1, 13: 2, 22: 3}
 
@@ -168,7 +186,8 @@ def motor():
                 )
                 conn.exec_driver_sql(
                     "CREATE VIEW Auditoria.vw_Bitacora AS "
-                    "SELECT CodigoEvento, NombreAccion FROM Auditoria.Bitacora"
+                    "SELECT AuditoriaID, UsuarioID, Resultado, FechaHoraUTC, "
+                    "CodigoEvento, NombreAccion FROM Auditoria.Bitacora"
                 )
                 conn.exec_driver_sql(
                     _bloque(
@@ -182,7 +201,7 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS)
+            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS, _PROVEEDOR)
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
                 for ruta in reversed(orden) if paso == "down" else orden:
@@ -714,6 +733,89 @@ def test_la_alerta_llega_a_los_administradores_y_se_recupera(motor, monkeypatch)
     )
     assert "Intentos fallidos de acceso" in aviso.Texto
     assert "192.0.2" not in aviso.Texto
+
+
+def test_la_alerta_llega_tambien_a_la_persona_afectada(motor, monkeypatch):
+    monkeypatch.setattr(alertas, "evaluar_alertas", lambda _c: alertas.Conteo())
+    with motor.begin() as conn:
+        # La 21 ya la revisó el administrador; la 22 vigila lo que hizo el usuario
+        conn.exec_driver_sql(
+            "INSERT Auditoria.Alerta (IdAlerta, CodigoRegla, Estado) VALUES "
+            "(21, 'R3', 'Revisada'), (22, 'R2', 'Revisada');"
+            "INSERT Auditoria.Bitacora (AuditoriaID, CodigoEvento, UsuarioID, Resultado, "
+            "FechaHoraUTC) VALUES "
+            "(1, 'ACCESO_DENEGADO', 3, 'Fallido', '2026-12-29T14:00:00'), "
+            "(2, 'ACCESO_DENEGADO', 3, 'Fallido', '2026-12-29T14:05:00'), "
+            "(3, 'ACCESO_DENEGADO', NULL, 'Fallido', '2026-12-29T14:06:00'), "
+            "(4, 'ACCESO_DENEGADO', 4, 'Exitoso', '2026-12-29T14:07:00'), "
+            "(5, 'REVERSO', 3, 'Fallido', '2026-12-29T14:08:00');"
+            "INSERT Auditoria.AlertaEvento (IdAlerta, AuditoriaID) VALUES "
+            "(21, 1), (21, 2), (21, 3), (21, 4), (22, 5);"
+        )
+    alertas.tarea_evaluar()
+    alertas.tarea_evaluar()
+    (aviso,) = _terminado(motor, "SOSPECHA:%")
+    assert (aviso.ClaveIdempotencia, aviso.IdUsuario, aviso.Categoria) == (
+        "SOSPECHA:21:3",
+        3,
+        "SEGURIDAD",
+    )
+    assert "solicitudes rechazadas hechas con su cuenta: 2." in aviso.Texto
+    assert "29/12/2026 a las 09:05" in aviso.Texto
+
+
+def test_un_cambio_de_factor_y_un_acceso_inusual_dejan_evento_y_aviso(
+    motor, monkeypatch
+):
+    ajustes = SimpleNamespace(workos_client_id="client_prueba")
+    monkeypatch.setattr(eventos_proveedor, "get_settings", lambda: ajustes)
+    monkeypatch.setattr(eventos_proveedor, "get_engine", lambda _db: motor)
+    monkeypatch.setattr(avisos_personal, "get_engine", lambda _db: motor)
+    monkeypatch.setattr(eventos_proveedor, "_desde", lambda _c, ahora: ahora)
+    bitacora = []
+    monkeypatch.setattr(
+        eventos_proveedor.audit,
+        "registrar_en_transaccion",
+        lambda _c, evento: bitacora.append((evento.accion, evento.usuario)),
+    )
+    with motor.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE Organizacion.Usuarios SET KeyUsuario = 'user_CAJA' WHERE UsuarioID = 3"
+        )
+    crudos = [
+        {
+            "id": f"event_{n}",
+            "event": nombre,
+            "created_at": "2026-12-29T14:00:00.000Z",
+            "data": {"user_id": llave},
+        }
+        for n, (nombre, llave) in enumerate(
+            [
+                ("authentication_factor.deleted", "user_CAJA"),
+                ("authentication.radar_risk_detected", "user_CAJA"),
+                # Los ids de WorkOS distinguen mayúsculas: no es la misma persona
+                ("authentication_factor.deleted", "user_caja"),
+            ]
+        )
+    ]
+    monkeypatch.setattr(eventos_proveedor, "leer", lambda _d: iter(crudos))
+    conteos = [eventos_proveedor.ejecutar() for _ in range(2)]
+    assert [(c.modificados, c.errores) for c in conteos] == [(2, 0), (0, 0)]
+    assert bitacora == [("SEG_AUTENTICACION_CAMBIADA", 3), ("SEG_ACCESO_INUSUAL", 3)]
+    avisos = _terminado(motor, "SEG:1:%")
+    assert [a.IdUsuario for a in avisos] == [3, 3]
+    textos = " ".join(a.Texto for a in avisos)
+    assert "Se quitó un método" in textos
+    assert "acceso inusual" in textos
+    assert _uno(motor, "SELECT COUNT(*) FROM Seguridad.EventoPersonal") == 2
+    assert not _uno(
+        motor, "SELECT COUNT(*) FROM Seguridad.EventoPersonal WHERE Avisado = 0"
+    )
+
+
+def test_la_tarea_del_proveedor_nace_inactiva(motor):
+    sql = "SELECT Estado FROM Sistema.Tarea WHERE Codigo = 'SEG_EVENTOS_PROVEEDOR'"
+    assert _uno(motor, sql) == "I"
 
 
 def test_la_reversa_del_contacto_anterior_se_niega_con_datos(motor):
