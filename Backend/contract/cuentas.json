@@ -227,6 +227,19 @@
             ],
             "title": "Numerocuenta"
           },
+          "numeroAnterior": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numeroanterior"
+          },
           "page": {
             "default": 1,
             "maximum": 21474836.0,

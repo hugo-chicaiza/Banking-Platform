@@ -25,10 +25,9 @@ from app.core.security.auth import (
 )
 from app.core.security.operador import (
     agencia_de_consulta,
+    agencia_de_lectura_de_cuentas,
     auditar,
     encolar_evento,
-    exigir_agencia,
-    exigir_agencia_autorizada,
     exigir_id_interno,
 )
 from app.modules.aprobaciones import router as aprobaciones
@@ -204,6 +203,28 @@ def finalizar_autorizado(
 
 
 _ROLES_CONSULTA = ["ASESOR", "CAJERO", "SUPERVISOR", "ADMIN", "CUMPLIMIENTO"]
+
+
+def _agencia_de_la_lectura(conn: Connection, usuario: Usuario, id_cuenta: int) -> str:
+    """Agencia activa; para el cajero, la de la cuenta (lee toda la cooperativa)."""
+    if "CAJERO" in usuario.roles:
+        agencia_de_lectura_de_cuentas(usuario, None)
+        return service.obtener_cuenta(conn, id_cuenta).id_agencia
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
+    return agencia
+
+
+def _filtros_auditados(**filtros: object) -> str:
+    """Qué se filtró. De los números de cuenta solo consta que se usaron."""
+    return " ".join(
+        f"{nombre}={'si' if nombre.startswith('numero') else valor}"
+        for nombre, valor in filtros.items()
+        if valor is not None
+    )
+
+
 _consultas_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
@@ -222,11 +243,21 @@ def listar_autorizados(
     idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
     usuario: Annotated[Usuario, Depends(require_auth)],
     conn: Db,
+    request: Request,
+    response: Response,
 ) -> list[AutorizadoCuenta]:
-    agencia = usuario.agencia()
-    if agencia is None:
-        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
-    return service.listar_autorizados(conn, idCuenta, agencia)
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Autorizados",
+        str(idCuenta),
+    ):
+        return service.listar_autorizados(
+            conn, idCuenta, _agencia_de_la_lectura(conn, usuario, idCuenta)
+        )
 
 
 @_consultas_router.get(
@@ -240,11 +271,21 @@ def listar_eventos(
     idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
     usuario: Annotated[Usuario, Depends(require_auth)],
     conn: Db,
+    request: Request,
+    response: Response,
 ) -> list[EventoCuenta]:
-    agencia = usuario.agencia()
-    if agencia is None:
-        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
-    return service.listar_eventos(conn, idCuenta, agencia)
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Eventos",
+        str(idCuenta),
+    ):
+        return service.listar_eventos(
+            conn, idCuenta, _agencia_de_la_lectura(conn, usuario, idCuenta)
+        )
 
 
 LectorCuenta = Annotated[Usuario, Depends(require_auth)]
@@ -283,12 +324,15 @@ def listar_cuentas(
     response.headers["Cache-Control"] = "no-store"
     with auditar(
         "CTA_CONSULTA", "Cuentas.Cuenta", usuario, ip_cliente(request.scope), "Listado"
-    ):
+    ) as evento:
+        evento.detalle = _filtros_auditados(
+            idCliente=id_cliente, estado=estado, idAgencia=id_agencia
+        )
         return service.listar_cuentas(
             conn,
             id_cliente=id_cliente,
             estado=estado,
-            id_agencia=agencia_de_consulta(usuario, id_agencia),
+            id_agencia=agencia_de_lectura_de_cuentas(usuario, id_agencia),
             page=page,
             page_size=page_size,
             sort=sort,
@@ -318,27 +362,26 @@ def buscar_cuentas(
     with auditar(
         "CTA_CONSULTA", "Cuentas.Cuenta", usuario, ip_cliente(request.scope), "Busqueda"
     ) as evento:
-        if (
-            "CAJERO" in usuario.roles
-            and datos.numero_cuenta is not None
-            and datos.id_agencia is None
-        ):
-            exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
-            exigir_id_interno(usuario.interno())
-            agencia = None
-        else:
-            agencia = agencia_de_consulta(usuario, datos.id_agencia)
+        filtros = evento.detalle = _filtros_auditados(
+            idCliente=datos.id_cliente,
+            estado=datos.estado,
+            idAgencia=datos.id_agencia,
+            numeroCuenta=datos.numero_cuenta,
+            numeroAnterior=datos.numero_anterior,
+        )
+        agencia = agencia_de_lectura_de_cuentas(usuario, datos.id_agencia)
         resultado = service.listar_cuentas(
             conn,
             id_cliente=datos.id_cliente,
             numero_cuenta=datos.numero_cuenta,
+            numero_anterior=datos.numero_anterior,
             estado=datos.estado,
             id_agencia=agencia,
             page=datos.page,
             page_size=datos.page_size,
             sort=datos.sort,
         )
-        evento.detalle = f"resultados={len(resultado.items)}"
+        evento.detalle = f"{filtros} resultados={len(resultado.items)}"
         return resultado
 
 
@@ -369,7 +412,7 @@ def obtener_cuenta(
         str(idCuenta),
     ):
         return service.obtener_detalle(
-            conn, idCuenta, agencia=agencia_de_consulta(usuario, None)
+            conn, idCuenta, agencia=agencia_de_lectura_de_cuentas(usuario, None)
         )
 
 
@@ -388,9 +431,6 @@ def consultar_intereses(
     response: Response,
 ) -> intereses.ResumenInteresesCuenta:
     """Consulta el importe pendiente y los últimos períodos de intereses de ahorro."""
-    agencia = usuario.agencia()
-    if agencia is None:
-        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
     response.headers["Cache-Control"] = "no-store"
     with auditar(
         "CTA_CONSULTA",
@@ -400,7 +440,9 @@ def consultar_intereses(
         "Intereses",
         str(idCuenta),
     ):
-        return intereses.resumen(conn, idCuenta, agencia)
+        return intereses.resumen(
+            conn, idCuenta, _agencia_de_la_lectura(conn, usuario, idCuenta)
+        )
 
 
 @_consultas_router.get(
@@ -430,7 +472,7 @@ def obtener_saldo(
         str(idCuenta),
     ):
         return service.obtener_saldo(
-            conn, idCuenta, agencia=agencia_de_consulta(usuario, None)
+            conn, idCuenta, agencia=agencia_de_lectura_de_cuentas(usuario, None)
         )
 
 
@@ -476,7 +518,7 @@ def listar_movimientos(
             conn,
             idCuenta,
             desde=desde,
-            agencia=agencia_de_consulta(usuario, None),
+            agencia=agencia_de_lectura_de_cuentas(usuario, None),
             hasta=hasta,
             tipo_transaccion=tipo_transaccion,
             page=page,

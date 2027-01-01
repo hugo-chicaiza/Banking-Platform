@@ -14,14 +14,17 @@ reportes, cualquier respuesta distinta de 200 o balance descuadrado es un fallo.
 
 import asyncio
 import base64
+import csv
 import hashlib
+import io
 import json
 import secrets
 import sys
 import tempfile
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -32,17 +35,20 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Depends, HTTPException
 from pydantic import SecretStr
+from pypdf import PdfReader
 from sqlalchemy import column, func, insert, select, table, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config.settings import get_settings
 from app.core.database import entidad
 from app.core.database.db import get_engine
+from app.core.security import audit
 from app.core.security.pin_version import version_desde_fecha
 from app.core.tareas import planificador, registro
 from app.core.tareas.catalogo import GLOBALES
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.main import app
+from app.modules.aprobaciones import tareas as aprobaciones
 from app.modules.atm import session as sesion_atm
 from app.modules.atm import terminales_repository
 from app.modules.atm.schemas import CuentaATM
@@ -59,7 +65,15 @@ from app.modules.parametros.service import hoy
 from app.modules.transacciones.numeracion import bloquear_numeracion
 from scripts import conciliar_entidades, datos_sinteticos, probar_objetos_sql
 from scripts.datos_entidad import ErrorDatos, describir
-from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
+from scripts.probar_fuga_api import (
+    MARCAS,
+    A,
+    B,
+    _en,
+    huellas,
+    preparar,
+    trae_marca,
+)
 
 Pedir = Callable[..., httpx.Response]
 ESPERA_AVISOS_S = 120
@@ -374,6 +388,57 @@ def cartera(pedir: Pedir, informe: Informe) -> None:
             informe.fallo(996, f"la cartera de {quien} al corte no lista créditos")
         else:
             informe.ok(996, f"la cartera de {quien} lista solo créditos propios")
+        archivo = pedir(
+            de,
+            "POST",
+            "/reportes/CRE-01/exportacion",
+            params={"formato": "PDF"},
+            json={"filtros": {"corte": corte}},
+        )
+        if archivo.status_code != 200:
+            informe.fallo(996, f"cartera PDF de {quien}: {_codigo(archivo)}")
+            continue
+        celdas = _columna_pdf(archivo.content, "Crédito", "Detalle", "Asesor")
+        # números de crédito de la copia de pruebas: se pueden imprimir
+        sobran, faltan = celdas - creditos_de[de], listados - celdas
+        if sobran or faltan:
+            informe.fallo(
+                996,
+                f"cartera PDF de {quien}: sobran {sorted(sobran)}, "
+                f"faltan {sorted(faltan)}",
+            )
+        else:
+            informe.ok(996, f"la cartera PDF de {quien} lista solo créditos propios")
+
+
+_MOVIMIENTOS = text(
+    "SELECT COUNT(*), "
+    "ISNULL(SUM(CASE WHEN m.TipoMovimiento = 'DEBITO' THEN m.Monto END), 0), "
+    "ISNULL(SUM(CASE WHEN m.TipoMovimiento = 'CREDITO' THEN m.Monto END), 0) "
+    "FROM Contabilidad.MovimientosContables AS m "
+    "JOIN Contabilidad.AsientoContable AS a "
+    "ON a.IdAsientoContable = m.IdAsientoContable AND a.IdEntidad = m.IdEntidad "
+    "WHERE m.IdEntidad = :e AND a.Estado IN ('CONTABILIZADO', 'REVERSADO') "
+    "AND a.FechaAsiento BETWEEN :desde AND :hasta "
+    "AND (:cuenta IS NULL OR m.IdCuentaContable = :cuenta)"
+)
+
+
+def _movimientos(
+    de: int, rango: dict[str, str], cuenta: int | None = None
+) -> tuple[int, Decimal, Decimal]:
+    """(líneas, débitos, créditos) que la base guarda de una cooperativa."""
+    with _en(de), get_engine("cooperativa").connect() as conn:
+        lineas, debitos, creditos = conn.execute(
+            _MOVIMIENTOS,
+            {
+                "e": de,
+                "desde": rango["fechaDesde"],
+                "hasta": rango["fechaHasta"],
+                "cuenta": cuenta,
+            },
+        ).one()
+    return int(lineas), Decimal(debitos), Decimal(creditos)
 
 
 def reportes(pedir: Pedir, informe: Informe) -> None:
@@ -419,10 +484,230 @@ def reportes(pedir: Pedir, informe: Informe) -> None:
                 informe.ok(996, f"el balance de {quien} cuadra")
             else:
                 informe.fallo(996, f"el balance de {quien} no cuadra o está vacío")
+            _, debitos, creditos = _movimientos(de, rango)
+            if (
+                Decimal(str(totales["debitos"])) == debitos
+                and Decimal(str(totales["creditos"])) == creditos
+            ):
+                informe.ok(996, f"el balance de {quien} suma sus movimientos")
+            else:
+                informe.fallo(996, f"el balance de {quien} no suma sus movimientos")
         if lista.status_code == 200 and de == A:
             vistos = {a.get("idAsiento") for a in lista.json()["items"]}
             if vistos & de_b:
                 informe.fallo(996, "la lista de asientos de A trae asientos de B")
+
+
+@contextmanager
+def _sin_topes_de_exportacion() -> Iterator[None]:
+    """Varias descargas seguidas de la misma persona piden pausa o aprobación."""
+    ajustes = get_settings()
+    nombres = ("exportacion_pausa_segundos", "exportacion_umbral")
+    previos = [getattr(ajustes, n) for n in nombres]
+    ajustes.exportacion_pausa_segundos = 0
+    ajustes.exportacion_umbral = 1_000_000
+    try:
+        yield
+    finally:
+        for nombre, valor in zip(nombres, previos, strict=True):
+            setattr(ajustes, nombre, valor)
+
+
+def _texto_pdf(contenido: bytes) -> str:
+    """El texto de un PDF sin espacios: una celda angosta lo parte en renglones."""
+    paginas = PdfReader(io.BytesIO(contenido)).pages
+    return "".join("".join(p.extract_text().split()) for p in paginas)
+
+
+def _columna_pdf(contenido: bytes, titulo: str, antes: str, despues: str) -> set[str]:
+    """Celdas exactas de una columna de la tabla, ubicada por los títulos vecinos.
+
+    Buscar un número corto dentro de todo el texto da falsos positivos. Los trozos
+    seguidos de la columna son renglones de una misma celda.
+    """
+    celdas: set[str] = set()
+    for pagina in PdfReader(io.BytesIO(contenido)).pages:
+        trozos: list[tuple[float, str]] = []
+
+        def anotar(texto: str, cm: Any, tm: Any, *_: Any) -> None:
+            if texto.strip():
+                trozos.append((round(tm[4], 1), texto.strip()))  # noqa: B023
+
+        pagina.extract_text(visitor_text=anotar)
+        izquierda = next((x for x, t in trozos if t == antes), None)
+        derecha = next((x for x, t in trozos if t == despues), None)
+        if izquierda is None or derecha is None:
+            continue
+        # solo bajo la cabecera: arriba, los filtros del reporte caen en ese ancho
+        cabecera = next(
+            (
+                i
+                for i, (x, t) in enumerate(trozos)
+                if t == titulo and izquierda < x < derecha
+            ),
+            len(trozos),
+        )
+        # la tabla acaba en «Totales»: sus valores caen en el ancho de la columna
+        fin = next(
+            (i for i in range(cabecera, len(trozos)) if trozos[i][1] == "Totales"),
+            len(trozos),
+        )
+        celda = ""
+        for x, texto in [*trozos[cabecera + 1 : fin], (0.0, "")]:
+            if izquierda < x < derecha:
+                celda += texto
+            elif celda:
+                celdas.add(celda)
+                celda = ""
+    return celdas
+
+
+def _pdf_trae_marca(texto: str) -> bool:
+    return any("".join(m.decode().split()) in texto for m in MARCAS)
+
+
+def libros_exportados(pedir: Pedir, informe: Informe) -> None:
+    """#996: diario y mayor en CSV y PDF traen las líneas y sumas propias; la
+    cartera de una cooperativa no se exporta desde la otra."""
+    for de, otra in ((A, B), (B, A)):
+        quien = "A" if de == A else "B"
+        with _en(de), get_engine("cooperativa").connect() as conn:
+            linea = conn.execute(_DEBITO_DE_CARTERA, {"e": de}).first()
+            if linea is None:
+                informe.fallo(996, f"{quien} no tiene desembolso que exportar")
+                continue
+            cuenta, asiento = linea
+            fecha = conn.execute(
+                select(_ASIENTO.c.FechaAsiento).where(
+                    _ASIENTO.c.IdAsientoContable == asiento
+                )
+            ).scalar_one()
+        rango = {"fechaDesde": str(fecha)[:10], "fechaHasta": str(fecha)[:10]}
+        mayor_de = f"/contabilidad/cuentas-contables/{cuenta}/mayor/export"
+        for nombre, camino, id_cuenta in (
+            ("mayor", mayor_de, cuenta),
+            ("diario", "/contabilidad/asientos/export", None),
+        ):
+            lineas, debitos, creditos = _movimientos(de, rango, id_cuenta)
+            for formato in ("csv", "pdf"):
+                que = f"{nombre} {formato} de {quien}"
+                archivo = pedir(de, "GET", camino, params={**rango, "formato": formato})
+                if archivo.status_code != 200:
+                    informe.fallo(996, f"{que}: {_codigo(archivo)}")
+                    continue
+                if formato == "csv":
+                    filas = list(
+                        csv.DictReader(
+                            io.StringIO(archivo.content.decode("utf-8-sig")),
+                            delimiter=";",
+                        )
+                    )
+                    cuadra = (
+                        len(filas) == lineas
+                        and sum(Decimal(f["Débito"] or 0) for f in filas) == debitos
+                        and sum(Decimal(f["Crédito"] or 0) for f in filas) == creditos
+                    )
+                    ajeno = de == A and trae_marca(archivo.content)
+                else:
+                    texto = _texto_pdf(archivo.content)
+                    cuadra = (
+                        f"débitos{debitos:,.2f}" in texto
+                        and f"créditos{creditos:,.2f}" in texto
+                    )
+                    ajeno = de == A and _pdf_trae_marca(texto)
+                if ajeno:
+                    informe.fallo(996, f"{que} trae datos de B")
+                elif not lineas or not cuadra:
+                    informe.fallo(996, f"{que} no trae exactamente sus movimientos")
+                else:
+                    informe.ok(996, f"{que}: solo sus movimientos")
+        for formato in ("csv", "pdf"):
+            cruzado = pedir(otra, "GET", mayor_de, params={**rango, "formato": formato})
+            if cruzado.status_code != 404:
+                informe.fallo(
+                    996, f"mayor {formato} de {quien} desde la otra: {_codigo(cruzado)}"
+                )
+
+
+def comprobantes(pedir: Pedir, informe: Informe) -> None:
+    """#996: el comprobante PDF de una transacción de B no se abre desde A."""
+    _, transaccion = _una_cuenta(B)
+    camino = f"/transacciones/{transaccion}/comprobante"
+    suyo = pedir(B, "GET", camino)
+    desde_a = pedir(A, "GET", camino)
+    if desde_a.status_code == 200:
+        informe.fallo(996, "A obtiene el comprobante PDF de B")
+    elif suyo.status_code != 200:
+        informe.aviso(996, f"B no imprime su comprobante: {_codigo(suyo)}")
+    elif desde_a.status_code != 404:
+        informe.fallo(996, f"comprobante de B desde A: {_codigo(desde_a)}")
+    else:
+        informe.ok(996, "el comprobante PDF de B responde 404 desde A")
+
+
+# El mismo objetivo en las dos, con distinto resultado: distingue las filas del PDF
+_MARCA_BITACORA = "ais-criterio-996"
+_EN_BITACORA = {A: "Exitoso", B: "Fallido"}
+
+
+def bitacora_exportada(pedir: Pedir, informe: Informe) -> None:
+    """#996: la bitácora exportada en CSV y PDF solo trae eventos propios."""
+    for de, resultado in _EN_BITACORA.items():
+        with _en(de), get_engine("seguridad").begin() as conn:
+            audit.registrar_en_transaccion(
+                conn,
+                audit.EventoAuditoria(
+                    accion="CLI_EXPORTACION",
+                    tabla="Clientes.Cliente",
+                    id_registro=_MARCA_BITACORA,
+                    resultado=resultado,  # pyright: ignore[reportArgumentType]
+                    usuario=None,
+                    ip="127.0.0.1",
+                    descripcion="Evento sintetico del ensayo",
+                ),
+            )
+    for de, otra in ((A, B), (B, A)):
+        quien = "A" if de == A else "B"
+        with _en(de), get_engine("seguridad").connect() as conn:
+            propios = set(
+                conn.execute(
+                    text(
+                        "SELECT AuditoriaID FROM Auditoria.Auditoria "
+                        "WHERE IdEntidad = :e"
+                    ),
+                    {"e": de},
+                ).scalars()
+            )
+        for formato in ("csv", "pdf"):
+            que = f"bitácora {formato} de {quien}"
+            archivo = pedir(
+                de,
+                "POST",
+                "/auditoria/eventos/exportacion",
+                json={
+                    "desde": (hoy() - timedelta(days=1)).isoformat(),
+                    "hasta": hoy().isoformat(),
+                    "idObjetivo": _MARCA_BITACORA,
+                    "formato": formato,
+                },
+            )
+            if archivo.status_code != 200:
+                informe.fallo(996, f"{que}: {_codigo(archivo)}")
+                continue
+            if formato == "csv":
+                filas = csv.DictReader(io.StringIO(archivo.content.decode("utf-8-sig")))
+                ids = {int(f["id"]) for f in filas if f["id"].isdigit()}
+                trae_lo_suyo, ajeno = bool(ids), bool(ids - propios)
+            else:
+                texto = _texto_pdf(archivo.content)
+                trae_lo_suyo = _EN_BITACORA[de] in texto
+                ajeno = _EN_BITACORA[otra] in texto
+            if ajeno:
+                informe.fallo(996, f"{que} trae eventos de la otra")
+            elif not trae_lo_suyo:
+                informe.fallo(996, f"{que} no trae sus eventos")
+            else:
+                informe.ok(996, f"{que}: solo sus eventos")
 
 
 def _ultima(de: int, codigo: str, desde: int = 0) -> Any:
@@ -443,7 +728,11 @@ def fallo_de_tarea(informe: Informe, corridas: list[str]) -> None:
     if not corridas:
         informe.aviso(999, "ninguna tarea termina en el ensayo")
         return
-    codigo = corridas[0]
+    # Las de aprobaciones tienen su propio ejecutor: no se sustituyen en el registro
+    codigo = next((c for c in corridas if c in registro.TAREAS), None)
+    if codigo is None:
+        informe.aviso(999, "ninguna tarea del registro termina en el ensayo")
+        return
 
     def fallar_en_a() -> Conteo:
         if entidad.id_actual() == A:
@@ -535,7 +824,9 @@ def tareas_de_a(
     antes = huellas(B)
     sin_correr: list[str] = []
     cambian = directas = 0
-    for codigo in sorted(set(registro.TAREAS) - set(GLOBALES)):
+    for codigo in sorted(set(registro.TAREAS) - set(GLOBALES)) + list(
+        aprobaciones.CODIGOS
+    ):
         try:
             previa = fila[0] if (fila := _ultima(A, codigo)) else 0
             try:
@@ -1102,6 +1393,9 @@ def _correr() -> int:
         (996, lambda: creditos(informe)),
         (996, lambda: reportes(pedir, informe)),
         (996, lambda: mayor(pedir, informe)),
+        (996, lambda: libros_exportados(pedir, informe)),
+        (996, lambda: comprobantes(pedir, informe)),
+        (996, lambda: bitacora_exportada(pedir, informe)),
         # Con el crédito de B ya creado; todo lo que invoca se deshace
         (993, lambda: _invocar_objetos(informe)),
         (997, lambda: paralelo(informe)),
@@ -1119,7 +1413,8 @@ def _correr() -> int:
     )
     for issue, parte in partes:
         try:
-            parte()
+            with _sin_topes_de_exportacion():
+                parte()
         except Exception as exc:  # noqa: BLE001 - el log es público: ni texto ni valores
             lugar = traceback.extract_tb(exc.__traceback__)[-1]
             informe.fallo(

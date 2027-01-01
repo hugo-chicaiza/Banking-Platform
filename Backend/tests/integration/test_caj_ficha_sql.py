@@ -203,8 +203,10 @@ def test_ficha_aislada_y_auditada(laboratorio, monkeypatch, eventos_auditados):
     assert resultado.foto_png == ficha._ejemplo(False, 11)
     assert resultado.firma_png == ficha._ejemplo(True, 11)
     assert resultado.nombre == "Uno Prueba" and resultado.identificacion == "******7890"
-    assert len(resultado.cuentas) == 1 and resultado.cuentas[0].saldo_disponible == 30
-    assert resultado.cuentas[0].numero_cuenta == "*****4321"
+    # la cuenta de la otra agencia también se ve; la de la otra cooperativa, no
+    assert sorted(c.saldo for c in resultado.cuentas) == [35, 800]
+    propia = next(c for c in resultado.cuentas if c.saldo == 35)
+    assert propia.saldo_disponible == 30 and propia.numero_cuenta == "*****4321"
     with conn.begin():
         # REQ asvs 16.3.2
         # REQ cruce K-REG-05
@@ -276,6 +278,7 @@ def test_ficha_aislada_y_auditada(laboratorio, monkeypatch, eventos_auditados):
             "SELECT Contenido FROM Auditoria.EventoPendiente WHERE CodigoEvento='CAJ_REVELAR'"
         ).scalar_one()
         assert json.loads(datos)["idObjetivo"] == "11"
+        assert "idCuenta=10" in datos
         assert "987654321" not in datos and "1234567890" not in datos
     with _conexion(conn.engine, 2) as otra:
         args_b = (otra, usuario, 7, "127.0.0.1")
@@ -353,14 +356,15 @@ def test_alcance_agencia_jornada_y_permiso(laboratorio, monkeypatch):
     ):
         with pytest.raises(HTTPException, match="403"):
             ficha.consultar(conn, otro, 7, "", dato)
-    for ajeno in (
+    for de_otra_agencia in (
         ficha.BuscarSocio(cedula="3234567890"),
         ficha.BuscarSocio(numero_cuenta="333333333"),
     ):
-        with pytest.raises(HTTPException, match="404"):
-            ficha.consultar(*args, ajeno)
+        assert ficha.consultar(*args, de_otra_agencia).nombre
+    with pytest.raises(HTTPException, match="404"):  # cuenta de otra cooperativa
+        ficha.consultar(*args, ficha.BuscarSocio(numero_cuenta="222222222"))
     vista = ficha.consultar(*args, dato)
-    assert len(vista.cuentas) == 1 and vista.cuentas[0].saldo == 35
+    assert sorted(c.saldo for c in vista.cuentas) == [35, 800]
     cierre = ficha.Atencion(id_atencion=vista.id_atencion)
     pedido = ficha.RevelarFicha(
         id_atencion=vista.id_atencion,
@@ -383,7 +387,7 @@ def test_alcance_agencia_jornada_y_permiso(laboratorio, monkeypatch):
             "UPDATE Caja.JornadasCaja SET Estado='CERRADA' WHERE IdJornadaCaja=1"
         )
         conn.exec_driver_sql("INSERT Caja.JornadasCaja VALUES(3,1,7,'002','ABIERTA')")
-    assert ficha.consultar(conn, otra, 7, "", dato).cuentas[0].saldo == 800
+    assert len(ficha.consultar(conn, otra, 7, "", dato).cuentas) == 2
     for operador in (otra, usuario):
         if operador == usuario:
             with conn.begin():

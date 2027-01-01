@@ -10,7 +10,7 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.cuentas import enmascarar_cuenta
-from app.core.security.operador import agencia_de_consulta
+from app.core.security.operador import agencia_de_lectura_de_cuentas
 from app.modules.cuentas import service as cuentas_service
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -176,7 +176,7 @@ def fuente_estado_cuenta(
     id_cuenta = int(filtros["cuenta"])
     desde: date = filtros["desde"]
     hasta: date = filtros["hasta"]
-    agencia = agencia_de_consulta(usuario, None)
+    agencia = agencia_de_lectura_de_cuentas(usuario, None)
     cuenta = cuentas_service.obtener_cuenta(conn, id_cuenta, agencia=agencia)
 
     movimientos = [

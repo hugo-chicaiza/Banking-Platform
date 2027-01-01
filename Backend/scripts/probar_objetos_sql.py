@@ -1,4 +1,4 @@
-"""Procedimientos y funciones invocados como la cooperativa A con ids de B (#993).
+"""Procedimientos, funciones y vistas invocados como la cooperativa A con ids de B (#993).
 
 Cada objeto de las dos bases se invoca dos veces con los mismos argumentos: como B, de
 control, y como A. Los ids salen de filas de B. Todo se deshace. Falla si A cambia filas
@@ -34,7 +34,7 @@ _OBJETOS = text(
        FROM sys.objects o
        JOIN sys.schemas s ON s.schema_id = o.schema_id
        LEFT JOIN sys.parameters p ON p.object_id = o.object_id AND p.parameter_id > 0
-       WHERE o.type IN ('P', 'FN', 'IF', 'TF') AND o.is_ms_shipped = 0
+       WHERE o.type IN ('P', 'FN', 'IF', 'TF', 'V') AND o.is_ms_shipped = 0
        ORDER BY s.name, o.name, p.parameter_id"""
 )
 # Parámetros cuyo nombre no es el de la columna que identifican
@@ -76,7 +76,14 @@ _FIJOS: dict[str, Any] = {
 # Sin fila de B que señalar
 _SIN_FILA = 2_000_000_000
 # (error como A, error como B): A no encuentra la fila y B pasa de esa comprobación
-_PARES = {("51401", "51402"), ("51203", "51206"), ("55101", "55102"), ("52202", "2627")}
+_PARES = {
+    ("51401", "51402"),
+    ("51203", "51206"),
+    ("55101", "55102"),
+    ("52202", "2627"),
+    # usp_AbrirCuenta: A no halla el subproducto de B; B llega al número repetido
+    ("57611", "2627"),
+}
 # La llamada no llegó a ejecutarse como debía: argumentos mal armados
 _DEL_ARNES = ("102", "137", "201", "206", "220", "245", "257", "8114", "8115", "8144")
 
@@ -156,6 +163,8 @@ def _solo_de_b(columna: str, valor: Any) -> bool:
 
 def _llamada(esquema: str, objeto: str, clase: str, parametros: list) -> str:
     nombre = f"[{esquema}].[{objeto}]"
+    if clase == "V":
+        return f"SELECT * FROM {nombre}"  # nosec B608
     marcas = ",".join("?" for _ in parametros)
     if clase == "FN":
         return f"SELECT {nombre}({marcas}) AS [{objeto}]"  # nosec B608
@@ -245,7 +254,7 @@ def _resumen(resultado: dict[str, Any]) -> str:
 
 
 def invocar(informe: Any, cuenta_b: int, transaccion_b: int) -> None:
-    """#993: cada procedimiento y función, como A con ids de B."""
+    """#993: cada procedimiento, función y vista, como A con ids de B."""
     fijos = _FIJOS | {"idcuenta": cuenta_b, "idtransaccion": transaccion_b}
     total = demostrados = 0
     for base in BASES:
@@ -279,7 +288,8 @@ def invocar(informe: Any, cuenta_b: int, transaccion_b: int) -> None:
                     valores[nombres.index("desglosejson")] = (
                         f'[{{"IdDenominacion":{int(denominacion)},"Cantidad":1}}]'
                     )
-                ajeno = any(
+                # Una vista no recibe ids: el control es lo que B ve y A no
+                ajeno = clase == "V" or any(
                     n == "identidad"
                     or (
                         (columna := _COLUMNA.get(n, n)) is not None
@@ -338,6 +348,6 @@ def invocar(informe: Any, cuenta_b: int, transaccion_b: int) -> None:
             )
     informe.ok(
         993,
-        f"{total} procedimientos y funciones invocados como A; {demostrados} con un "
+        f"{total} procedimientos, funciones y vistas invocados como A; {demostrados} con un "
         "control de B que prueba que los ids servían",
     )
