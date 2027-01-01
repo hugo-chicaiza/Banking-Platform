@@ -432,10 +432,11 @@ def test_sesion_atm_claim_entidad_y_validaciones(monkeypatch):
     clave = _configurar_jwt_atm(monkeypatch)
     acceso = _acceso_atm_prueba()
 
-    # Sin entidad en curso al emitir, el claim es 1.
+    # Sin entidad en curso no se emite: nunca se asume la 1.
     assert entidad.actual() is None
-    token_default = atm_session.emitir_sesion_atm(acceso).session_token
-    assert atm_session.validar_jwt_atm(token_default).entidad == 1
+    with pytest.raises(HTTPException) as sin_emitir:
+        atm_session.emitir_sesion_atm(acceso)
+    assert sin_emitir.value.status_code == 503
 
     # Con entidad 2 en curso al emitir, el claim es 2.
     with entidad.en_entidad(entidad.Entidad(2, "org_dos", True)):
@@ -457,9 +458,11 @@ def test_sesion_atm_claim_entidad_y_validaciones(monkeypatch):
         "pinVersion": "2026-11-01T10:00:00.000000",
     }
 
-    # Token sin claim entidad asume 1.
+    # Token sin claim entidad se rechaza.
     sin_entidad = jwt.encode(base_claims, clave, algorithm="RS256")
-    assert atm_session.validar_jwt_atm(sin_entidad).entidad == 1
+    with pytest.raises(HTTPException) as sin_claim:
+        atm_session.validar_jwt_atm(sin_entidad)
+    assert sin_claim.value.status_code == 401
 
     # Valores no enteros o <= 0 se rechazan como sesión inválida.
     for invalido in ("2", True, 1.5, None, 0, -1):

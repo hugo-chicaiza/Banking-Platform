@@ -27,6 +27,8 @@ from app.modules.atm import router, session
 from app.modules.atm.schemas import CuentaATM
 from app.modules.atm.service import AccesoATMValidado
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 ISSUER = "urn:pruebas:emisor-atm"
 AUDIENCE = "urn:pruebas:operaciones-atm"
 
