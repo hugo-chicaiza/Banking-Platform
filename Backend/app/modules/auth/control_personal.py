@@ -135,6 +135,10 @@ def bloqueo_del_callback() -> Iterator[BloqueoLogin]:
         _bloqueo_login.reset(token)
 
 
+def en_callback() -> bool:
+    return _bloqueo_login.get() is not None
+
+
 def anotar_bloqueo(u: Usuario, inicio: int) -> None:
     """Solo dentro del callback y con la identidad ya acreditada."""
     from app.modules.auth.acceso_personal import bloqueo_temporal

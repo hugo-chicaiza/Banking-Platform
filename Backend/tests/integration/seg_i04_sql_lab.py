@@ -970,3 +970,155 @@ def test_excepcion_mfa_comprobante_binario_por_entidad(lab, monkeypatch):
             assert error.value.status_code == 404
     with entidad.en_entidad(entidad.Entidad(2)):
         assert not mfa.excepcion_authkit_vigente(u, inicio, True)
+
+
+@pytest.mark.parametrize("fallos", [2, 3])
+def test_ingreso_con_fallos_sin_procesar(lab, monkeypatch, fallos):
+    """El acierto llega antes que la tarea. Con la API de eventos simulada."""
+    import time
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    import httpx
+    from pydantic import SecretStr
+
+    from app.core.security import auth
+    from app.core.trazabilidad import en_traza
+    from app.modules.auth import control_personal as control
+    from app.modules.auth import fallos_personal, personal
+
+    _auditoria(lab)
+    cfg = SimpleNamespace(
+        workos_eventos_personal=True,
+        workos_client_id="cliente",
+        workos_api_key=SecretStr("prueba"),
+        personal_mfa_obligatorio=False,
+    )
+    ahora = datetime.now(UTC)
+    datos = [
+        {
+            "id": f"event_{i}",
+            "event": "authentication.password_failed",
+            "created_at": (ahora - timedelta(seconds=30 - i)).isoformat(),
+            "context": {"client_id": "cliente"},
+            "data": {"organization_id": "org_1", "user_id": "user_1"},
+        }
+        for i in range(fallos)
+    ]
+    cliente = httpx.Client
+    monkeypatch.setattr(
+        fallos_personal.httpx,
+        "Client",
+        lambda **kw: cliente(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200, json={"data": datos, "list_metadata": {"after": None}}
+                )
+            ),
+            **kw,
+        ),
+    )
+    uno = entidad.Entidad(1, "org_1")
+    monkeypatch.setattr(entidad, "resolver", lambda _: uno)
+    monkeypatch.setattr(fallos_personal, "get_settings", lambda: cfg)
+    monkeypatch.setattr(fallos_personal, "get_organizacion_id", lambda: "org_1")
+    monkeypatch.setattr(fallos_personal, "get_engine", lambda _: lab)
+    monkeypatch.setattr(personal, "get_settings", lambda: cfg)
+    monkeypatch.setattr(auth, "get_engine", lambda _: lab)
+    monkeypatch.setattr(auth, "_revocadas", {})
+    u = Usuario("user_1", "sid-nueva", "org_1", "", "", ("CAJERO",), ())
+    anterior = Usuario("user_1", "sid-anterior", "org_1", "", "", ("CAJERO",), ())
+    inicio = int(time.time())
+    monkeypatch.setattr(
+        personal,
+        "_token",
+        lambda _: {
+            "sub": "user_1",
+            "sid": "sid-nueva",
+            "org_id": "org_1",
+            "client_id": "cliente",
+            "auth_time": inicio,
+        },
+    )
+    for numero in (1, 2):
+        with entidad.en_entidad(entidad.Entidad(numero)), lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+    with entidad.en_entidad(uno), en_traza("ingreso-1069"):
+        assert acceso.registrar_ingreso(anterior)
+        with lab.begin() as c:
+            c.exec_driver_sql(
+                "UPDATE Organizacion.Usuarios SET IngresoPersonalUTC=DATEADD(hour,-1,SYSUTCDATETIME())"
+            )
+        with control.bloqueo_del_callback() as aviso:
+            assert personal.verificar(u, "sellada") is (fallos == 2)
+        with lab.connect() as c:
+            auditados = [
+                tuple(f)
+                for f in c.exec_driver_sql("""
+                SELECT IDRegistro,JSON_VALUE(Cambios,'$.bloqueo') FROM Auditoria.vw_Bitacora
+                WHERE IdCorrelacion='ingreso-1069' AND Hash IS NOT NULL ORDER BY AuditoriaID
+            """)
+            ]
+        if fallos == 2:
+            assert aviso.hasta is None
+            assert auditados == [("7", "false")] * 2
+            assert acceso.registrar_ingreso(u)
+            return
+        assert aviso.hasta is not None and aviso.hasta > ahora + timedelta(minutes=29)
+        assert auditados == [("7", "false"), ("7", "false"), ("7", "true")]
+        assert not acceso.registrar_ingreso(u)
+        assert not acceso.vigente(anterior, inicio)
+        # La sesión abierta antes también queda cerrada, con su motivo.
+        auth._recordar_cierre(anterior.id_sesion)
+        assert auth.motivo_revocacion(anterior.id_sesion) == "SESION_REVOCADA"
+        auth._recordar_cierre("sid-ajena")
+        assert auth.motivo_revocacion("sid-ajena") is None
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert acceso.vigente(u, inicio)
+
+
+def test_reintentos_y_concurrencia_no_duplican_fallos(lab):
+    """La tarea y el ingreso pueden contar a la vez el mismo evento."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    salida = Barrier(4)
+
+    def contar(evento, *, revertir=False, esperar=False):
+        with entidad.en_entidad(entidad.Entidad(1)), lab.connect() as c:
+            if esperar:
+                salida.wait(timeout=30)
+            with c.begin() as tx:
+                contado = acceso.procesar(c, evento, "user_1", True)
+                if revertir:
+                    tx.rollback()
+            return contado
+
+    def estado():
+        with entidad.en_entidad(entidad.Entidad(1)), lab.connect() as c:
+            return tuple(
+                c.exec_driver_sql("""
+                SELECT ISNULL(IntentosFallidos,0),
+                    CASE WHEN BloqueoPersonalHasta IS NULL THEN 0 ELSE 1 END,
+                    (SELECT COUNT(*) FROM Seguridad.EventoPersonal)
+                FROM Organizacion.Usuarios
+            """).one()
+            )
+
+    # Una transacción revertida no cuenta y su reintento cuenta una vez.
+    assert contar("event_a", revertir=True)
+    assert estado() == (0, 0, 0)
+    assert contar("event_a")
+    assert not contar("event_a")
+    assert estado() == (1, 0, 1)
+    with ThreadPoolExecutor(4) as hilos:
+        simultaneos = list(
+            hilos.map(lambda _: contar("event_b", esperar=True), range(4))
+        )
+    assert sorted(simultaneos) == [False, False, False, True]
+    assert estado() == (2, 0, 2)
+    assert contar("event_c")
+    assert estado() == (3, 1, 3)
+    # Releer la ventana con la cuenta bloqueada tampoco suma.
+    assert not any(contar(e) for e in ("event_a", "event_b", "event_c"))
+    assert estado() == (3, 1, 3)

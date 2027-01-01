@@ -19,6 +19,7 @@ def eventos(monkeypatch):
         workos_api_key=SecretStr("prueba"),
     )
     monkeypatch.setattr(f, "get_settings", lambda: cfg)
+    monkeypatch.setattr(f, "_atribuciones", {})
     actual = entidad.Entidad(1, "org_a")
     monkeypatch.setattr(entidad, "resolver", lambda org: actual)
     motor = MagicMock()
@@ -44,13 +45,13 @@ def eventos(monkeypatch):
         yield cfg, motor, procesar, registro, peticiones, respuestas
 
 
-def evento():
+def evento(*, id_evento="event_uno", user_id="user_uno"):
     return {
-        "id": "event_uno",
+        "id": id_evento,
         "event": "authentication.password_failed",
         "created_at": datetime.now(UTC).isoformat(),
         "context": {"client_id": "cliente"},
-        "data": {"organization_id": "org_a", "user_id": "user_uno", "status": "failed"},
+        "data": {"organization_id": "org_a", "user_id": user_id, "status": "failed"},
     }
 
 
@@ -282,3 +283,84 @@ def test_desactivado_y_organizacion_incorrecta(eventos, monkeypatch):
     monkeypatch.setattr(entidad, "resolver", lambda _: entidad.Entidad(2, "org_a"))
     assert f.recibir().errores == 1
     assert not peticiones
+
+
+def _sin_organizacion(monkeypatch, **cambios):
+    from types import SimpleNamespace
+
+    miembro = SimpleNamespace(
+        user_id="user_uno",
+        status="active",
+        organization_id="org_a",
+        created_at="2020-01-01T00:00:00Z",
+        updated_at="2020-01-01T00:00:00Z",
+    )
+    sdk = Mock()
+    listar = sdk.user_management.list_organization_memberships
+    listar.return_value = SimpleNamespace(
+        data=[miembro], list_metadata=SimpleNamespace(after=None)
+    )
+    monkeypatch.setattr(f, "get_workos", lambda: sdk)
+    e = evento() | cambios
+    del e["data"]["organization_id"]
+    return e, miembro, listar
+
+
+def test_membresia_se_consulta_una_vez_por_evento(eventos, monkeypatch):
+    _, _, procesar, _, _, respuestas = eventos
+    e, miembro, listar = _sin_organizacion(monkeypatch)
+    respuestas.extend([pagina([e]), pagina([e])])
+    assert f.recibir().modificados == 1
+    # Un cambio posterior no reasigna un intento ya atribuido.
+    miembro.organization_id = "org_b"
+    procesar.return_value = False
+    assert f.recibir().modificados == 0
+    assert listar.call_count == 1 and procesar.call_count == 2
+
+
+def test_error_de_membresia_se_reintenta(eventos, monkeypatch):
+    respuestas = eventos[-1]
+    e, _, listar = _sin_organizacion(monkeypatch)
+    correcta = listar.return_value
+    listar.side_effect = [httpx.ReadTimeout("temporal"), correcta]
+    respuestas.extend([pagina([e]), pagina([e])])
+    assert f.recibir().errores == 1
+    assert f.recibir().modificados == 1
+
+
+def test_atribucion_caduca_con_la_ventana(eventos, monkeypatch):
+    respuestas = eventos[-1]
+    e, _, listar = _sin_organizacion(monkeypatch)
+    respuestas.extend([pagina([e]), pagina([e])])
+    f.recibir()
+    monkeypatch.setattr(f, "_atribuciones", {"event_uno": (0.0, "org_a")})
+    f.recibir()
+    assert listar.call_count == 2
+
+
+def test_ingreso_solo_cuenta_los_fallos_del_titular(eventos, caplog):
+    _, motor, procesar, registro, peticiones, respuestas = eventos
+    ajeno = evento(id_evento="event_dos", user_id="user_dos")
+    respuestas.append(pagina([ajeno, {"data": None}]))
+    with caplog.at_level("INFO", logger=f.__name__):
+        assert f.comprobar_ingreso("user_uno") is False
+    # Sin fallos propios no se abre SQL.
+    motor.begin.assert_not_called()
+    respuestas.append(pagina([ajeno, evento()]))
+    assert f.comprobar_ingreso("user_uno") is True
+    assert procesar.call_args.args[1:] == ("event_uno", "user_uno", True)
+    assert registro.call_count == 1 and len(peticiones) == 2
+    assert "SEG_EVENTOS_INGRESO" in caplog.text and "user_uno" not in caplog.text
+
+
+@pytest.mark.parametrize("codigo", [429, 503])
+def test_ingreso_sin_eventos_disponibles_deja_constancia(eventos, caplog, codigo):
+    eventos[-1].append(httpx.Response(codigo, text="privado"))
+    assert f.comprobar_ingreso("user_uno") is False
+    assert f"causa=WORKOS_HTTP_{codigo}" in caplog.text
+
+
+def test_ingreso_sin_consumo_de_eventos(eventos):
+    eventos[0].workos_eventos_personal = False
+    assert f.comprobar_ingreso("user_uno") is False
+    assert not eventos[4]

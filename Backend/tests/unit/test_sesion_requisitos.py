@@ -131,6 +131,7 @@ def _base(monkeypatch, *, inactivo_min, edad_h):
         lambda _conn, _huella, motivo: invalidadas.append(motivo),
     )
     monkeypatch.setattr(security, "sesion_invalidada", lambda _sid: bool(invalidadas))
+    monkeypatch.setattr(security, "_recordar_cierre", lambda _sid: None)
     return invalidadas
 
 

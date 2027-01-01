@@ -2,6 +2,8 @@
 
 import logging
 import re
+import threading
+import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -9,7 +11,7 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 from workos.exceptions import BaseRequestException
 
@@ -70,7 +72,33 @@ def _rechazo(evento: EventoProveedor) -> str | None:
     return None
 
 
+# La ventana se relee en cada pasada y en cada entidad. Sin esto, cada fallo costaría
+# una consulta de membresías por minuto y entidad, y retrasaría la detección.
+_VIGENCIA_ATRIBUCION = 31 * 60.0
+_atribuciones: dict[str, tuple[float, str | None]] = {}
+_candado_atribuciones = threading.Lock()
+
+
 def _organizacion(evento: EventoProveedor) -> str | None:
+    """Organización del intento. La primera resolución vale para toda la ventana: una
+    membresía modificada después no puede cambiar a quién se atribuye. Un error no se
+    guarda."""
+    if evento.data.get("organization_id") is not None:
+        return _resolver_organizacion(evento)
+    with _candado_atribuciones:
+        ahora = time.monotonic()
+        for viejo in [k for k, (v, _) in _atribuciones.items() if v <= ahora]:
+            del _atribuciones[viejo]
+        if evento.id in _atribuciones:
+            return _atribuciones[evento.id][1]
+    org = _resolver_organizacion(evento)
+    with _candado_atribuciones:
+        return _atribuciones.setdefault(evento.id, (ahora + _VIGENCIA_ATRIBUCION, org))[
+            1
+        ]
+
+
+def _resolver_organizacion(evento: EventoProveedor) -> str | None:
     """Resolver antes de abrir SQL. Nunca limitar la búsqueda a la entidad del lote."""
     datos = evento.data
     if datos.get("organization_id") is not None:
@@ -191,18 +219,27 @@ def _recibir(datos: dict[str, Any], total: Conteo, descartes: Counter[str]) -> N
     with get_engine("seguridad").begin() as conn:
         if not contabilizar(conn, evento):
             return
+        # A quién afectó y si este intento fue el que bloqueó.
+        afectado = conn.execute(
+            text("""
+                SELECT UsuarioID,Tipo FROM Seguridad.EventoPersonal
+                WHERE IdEntidad=:e AND Evento=:id
+            """),
+            {"e": entidad.id_actual(), "id": evento.id},
+        ).one()
         audit.registrar_en_transaccion(
             conn,
             audit.EventoAuditoria(
                 accion="LOGIN",
                 tabla="Organizacion.Usuarios",
-                id_registro=None,
+                id_registro=str(afectado.UsuarioID),
                 resultado="Fallido",
                 usuario=None,
                 ip=None,
                 descripcion="SEG-011 password"
                 if evento.event == "authentication.password_failed"
                 else "SEG-011",
+                cambios={"bloqueo": afectado.Tipo == "Bloqueo"},
                 correlacion=trace_id(),
             ),
         )
@@ -214,7 +251,15 @@ def _utc(fecha: datetime) -> str:
     return fecha.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _leer(total: Conteo, descartes: Counter[str]) -> None:
+def _leer(
+    total: Conteo,
+    descartes: Counter[str],
+    *,
+    usuario: str | None = None,
+    paginas: int = 30,
+    espera: float = 5,
+) -> None:
+    """`usuario`: solo sus eventos. Events API no filtra por persona."""
     cfg = get_settings()
     clave = cfg.workos_api_key.get_secret_value()
     org = get_organizacion_id()
@@ -233,8 +278,10 @@ def _leer(total: Conteo, descartes: Counter[str]) -> None:
     # Un filtro por organización excluiría los fallos anteriores a su selección.
     # El modelo Event del SDK omite context.client_id. Validar el JSON original.
     vistos: set[str] = set()
-    with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as cliente:
-        for _ in range(30):
+    with httpx.Client(
+        timeout=espera, follow_redirects=False, trust_env=False
+    ) as cliente:
+        for _ in range(paginas):
             respuesta = cliente.get(
                 "https://api.workos.com/events",
                 headers={"Authorization": f"Bearer {clave}"},
@@ -243,6 +290,11 @@ def _leer(total: Conteo, descartes: Counter[str]) -> None:
             respuesta.raise_for_status()
             pagina = _Pagina.model_validate_json(respuesta.content)
             for datos in pagina.data:
+                titular = datos.get("data")
+                if usuario is not None and not (
+                    isinstance(titular, dict) and titular.get("user_id") == usuario
+                ):
+                    continue
                 _recibir(datos, total, descartes)
             siguiente = pagina.list_metadata.after
             if not siguiente or not pagina.data:
@@ -259,15 +311,14 @@ def _leer(total: Conteo, descartes: Counter[str]) -> None:
     raise _Fallo("PAGINACION_INCOMPLETA")
 
 
-@en_traza_vigente()
-def recibir() -> Conteo:
+def _registrar(codigo: str, usuario: str | None = None, **limites: Any) -> Conteo:
     total = Conteo()
     descartes: Counter[str] = Counter()
     causa = None
     if not get_settings().workos_eventos_personal:
         return total
     try:
-        _leer(total, descartes)
+        _leer(total, descartes, usuario=usuario, **limites)
     except (
         ValueError,
         RuntimeError,
@@ -283,7 +334,7 @@ def recibir() -> Conteo:
     actual = entidad.actual()
     log_evento(
         _logger,
-        "SEG_EVENTOS_PERSONAL",
+        codigo,
         entidad=actual.id if actual else None,
         nivel=logging.WARNING if total.errores else logging.INFO,
         procesados=total.procesados,
@@ -293,3 +344,21 @@ def recibir() -> Conteo:
         descartes=",".join(f"{k}:{n}" for k, n in sorted(descartes.items())) or None,
     )
     return total
+
+
+@en_traza_vigente()
+def recibir() -> Conteo:
+    return _registrar("SEG_EVENTOS_PERSONAL")
+
+
+@en_traza_vigente()
+def comprobar_ingreso(usuario: str) -> bool:
+    """Cuenta los fallos del titular que la tarea aún no procesó. True si hubo alguno.
+
+    Sin esto, quien acierta antes de la siguiente pasada entra y su ingreso pone el
+    contador a cero. Solo abre SQL si hay fallos del titular. Si WorkOS no responde, el
+    ingreso se decide con lo ya registrado y queda constancia en el log técnico.
+    """
+    return (
+        _registrar("SEG_EVENTOS_INGRESO", usuario, paginas=10, espera=3).modificados > 0
+    )

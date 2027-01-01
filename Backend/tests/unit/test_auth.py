@@ -209,6 +209,7 @@ def workos(monkeypatch) -> _UserManagement:
     monkeypatch.setattr(service, "_nombre_agencia", lambda agencia: None)
     monkeypatch.setattr(service, "_ultima_conexion", lambda usuario: None)
     monkeypatch.setattr(security, "sesion_invalidada", lambda sid: False)
+    monkeypatch.setattr(security, "_recordar_cierre", lambda _sid: None)
     monkeypatch.setattr(
         "app.modules.auth.sesiones.comprobar_actividad", lambda sid: None
     )
@@ -732,6 +733,35 @@ def test_sin_identidad_verificada_no_se_consulta_el_bloqueo(client, bloqueada, c
     aviso = _aviso(_callback(client, cookie, code="code-1", state=state))
     assert aviso == {"error": ["CREDENCIALES_INVALIDAS"]}
     assert not bloqueada.mock_calls
+
+
+@pytest.mark.parametrize("bloquea", [True, False])
+def test_callback_cuenta_los_fallos_pendientes(client, bloqueada, monkeypatch, bloquea):
+    """Acertar antes de la siguiente pasada de la tarea no evita el bloqueo."""
+    from app.modules.auth import acceso_personal, fallos_personal
+
+    vigencias = iter([True, not bloquea])
+    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: next(vigencias))
+    comprobar = MagicMock(return_value=True)
+    monkeypatch.setattr(fallos_personal, "comprobar_ingreso", comprobar)
+    bloqueada.consultar.return_value = datetime.now(UTC) + timedelta(minutes=30)
+    state, cookie = _iniciar(client, intento=INTENTO)
+    r = _callback(client, cookie, code="code-1", state=state)
+    comprobar.assert_called_once_with("user_1")
+    if bloquea:
+        assert _aviso(r)["error"] == ["BLOQUEO_TEMPORAL"]
+    else:
+        assert COOKIE_SESION in _cookies(r)
+
+
+def test_peticion_con_sesion_no_consulta_eventos(client, bloqueada, monkeypatch):
+    from app.modules.auth import acceso_personal, fallos_personal
+
+    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: True)
+    comprobar = MagicMock()
+    monkeypatch.setattr(fallos_personal, "comprobar_ingreso", comprobar)
+    assert client.get(f"{BASE}/me", headers=_con_sesion()).status_code == 200
+    comprobar.assert_not_called()
 
 
 def test_login_correcto_y_otros_errores_no_devuelven_el_intento(client, workos):

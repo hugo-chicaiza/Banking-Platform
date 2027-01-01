@@ -18,6 +18,41 @@ Ante `TAREA_PARCIAL`, buscar en el log técnico con el Trace ID de la ejecución
 
 En QA, registrar hora UTC y contador inicial de una cuenta de prueba sin sesiones de terceros. Verificar que cada evento válido incrementa una sola vez, que el umbral aprobado bloquea, que una repetición no suma y que la otra entidad permanece intacta. Confirmar por separado la revocación, el aviso y la denegación del siguiente ingreso. No conservar JSON del proveedor en evidencias compartidas.
 
+### #1069 · Tiempo hasta el bloqueo
+
+Una cuenta bloqueada se rechaza en la petición siguiente a la confirmación en SQL: cada petición con sesión consulta estado, bloqueo, corte, baja, vigencia y desuso, sin caché. Lo que tarda es conocer los fallos, que ocurren en AuthKit.
+
+| Momento | Quién lo detecta | Demora |
+| --- | --- | --- |
+| Bloqueo o inactivación desde Usuarios, baja aprobada | La misma transacción | Petición siguiente |
+| El titular completa el ingreso con fallos sin procesar | El callback, antes de crear la cookie | La de publicación del evento en WorkOS |
+| Fallos sin un ingreso posterior, con otra sesión abierta | `SEG_INACTIVAR_PERSONAL` | Hasta 60 s más lo que dure el ciclo completo de tareas |
+
+El callback lee como máximo diez páginas de la ventana de 30 minutos, con 3 s por petición, y solo abre SQL si hay fallos del titular. Si WorkOS no responde decide con lo ya registrado y deja `SEG_EVENTOS_INGRESO` con su `causa`. Requiere `WORKOS_EVENTOS_PERSONAL=true`.
+
+**Limitación por publicación tardía.** [Events API](https://workos.com/docs/reference/events/list) no documenta cuánto tarda en publicar un evento ni lo garantiza. Un fallo que aún no está publicado cuando el titular completa el ingreso no se puede contar en ese momento. El ingreso se acepta, fija `IngresoPersonalUTC` y la tarea registra después ese fallo como `Intento`, sin sumarlo ni bloquear, porque es anterior al ingreso. Un evento publicado más de 30 minutos después queda fuera de la ventana y no se registra. Medir en QA la diferencia entre `OrigenUTC` y `CreadoUTC` de `Seguridad.EventoPersonal`, que incluye la espera de la tarea. Una decisión síncrona exigiría evaluar [AuthKit Actions](https://workos.com/docs/authkit/actions).
+
+**Reintentos.** Cada evento cuenta una vez por entidad. La fila del titular se bloquea antes de buscar el evento y la clave de `EventoPersonal` es entidad y evento, así que la tarea y el ingreso pueden leer el mismo fallo a la vez. Una transacción revertida no deja conteo. Lo comprueba `test_reintentos_y_concurrencia_no_duplican_fallos`.
+
+La organización de cada intento se resuelve una vez por proceso durante la ventana. Antes se repetía en cada pasada y entidad.
+
+El planificador espera 60 s después de que terminan todas las tareas, así que el período crece con la más lenta. Para medirlo, en SeguridadDB y solo lectura, por entidad:
+
+```sql
+DECLARE @entidad smallint = 1; -- repetir por entidad activa
+EXEC sys.sp_set_session_context N'IdEntidad', @entidad;
+WITH e AS (
+  SELECT Codigo, InicioUTC, DATEDIFF(second, InicioUTC, FinUTC) AS Duracion,
+         DATEDIFF(second, LAG(InicioUTC) OVER (PARTITION BY Codigo ORDER BY InicioUTC), InicioUTC) AS Periodo
+  FROM Sistema.TareaEjecucion
+  WHERE IdEntidad = @entidad AND InicioUTC > DATEADD(hour, -24, SYSUTCDATETIME()))
+SELECT Codigo, COUNT(*) AS Ejecuciones, AVG(Periodo) AS PeriodoMedio, MAX(Periodo) AS PeriodoMaximo,
+       AVG(Duracion) AS DuracionMedia, MAX(Duracion) AS DuracionMaxima
+FROM e GROUP BY Codigo ORDER BY MAX(Duracion) DESC;
+```
+
+En la bitácora, cada fallo de ingreso lleva la persona en `IdObjetivo` y `bloqueo` en `Cambios`, que es `true` en el intento que bloqueó.
+
 ## 1. Bloqueos y vigencias · #1069
 
 La línea base ya aplicada comienza con `Backend/migrations/seguridad/202612281002_seg_i04_acceso.up.sql` en SeguridadDB. Requiere el esquema multientidad vigente, contexto migration_database confirmado, RLS activo en producción, sesiones E1-07 y catálogo de tareas. Confirmar FILTER y BLOCK en las tablas propias y las organizaciones activas. No cambiar las identidades SQL. Respaldar antes del corte y conservar cortes, eventos y revocaciones en cualquier reversión.
