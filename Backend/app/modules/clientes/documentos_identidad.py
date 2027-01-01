@@ -6,6 +6,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.database.entidad import declarar_recurso
+from app.modules.catalogos import vigencias
 from app.modules.clientes import repository, service
 from app.modules.clientes.schemas import (
     ConsultaDocumentoBody,
@@ -16,9 +17,13 @@ from app.modules.clientes.schemas import (
 
 CODIGOS = {"C": "CED", "R": "RUC", "P": "PAS"}
 ANTERIORES = {codigo: anterior for anterior, codigo in CODIGOS.items()}
+TABLA = "Catalogo.TipoDocumentoIdentidad"
 
 
 def listar_tipos(conn: Connection) -> list[TipoDocumentoIdentidad]:
+    from app.modules.parametros.service import hoy
+
+    admite_vigencia = vigencias.instalada(conn, TABLA)
     filas = conn.execute(
         text("""
             SELECT Codigo AS codigo, Nombre AS nombre, Algoritmo AS algoritmo,
@@ -28,12 +33,50 @@ def listar_tipos(conn: Connection) -> list[TipoDocumentoIdentidad]:
                    RequiereVencimiento AS requiere_vencimiento,
                    DigitoVerificadorBloquea AS digito_verificador_bloquea,
                    PermitePrincipal AS permite_principal, AccionAlVencer AS accion_al_vencer,
-                   Activo AS activo, CONVERT(varchar(16), Version, 2) AS version
+                   Activo AS activo, CONVERT(varchar(16), CONVERT(binary(8), Version), 2) AS version
             FROM Catalogo.TipoDocumentoIdentidad
             ORDER BY Nombre, Codigo
         """)
     ).mappings()
-    return [TipoDocumentoIdentidad.model_validate(fila) for fila in filas]
+    tipos = [TipoDocumentoIdentidad.model_validate(fila) for fila in filas]
+    if admite_vigencia:
+        fechas = {
+            fila.codigo: fila
+            for fila in conn.execute(
+                text("""
+                SELECT Codigo AS codigo, VigenciaDesde AS desde, VigenciaHasta AS hasta
+                FROM Catalogo.TipoDocumentoIdentidad
+            """)
+            )
+        }
+        fecha = hoy()
+        for tipo in tipos:
+            rango = fechas.get(tipo.codigo)
+            tipo.admite_vigencia = True
+            if rango is not None:
+                tipo.vigencia_desde = rango.desde
+                tipo.vigencia_hasta = rango.hasta
+            tipo.vigente = dentro_de_vigencia(
+                fecha, tipo.vigencia_desde, tipo.vigencia_hasta
+            )
+    return tipos
+
+
+def dentro_de_vigencia(fecha: date, desde: date | None, hasta: date | None) -> bool:
+    return (desde is None or desde <= fecha) and (hasta is None or fecha <= hasta)
+
+
+def tipo_vigente(conn: Connection, codigo: str, fecha: date) -> bool:
+    if not vigencias.instalada(conn, TABLA):
+        return True
+    rango = conn.execute(
+        text("""
+            SELECT VigenciaDesde AS desde, VigenciaHasta AS hasta
+            FROM Catalogo.TipoDocumentoIdentidad WITH (HOLDLOCK) WHERE Codigo=:codigo
+        """),
+        {"codigo": codigo},
+    ).first()
+    return rango is not None and dentro_de_vigencia(fecha, rango.desde, rango.hasta)
 
 
 def consultar(
@@ -64,7 +107,7 @@ def validar(conn: Connection, payload: ConsultaDocumentoBody):
             text("""
             SELECT Algoritmo, PatronCaracteres, LongitudMinima, LongitudMaxima,
                    RequierePais, RequiereVencimiento, Activo, PermitePrincipal, AplicaNatural, AplicaJuridico,
-                   DigitoVerificadorBloquea, CONVERT(varchar(16), Version, 2) AS VersionReglas
+                   DigitoVerificadorBloquea, CONVERT(varchar(16), CONVERT(binary(8), Version), 2) AS VersionReglas
             FROM Catalogo.TipoDocumentoIdentidad WITH (HOLDLOCK) WHERE Codigo = :tipo
         """),
             {"tipo": tipo},
@@ -264,7 +307,12 @@ def preparar_alta(
     aplicable = (
         "AplicaNatural" if payload.tipo_cliente == "Natural" else "AplicaJuridico"
     )
-    if not (regla["Activo"] and regla["PermitePrincipal"] and regla[aplicable]):
+    if not (
+        regla["Activo"]
+        and regla["PermitePrincipal"]
+        and regla[aplicable]
+        and tipo_vigente(conn, consulta.tipo_documento, fecha)
+    ):
         raise problema(
             422,
             "DOCUMENTO_INVALIDO",

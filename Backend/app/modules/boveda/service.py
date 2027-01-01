@@ -312,7 +312,8 @@ def movimiento_efectivo_atm(
             "BOVEDA_OTRA_AGENCIA",
             "La bóveda no pertenece a la agencia del terminal.",
         )
-    catalogo = repo.denominaciones(conn, sorted(piezas))
+    ingreso = tipo == "RemanenteATM"
+    catalogo = repo.denominaciones(conn, sorted(piezas), validar_vigencia=not ingreso)
     if len(catalogo) != len(piezas) or any(
         d["estado"] != "A" for d in catalogo.values()
     ):
@@ -322,7 +323,6 @@ def movimiento_efectivo_atm(
             "Una denominación no existe o no está activa.",
         )
     valores = {i: Decimal(str(d["valor"])) for i, d in catalogo.items()}
-    ingreso = tipo == "RemanenteATM"
     try:
         movimiento = _aplicar(
             conn,

@@ -34,6 +34,8 @@ from app.modules.tarjetas import sobre_pin
 from tests.pin_version import FECHA_PIN, VERSION_PIN, DriverLimitesSQL
 from tests.tarjetas_hsm import HSM, PAN
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 
 class Result:
     def __init__(self, value: Any):

@@ -87,7 +87,8 @@ _MONTOS: dict[str, str] = {
     ),
     "Transacciones.OperacionInusual": (
         "SELECT Monto AS monto, ComisionReservada AS comisionReservada, Limite AS limite, "
-        "Acumulado AS acumulado, Estado AS estado "
+        "Acumulado AS acumulado, CantidadDia AS cantidadDia, "
+        "LimiteCantidad AS limiteCantidad, Estado AS estado "
         "FROM Transacciones.OperacionInusual WHERE IdOperacion = :id"
     ),
     "Boveda.MovimientoBoveda": (

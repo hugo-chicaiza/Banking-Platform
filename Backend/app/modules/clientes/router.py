@@ -28,6 +28,7 @@ from app.modules.clientes import (
     adjuntos_alta,
     archivos,
     campos_cliente,
+    consultas_externas,
     correos,
     documentos_identidad,
     ficha_unica,
@@ -125,14 +126,22 @@ router = APIRouter(
     dependencies=[
         Depends(require_auth),
         Depends(_sin_cache),
-        # Búsqueda, parecidos y ficha se auditan (CLI_CONSULTADO); el resto de lecturas, solo log
+        # Los archivos y la revelación de datos registran su propio evento.
         trazar(
             "CLI",
             "Clientes.Cliente",
             auditar=frozenset(
-                {"/clientes/busqueda", _PARECIDOS, "/clientes/{idCliente}"}
+                {
+                    "/clientes/busqueda",
+                    _PARECIDOS,
+                    "/clientes/{idCliente}",
+                    "/clientes/{idCliente}/documentos",
+                    "/clientes/{idCliente}/direcciones",
+                    "/clientes/{idCliente}/emails",
+                }
             ),
             consultas=frozenset({"/clientes/busqueda", _PARECIDOS}),
+            referenciar_fallos=False,
         ),
     ],
 )
@@ -1328,6 +1337,7 @@ router.include_router(_riesgo_router, prefix="/clientes")
 router.include_router(_consultas_router, prefix="/clientes")
 router.include_router(_revelacion_router, prefix="/clientes")
 router.include_router(correos.router, prefix="/clientes")
+router.include_router(consultas_externas.router, prefix="/clientes")
 router.include_router(archivos.router, prefix="/clientes")
 router.include_router(campos_cliente.router, prefix="/clientes")
 router.include_router(firmantes.router, prefix="/clientes")

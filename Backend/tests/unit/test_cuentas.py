@@ -1128,7 +1128,7 @@ def test_e602_canal_sin_cupo_vigente_no_consulta_el_catalogo_institucional():
     conn.exec_driver_sql.assert_not_called()
 
 
-def _db_actualizar_cupo(anterior=None, efectivo=None, producto=None):
+def _db_actualizar_cupo(anterior=None, efectivo=None, producto=None, previo=None):
     return _fake_conn(
         [_cuenta_bd_row()],
         [{"id_canal": 1}],
@@ -1142,6 +1142,7 @@ def _db_actualizar_cupo(anterior=None, efectivo=None, producto=None):
             )
         ],
         [anterior] if anterior else [],
+        [previo or efectivo or _cupo_row()],
         [],
         [],
         [efectivo or _cupo_row()],
@@ -1179,7 +1180,7 @@ def test_cta08_crea_actualiza_historial_una_vez_y_respuesta_efectiva(existe, ven
     assert (
         len([s for s, _ in db.consultas if "INSERT INTO Canal.CuposModHis" in s]) == 1
     )
-    sql, params = db.consultas[4]
+    sql, params = db.consultas[5]
     assert (
         "UPDATE Canal.CanalCupoClienteCustom"
         if existe
@@ -1188,7 +1189,7 @@ def test_cta08_crea_actualiza_historial_una_vez_y_respuesta_efectiva(existe, ven
     assert params["modificado_por"] == 12
     assert params["fecha_vigencia"] == (date(2020, 1, 1) if vencido else None)
     assert "Estado = 'A'" in sql or "'A', :modificado_por" in sql
-    sql, params = db.consultas[5]
+    sql, params = db.consultas[6]
     assert params["diario_anterior"] == (Decimal(300) if existe else None)
     assert params["cupo_diario"] == Decimal("400.00") and params["modificado_por"] == 12
     assert "IdCanalCupoCliente" in sql and "IdCanalCupo" in sql
@@ -1196,6 +1197,45 @@ def test_cta08_crea_actualiza_historial_una_vez_y_respuesta_efectiva(existe, ven
     assert "WITH (HOLDLOCK)" in db.consultas[2][0]
     assert "WITH (UPDLOCK, HOLDLOCK)" in db.consultas[3][0]
     assert db.consultas[-2][1] == {"id_cuenta": 501, "id_canal": 1}
+
+
+def _registrar_avisos(monkeypatch, db):
+    """Avisos pedidos, con las consultas y confirmaciones que ya había."""
+    pedidos: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        service.eventos,
+        "cupo_cambiado",
+        lambda _c, *datos: pedidos.append((*datos, len(db.consultas), db.commits)),
+    )
+    return pedidos
+
+
+def test_cta08_avisa_lo_que_regia_y_lo_que_rige_antes_de_confirmar(monkeypatch):
+    """Sin cupo propio o vencido regía el del producto, no lo que diga la fila guardada."""
+    db = _db_actualizar_cupo(
+        anterior=_cupo_row(cupo_diario=Decimal(50)),
+        previo=_cupo_row(origen="Producto", cupo_diario=Decimal(1000)),
+    )
+    pedidos = _registrar_avisos(monkeypatch, db)
+    _actualizar(db)
+    ((cuenta, canal, antes, despues, consultas, confirmadas),) = pedidos
+    assert (cuenta, canal) == (501, 1)
+    assert (antes.cupo_diario, despues.cupo_diario) == (1000, 400)
+    assert "fn_CupoVigenteFecha" in db.consultas[4][0]  # leído antes de guardar
+    assert "CanalCupoClienteCustom" in db.consultas[5][0]
+    assert consultas == len(db.consultas) and confirmadas == 0 and db.commits == 1
+
+
+def test_cta08_si_el_aviso_falla_no_se_cambia_el_cupo(monkeypatch):
+    db = _db_actualizar_cupo()
+
+    def fallar(*_):
+        raise RuntimeError("sin aviso")
+
+    monkeypatch.setattr(service.eventos, "cupo_cambiado", fallar)
+    with pytest.raises(RuntimeError, match="sin aviso"):
+        _actualizar(db)
+    assert db.commits == 0 and db.rollbacks == 1
 
 
 @pytest.mark.parametrize(
@@ -1222,8 +1262,9 @@ def test_cta08_cada_tope_maximo(campo, valor):
     assert db.rollbacks == 1 and db.commits == 0 and len(db.consultas) == 3
 
 
-def test_cta08_asesor_no_modifica_cuenta_de_otra_agencia():
+def test_cta08_asesor_no_modifica_cuenta_de_otra_agencia(monkeypatch):
     db = _fake_conn([{"id_cuenta": 501, "estado": "Activa", "id_agencia": "002"}])
+    pedidos = _registrar_avisos(monkeypatch, db)
     with pytest.raises(HTTPException) as exc:
         service.actualizar_cupo(
             cast(Connection, db),
@@ -1235,7 +1276,7 @@ def test_cta08_asesor_no_modifica_cuenta_de_otra_agencia():
         )
     _assert_http_error(exc, 404, "CUENTA_NO_ENCONTRADA")
     assert db.rollbacks == 1 and db.commits == 0
-    assert len(db.consultas) == 1
+    assert len(db.consultas) == 1 and not pedidos
 
 
 def test_e609_cuenta_expone_tipo_certificado_aportacion():
@@ -1326,9 +1367,10 @@ def test_cta08_rollback_en_cada_etapa(monkeypatch, etapa):
 @pytest.mark.parametrize(
     "filas", [[], [_cupo_row(), _cupo_row(id_canal=2)], [_cupo_row(origen="invalido")]]
 )
-def test_cta08_no_confirma_sin_respuesta_valida(filas):
+@pytest.mark.parametrize("lectura", [4, -2])  # antes y después de guardar
+def test_cta08_no_confirma_sin_respuesta_valida(filas, lectura):
     db = _db_actualizar_cupo()
-    db.respuestas[-2] = filas
+    db.respuestas[lectura] = filas
     with pytest.raises((HTTPException, ValidationError)):
         _actualizar(db)
     assert db.commits == 0 and db.rollbacks == 1
@@ -1411,7 +1453,7 @@ def test_cta08_admite_el_minimo_positivo_representable_en_la_base():
     )
     assert resultado.cupo_diario == resultado.cupo_mensual == importe
     assert resultado.monto_max_transaccion == importe
-    parametros = db.consultas[4][1]
+    parametros = db.consultas[5][1]
     for campo in ("cupo_diario", "cupo_mensual", "monto_max_transaccion"):
         assert parametros[campo] == importe
     assert db.commits == 1 and db.rollbacks == 0
@@ -2055,14 +2097,14 @@ def test_cta08_conserva_configuracion_sin_ampliar_esquema_del_historial(cambios)
     anterior = _cupo_row(fecha_vigencia=date(2026, 12, 31))
     db = _db_actualizar_cupo(anterior)
     _actualizar(db, **cambios)
-    _, guardados = db.consultas[4]
+    _, guardados = db.consultas[5]
     assert guardados["max_transacciones_dia"] == cambios["maxTransaccionesDia"]
     assert guardados["fecha_vigencia"] == (
         date.fromisoformat(cambios["fechaVigencia"])
         if cambios["fechaVigencia"]
         else None
     )
-    sql, params = db.consultas[5]
+    sql, params = db.consultas[6]
     assert "MaxTransaccionesDiaAnterior" not in sql and "FechaVigenciaNueva" not in sql
     assert params["diario_anterior"] == anterior["cupo_diario"]
     assert params["modificado_por"] == 12
@@ -2072,7 +2114,7 @@ def test_cta08_conserva_configuracion_sin_ampliar_esquema_del_historial(cambios)
 def test_cta08_primer_cupo_sigue_guardando_historial_original():
     db = _db_actualizar_cupo()
     _actualizar(db, maxTransaccionesDia=5, fechaVigencia="2027-01-01")
-    params = db.consultas[5][1]
+    params = db.consultas[6][1]
     assert (
         params["diario_anterior"]
         is params["mensual_anterior"]

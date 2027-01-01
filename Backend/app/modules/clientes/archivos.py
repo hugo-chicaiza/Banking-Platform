@@ -38,6 +38,7 @@ from app.core.security.auth import (
     require_roles,
 )
 from app.core.security.operador import agencia_de_consulta
+from app.modules.catalogos import clases_documento_cliente
 from app.modules.clientes import adjuntos_alta
 from app.modules.clientes.habilitacion import activar_si_cumple
 from app.modules.parametros import general
@@ -83,6 +84,7 @@ class ClaseArchivo(BaseModel):
 class Archivo(BaseModel):
     idArchivo: int
     claseDocumento: str
+    nombreClaseDocumento: str | None = None
     nombreOriginal: str
     tipoContenido: Literal["application/pdf", "image/jpeg", "image/png"]
     tamanoBytes: int
@@ -120,13 +122,15 @@ _ARCHIVO = text("""
     WHERE IdArchivo=:archivo AND IdCliente=:cliente
 """)
 _LISTADO = text("""
-    SELECT IdArchivo AS idArchivo, ClaseDocumento AS claseDocumento,
-    NombreOriginal AS nombreOriginal, TipoContenido AS tipoContenido,
-    TamanoBytes AS tamanoBytes, EstadoAnalisis AS estadoAnalisis,
-    Version AS version, Reemplazado AS reemplazado,
-    IdArchivoAnterior AS idArchivoAnterior, FechaSubida AS fechaSubida
-    FROM Clientes.ClienteArchivo WHERE IdCliente=:cliente
-    ORDER BY ClaseDocumento, Reemplazado, IdArchivo DESC
+    SELECT a.IdArchivo AS idArchivo,a.ClaseDocumento AS claseDocumento,
+    c.Nombre AS nombreClaseDocumento,a.NombreOriginal AS nombreOriginal,a.TipoContenido AS tipoContenido,
+    a.TamanoBytes AS tamanoBytes,a.EstadoAnalisis AS estadoAnalisis,
+    a.Version AS version,a.Reemplazado AS reemplazado,
+    a.IdArchivoAnterior AS idArchivoAnterior,a.FechaSubida AS fechaSubida
+    FROM Clientes.ClienteArchivo AS a
+    LEFT JOIN Catalogo.ClaseDocumentoCliente AS c ON c.Codigo=a.ClaseDocumento
+    WHERE a.IdCliente=:cliente
+    ORDER BY a.ClaseDocumento,a.Reemplazado,a.IdArchivo DESC
 """)
 
 
@@ -186,15 +190,11 @@ def _limite(conn: Connection) -> int:
 
 
 def _catalogo(conn: Connection) -> CatalogoArchivos:
-    filas = conn.execute(
-        text("""
-        SELECT Codigo AS codigo, Nombre AS nombre, ObligatorioNatural AS obligatorioNatural,
-               ObligatorioJuridico AS obligatorioJuridico
-        FROM Catalogo.ClaseDocumentoCliente WHERE Estado='A' ORDER BY Nombre
-    """)
-    ).mappings()
     return CatalogoArchivos(
-        clases=[ClaseArchivo.model_validate(f) for f in filas],
+        clases=[
+            ClaseArchivo.model_validate(f)
+            for f in clases_documento_cliente.listar(conn)
+        ],
         maxBytes=_limite(conn),
         almacenamientoOmitido=get_settings().creditos_omitir_mongo_plan_pdf,
     )
@@ -455,13 +455,7 @@ def subir(
     # en MongoDB; un commit de resultado incierto lo resuelve la limpieza diferida.
     try:
         _cliente(conn, idCliente, usuario, escribir=True)
-        clase = conn.execute(
-            text("""
-            SELECT Codigo FROM Catalogo.ClaseDocumentoCliente WITH (HOLDLOCK)
-            WHERE Codigo=:clase AND Estado='A'
-        """),
-            {"clase": carga.clase},
-        ).scalar_one_or_none()
+        clase = clases_documento_cliente.disponible(conn, carga.clase, bloquear=True)
         if clase is None:
             raise problema(
                 422,
@@ -571,12 +565,7 @@ def subir_temporal(
     if carga.reemplaza is not None:
         raise problema(422, "ADJUNTO_INVALIDO", "El trámite no admite reemplazos.")
     adjuntos_alta.exigir_vigente(conn, tramite, actor, agencia)
-    clase = conn.execute(
-        text(
-            "SELECT Codigo FROM Catalogo.ClaseDocumentoCliente WHERE Codigo=:clase AND Estado='A'"
-        ),
-        {"clase": carga.clase},
-    ).scalar_one_or_none()
+    clase = clases_documento_cliente.disponible(conn, carga.clase)
     if clase is None:
         raise problema(422, "CLASE_ARCHIVO_INVALIDA", "La clase no está disponible.")
     try:
@@ -595,6 +584,10 @@ def subir_temporal(
 
     adjunto = uuid4()
     try:
+        if clases_documento_cliente.disponible(conn, clase, bloquear=True) is None:
+            raise problema(
+                422, "CLASE_ARCHIVO_INVALIDA", "La clase no está disponible."
+            )
         conn.execute(
             text("""
                 INSERT Clientes.AdjuntoAlta (IdAdjunto,IdTramite,ClaseDocumento,ClaveAlmacenamiento,

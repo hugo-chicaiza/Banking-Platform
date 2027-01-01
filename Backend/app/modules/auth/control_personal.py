@@ -1,5 +1,9 @@
 """Política y desbloqueo temporal. El bloqueo administrativo es independiente."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -108,6 +112,40 @@ def consultar(conn: Connection, usuario: int) -> EstadoPersonal:
         inactivo_por_desuso=bool(f.SinUso),
         politica=_limites(valores, f),
     )
+
+
+@dataclass
+class BloqueoLogin:
+    hasta: datetime | None = None
+
+
+_bloqueo_login: ContextVar[BloqueoLogin | None] = ContextVar(
+    "bloqueo_login", default=None
+)
+
+
+@contextmanager
+def bloqueo_del_callback() -> Iterator[BloqueoLogin]:
+    """Limita el aviso al canje actual, sin compartirlo con otras sesiones."""
+    bloqueo = BloqueoLogin()
+    token = _bloqueo_login.set(bloqueo)
+    try:
+        yield bloqueo
+    finally:
+        _bloqueo_login.reset(token)
+
+
+def en_callback() -> bool:
+    return _bloqueo_login.get() is not None
+
+
+def anotar_bloqueo(u: Usuario, inicio: int) -> None:
+    """Solo dentro del callback y con la identidad ya acreditada."""
+    from app.modules.auth.acceso_personal import bloqueo_temporal
+
+    bloqueo = _bloqueo_login.get()
+    if bloqueo is not None:
+        bloqueo.hasta = bloqueo_temporal(u, inicio)
 
 
 def acreditar(u: Usuario, inicio: int) -> None:

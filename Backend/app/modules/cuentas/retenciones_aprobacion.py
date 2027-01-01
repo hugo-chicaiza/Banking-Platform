@@ -4,6 +4,7 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.catalogos.tipos_retencion import exigir_seleccionable
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.cuentas import pago_retencion
 from app.modules.cuentas import retenciones as r
@@ -31,6 +32,7 @@ class AltaRetencion:
                 raise problema(
                     422, "FECHA_RETENCION_INVALIDA", "La fecha de término ya pasó."
                 )
+        exigir_seleccionable(conn, datos.tipo_retencion)
         return Plan(
             contenido,
             {"retenido": str(fila["SaldoRetenido"])},

@@ -7,21 +7,28 @@ Corre igual que test_notificaciones_sql.py: workflow "SQL aislado E6" o NOT_SQL_
 
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.config.logs import _AgregarTraceId
 from app.core.database import entidad, tras_confirmar
+from app.core.trazabilidad import en_traza
 from app.modules.auditoria import alertas
+from app.modules.auth import avisos_personal, eventos_proveedor
 from app.modules.clientes import repository as clientes
 from app.modules.clientes import tareas as clientes_tareas
+from app.modules.cuentas import service as cuentas
+from app.modules.cuentas.schemas import CupoSolicitado
 from app.modules.notificaciones import canales, eventos, service
 from app.modules.organizacion import repository as org_repo
 from app.modules.tarjetas import tareas as tarjetas_tareas
@@ -32,6 +39,7 @@ from tests.integration.test_notificaciones_sql import (
     _ANTERIOR,
     _EN_CI,
     _ENVIOS,
+    _PLANTILLAS,
     _TAREA,
     _admin,
     _canal_apagado,
@@ -87,20 +95,37 @@ _OTRAS = f"""
         IdHistorial int IDENTITY PRIMARY KEY, IdTarjeta int, TipoEvento varchar(20),
         EstadoAnterior varchar(20), EstadoActual varchar(20), Descripcion nvarchar(100),
         RealizadoPor int);
-    CREATE TABLE Auditoria.ReglaAlerta(Codigo varchar(20) PRIMARY KEY, Nombre nvarchar(80));
+    CREATE TABLE Auditoria.ReglaAlerta(
+        Codigo varchar(50), Nombre nvarchar(120), Descripcion nvarchar(300),
+        CodigoEvento varchar(100), FiltroResultado varchar(20), FiltroTexto nvarchar(100),
+        CantidadMinima int, VentanaMinutos int, AgruparPor varchar(20),
+        Estado char(1) DEFAULT 'A', {_ENTIDAD}, PRIMARY KEY(IdEntidad, Codigo));
+    CREATE TABLE Auditoria.AlertaEvento(
+        IdAlerta int, AuditoriaID int, PRIMARY KEY(IdAlerta, AuditoriaID));
+    ALTER TABLE Auditoria.Bitacora ADD
+        AuditoriaID int, UsuarioID int, Resultado varchar(20), FechaHoraUTC datetime2;
+    CREATE TABLE Seguridad.EventoPersonal(
+        Evento varchar(100) NOT NULL, UsuarioID int NOT NULL, Tipo varchar(40) NOT NULL,
+        CreadoUTC datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        Avisado bit NOT NULL DEFAULT 0, OrigenUTC datetime2, {_ENTIDAD},
+        PRIMARY KEY(IdEntidad, Evento));
     CREATE TABLE Auditoria.Alerta(
-        IdAlerta int PRIMARY KEY, CodigoRegla varchar(20), Estado varchar(10),
+        IdAlerta int PRIMARY KEY, CodigoRegla varchar(50), Estado varchar(10),
         FechaCreacionUTC datetime2 DEFAULT SYSUTCDATETIME(), {_ENTIDAD});
     CREATE TABLE Organizacion.Usuarios(
         UsuarioID int PRIMARY KEY, Email varchar(100), Estado varchar(10),
-        RolesWorkOS varchar(200));
-    INSERT Auditoria.ReglaAlerta VALUES ('R1', N'Intentos fallidos de acceso');
-    INSERT Organizacion.Usuarios VALUES
+        RolesWorkOS varchar(200), KeyUsuario varchar(64), {_ENTIDAD});
+    INSERT Auditoria.ReglaAlerta(Codigo, Nombre, CodigoEvento) VALUES
+        ('R1', N'Intentos fallidos de acceso', 'LOGIN'),
+        ('R2', N'Reversos repetidos', 'REVERSO'),
+        ('R3', N'Accesos denegados repetidos', 'ACCESO_DENEGADO');
+    INSERT Organizacion.Usuarios(UsuarioID, Email, Estado, RolesWorkOS) VALUES
         (1, 'admin@example.com', 'Activo', 'CAJERO,ADMIN'),
         (2, 'baja@example.com', 'Inactivo', 'ADMIN'),
         (3, 'caja@example.com', 'Activo', 'CAJERO'),
         (4, 'otro@example.com', 'Activo', 'ADMINISTRATIVO');
-    INSERT Clientes.Cliente VALUES
+    INSERT Clientes.Cliente(IdCliente, IdEntidad, Nombres, Apellidos, RazonSocial,
+        Estado, TelefonoCelular, Email, EmailVerificadoPor) VALUES
         (13, 1, 'Tres', 'Prueba', NULL, 'Activo', '0990000013', 'tres@example.com', NULL);
     INSERT ProductosFinancieros.Producto(CodigoProducto, NombreProducto, TipoProducto)
         VALUES ('AH', 'Ahorro a la vista', 'Cuenta');
@@ -110,6 +135,7 @@ _OTRAS = f"""
            ('4010000000003333', 13, '001', 1, 1000, 1, 1),
            ('4010000000002222', 22, '001', 1, 1000, 1, 1);
 """
+_PROVEEDOR = "seguridad/202612301800_seg_eventos_proveedor"
 # IdCuenta de cada cliente
 _CUENTA = {11: 1, 13: 2, 22: 3}
 
@@ -136,6 +162,7 @@ def motor():
                     "Catalogo",
                     "Tarjeta",
                     "Organizacion",
+                    "Seguridad",
                 ]:
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(_AJENAS)
@@ -159,7 +186,8 @@ def motor():
                 )
                 conn.exec_driver_sql(
                     "CREATE VIEW Auditoria.vw_Bitacora AS "
-                    "SELECT CodigoEvento, NombreAccion FROM Auditoria.Bitacora"
+                    "SELECT AuditoriaID, UsuarioID, Resultado, FechaHoraUTC, "
+                    "CodigoEvento, NombreAccion FROM Auditoria.Bitacora"
                 )
                 conn.exec_driver_sql(
                     _bloque(
@@ -173,7 +201,7 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-            orden = (_ENVIOS, _TAREA, _ANTERIOR)
+            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS, _PROVEEDOR)
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
                 for ruta in reversed(orden) if paso == "down" else orden:
@@ -285,6 +313,15 @@ def _deposito(conn, cliente: int = 11, monto: int = 50) -> int:
     return trx.aplicar_movimiento_cuenta(conn, tx, cuenta, "C", None, Decimal(monto), 1)
 
 
+def _dice_la_hora_de_ecuador(texto: str) -> bool:
+    """Empieza con la fecha y hora de hace un momento en Ecuador, no en UTC."""
+    hallado = re.match(r"El (\d\d/\d\d/\d{4} a las \d\d:\d\d) se ", texto)
+    assert hallado, texto
+    dicha = datetime.strptime(hallado[1], "%d/%m/%Y a las %H:%M")
+    ahora = datetime.now(ZoneInfo("America/Guayaquil")).replace(tzinfo=None)
+    return abs(ahora - dicha) < timedelta(minutes=5)
+
+
 def _saldo(motor, cliente: int = 11):
     return _uno(
         motor, "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:c", c=_CUENTA[cliente]
@@ -306,7 +343,8 @@ def test_el_deposito_confirmado_avisa_solo_en_menos_de_un_minuto(motor):
         "OPERACION",
         11,
     )
-    assert "$50.00" in aviso.Texto and "terminada en 1111" in aviso.Texto
+    assert aviso.Texto.startswith("Transacción exitosa. Depósito: se acreditó $50.00 ")
+    assert "terminada en 1111" in aviso.Texto
     assert "4010000000001111" not in aviso.Texto
     assert [i.Resultado for i in _intentos(motor, aviso.IdEnvio)] == ["Entregado"] * 2
 
@@ -374,6 +412,23 @@ def test_con_un_canal_caido_muchos_avisos_salen_en_menos_de_un_minuto(motor):
         print(f"\nTIEMPO 60 avisos con SMS caido: {monotonic() - inicio:.1f} s")
 
 
+def test_el_fallo_de_un_canal_lleva_la_traza_del_deposito(motor, caplog):
+    caplog.handler.addFilter(_AgregarTraceId())
+    traza = f"deposito-{uuid4().hex}"
+    with _canal_apagado(motor, "SMS"):
+        with en_traza(traza), motor.begin() as conn:
+            clave = f"MOV:{_deposito(conn)}"
+        (aviso,) = _terminado(motor, clave)
+    donde = "FROM Notificaciones.EnvioComposicion WHERE IdEnvio = :id"
+    assert _uno(motor, f"SELECT Traza {donde}", id=aviso.IdEnvio) == traza
+    fallos = [
+        r
+        for r in caplog.records
+        if f"NOT_INTENTO_FALLIDO envio={aviso.IdEnvio} canal=SMS" in r.getMessage()
+    ]
+    assert fallos and {r.__dict__["trace_id"] for r in fallos} == {traza}
+
+
 def test_si_el_aviso_no_se_puede_guardar_el_saldo_no_cambia(motor):
     saldo = _saldo(motor)
     movimientos = "SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion"
@@ -423,6 +478,7 @@ def test_transferencia_avisa_a_cada_titular_y_la_comision_aparte(motor):
         (13, "MOVIMIENTO_CREDITO"),
         (11, "MOVIMIENTO_DEBITO"),
     ]
+    assert all(f.Texto.startswith("Transacción exitosa. ") for f in filas)
     assert "Cobro de comisión" in filas[2].Texto
 
 
@@ -443,6 +499,7 @@ def test_el_rechazo_registrado_avisa(motor):
         eventos.rechazo(conn, tx)
     (aviso,) = _terminado(motor, f"RECHAZO:{tx}")
     assert aviso.Categoria == "OPERACION" and "rechazó" in aviso.Texto
+    assert "exitosa" not in aviso.Texto
 
 
 def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
@@ -470,6 +527,7 @@ def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
         f"DATOS:{ultimo}",
         f"DATOS:{ultimo}:ANTERIOR",
     ]
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in filas)
     destinos = [
         {i.Canal: i.DestinoEnmascarado for i in _intentos(motor, f.IdEnvio)}
         for f in filas
@@ -508,6 +566,116 @@ def test_pin_y_autorizados_avisan_al_titular(motor):
     filas = _terminado(motor, "AUT:7:%")
     assert [f.ClaveIdempotencia for f in filas] == ["AUT:7:ALTA", "AUT:7:FIN"]
     assert all("terminada en 1111" in f.Texto for f in filas)
+    assert all(_dice_la_hora_de_ecuador(f.Texto) for f in (pin, *filas))
+
+
+@pytest.fixture(scope="module")
+def cupos(motor):
+    """Tablas y funciones reales de cupos; el producto permite $1,000 al día."""
+    linea = "linea_base/cooperativa.sql"
+    with motor.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA Canal")
+        for tabla in (
+            "Canal.Canal",
+            "Canal.CanalCupoClienteCustom",
+            "Canal.CuposModHis",
+            "ProductosFinancieros.TipoProducto",
+            "ProductosFinancieros.ProductoCanalCupo",
+        ):
+            conn.exec_driver_sql(_tabla(tabla))
+        conn.exec_driver_sql("""
+            ALTER TABLE Canal.CuposModHis ADD
+                SolicitadoPorCliente bit, DocumentoVerificado varchar(1);
+            ALTER TABLE Transacciones.TipoTransaccion ADD Naturaleza char(1);
+            ALTER TABLE Contabilidad.FechaContable ADD
+                IdFechaContable int IDENTITY, HoraCorte time(0) DEFAULT '19:00';
+            CREATE TABLE Auditoria.EventoPendiente(IdEvento uniqueidentifier,
+                CodigoEvento varchar(50), Contenido nvarchar(max));
+        """)
+        conn.exec_driver_sql("""
+            MERGE Contabilidad.FechaContable AS f
+            USING (SELECT DATEADD(day, n, CONVERT(date, SYSUTCDATETIME())) AS Fecha
+                   FROM (VALUES (-1), (0), (1), (2)) AS d(n)) AS d ON d.Fecha = f.Fecha
+            WHEN MATCHED THEN UPDATE SET EsDiaContable = 1, HoraCorte = '19:00'
+            WHEN NOT MATCHED THEN INSERT (Fecha, EsDiaContable) VALUES (d.Fecha, 1);
+            INSERT Canal.Canal(CodigoCanal, NombreCanal, Descripcion)
+                VALUES ('ATM', 'Cajero automático', 'ATM');
+            INSERT ProductosFinancieros.ProductoCanalCupo(IdCanal, IdSubProducto,
+                CupoDiarioMaximo, CupoMensualMaximo, MontoMaxTransaccion,
+                MaxTransaccionesDia) VALUES (1, 1, 1000, 5000, 500, 20);
+        """)
+        for inicio in (
+            "CREATE FUNCTION Contabilidad.fn_IdFechaContable",
+            "CREATE   FUNCTION Canal.fn_CupoVigenteFecha",
+        ):
+            conn.exec_driver_sql(_bloque(linea, inicio, "\nGO"))
+
+
+def _cambiar_cupo(motor, diario: int, vigencia: str | None = None, **opciones):
+    pedido = CupoSolicitado.model_validate(
+        {
+            "cupoDiario": str(diario),
+            "cupoMensual": "5000",
+            "montoMaxTransaccion": "100",
+            "maxTransaccionesDia": 20,
+            "fechaVigencia": vigencia,
+            "solicitadoPorCliente": True,
+            "documentoVerificado": "C",
+        }
+    )
+    with motor.connect() as conn:
+        return cuentas.actualizar_cupo(conn, _CUENTA[11], 1, pedido, 1, **opciones)
+
+
+def test_el_cambio_de_cupo_avisa_al_titular(motor, cupos, monkeypatch):
+    def textos():
+        return [f.Texto for f in _avisos(motor, "CUPO:%")]
+
+    # Sin cupo propio regía el del producto
+    _cambiar_cupo(motor, 300)
+    (primero,) = _terminado(motor, "CUPO:%")
+    assert (primero.Evento, primero.Categoria, primero.IdCliente) == (
+        "CUPO_CAMBIADO",
+        "SEGURIDAD",
+        11,
+    )
+    assert _dice_la_hora_de_ecuador(primero.Texto)
+    assert (
+        "se cambiaron el límite por operación de $500.00 a $100.00 y el límite diario de "
+        "$1,000.00 a $300.00 para Cajero automático en su cuenta terminada en 1111. Si no "
+    ) in primero.Texto
+
+    _cambiar_cupo(motor, 300)  # nada cambia
+    assert len(textos()) == 1
+
+    _cambiar_cupo(motor, 300, "2099-12-31")
+    assert "se cambió la vigencia de los límites" in textos()[1]
+    assert "Vigente hasta el 31/12/2099." in textos()[1]
+
+    # Con una fecha ya vencida vuelve a regir el del producto
+    assert _cambiar_cupo(motor, 300, "2020-01-01").origen == "Producto"
+    assert "el límite diario de $300.00 a $1,000.00" in textos()[2]
+    assert "2020" not in textos()[2]
+
+    # El propio está vencido: lo anterior es el del producto, no los $300 guardados
+    _cambiar_cupo(motor, 400)
+    assert "el límite diario de $1,000.00 a $400.00" in textos()[3]
+
+    with pytest.raises(HTTPException):
+        _cambiar_cupo(motor, 500, agencia="002")
+
+    def caido(*_):
+        raise RuntimeError("sin aviso")
+
+    with monkeypatch.context() as cambios:
+        cambios.setattr(service, "encolar_nuevo", caido)
+        with pytest.raises(RuntimeError, match="sin aviso"):
+            _cambiar_cupo(motor, 500)
+    diario = "SELECT CupoDiario FROM Canal.CanalCupoClienteCustom"
+    assert _uno(motor, diario) == 400 and len(textos()) == 4
+    # Un cambio sin aviso conserva su historial y su auditoría
+    assert _uno(motor, "SELECT COUNT(*) FROM Canal.CuposModHis") == 5
+    assert _uno(motor, "SELECT COUNT(*) FROM Auditoria.EventoPendiente") == 5
 
 
 def test_documento_y_tarjeta_vencidos_no_se_duplican(motor, monkeypatch):
@@ -565,6 +733,89 @@ def test_la_alerta_llega_a_los_administradores_y_se_recupera(motor, monkeypatch)
     )
     assert "Intentos fallidos de acceso" in aviso.Texto
     assert "192.0.2" not in aviso.Texto
+
+
+def test_la_alerta_llega_tambien_a_la_persona_afectada(motor, monkeypatch):
+    monkeypatch.setattr(alertas, "evaluar_alertas", lambda _c: alertas.Conteo())
+    with motor.begin() as conn:
+        # La 21 ya la revisó el administrador; la 22 vigila lo que hizo el usuario
+        conn.exec_driver_sql(
+            "INSERT Auditoria.Alerta (IdAlerta, CodigoRegla, Estado) VALUES "
+            "(21, 'R3', 'Revisada'), (22, 'R2', 'Revisada');"
+            "INSERT Auditoria.Bitacora (AuditoriaID, CodigoEvento, UsuarioID, Resultado, "
+            "FechaHoraUTC) VALUES "
+            "(1, 'ACCESO_DENEGADO', 3, 'Fallido', '2026-12-29T14:00:00'), "
+            "(2, 'ACCESO_DENEGADO', 3, 'Fallido', '2026-12-29T14:05:00'), "
+            "(3, 'ACCESO_DENEGADO', NULL, 'Fallido', '2026-12-29T14:06:00'), "
+            "(4, 'ACCESO_DENEGADO', 4, 'Exitoso', '2026-12-29T14:07:00'), "
+            "(5, 'REVERSO', 3, 'Fallido', '2026-12-29T14:08:00');"
+            "INSERT Auditoria.AlertaEvento (IdAlerta, AuditoriaID) VALUES "
+            "(21, 1), (21, 2), (21, 3), (21, 4), (22, 5);"
+        )
+    alertas.tarea_evaluar()
+    alertas.tarea_evaluar()
+    (aviso,) = _terminado(motor, "SOSPECHA:%")
+    assert (aviso.ClaveIdempotencia, aviso.IdUsuario, aviso.Categoria) == (
+        "SOSPECHA:21:3",
+        3,
+        "SEGURIDAD",
+    )
+    assert "solicitudes rechazadas hechas con su cuenta: 2." in aviso.Texto
+    assert "29/12/2026 a las 09:05" in aviso.Texto
+
+
+def test_un_cambio_de_factor_y_un_acceso_inusual_dejan_evento_y_aviso(
+    motor, monkeypatch
+):
+    ajustes = SimpleNamespace(workos_client_id="client_prueba")
+    monkeypatch.setattr(eventos_proveedor, "get_settings", lambda: ajustes)
+    monkeypatch.setattr(eventos_proveedor, "get_engine", lambda _db: motor)
+    monkeypatch.setattr(avisos_personal, "get_engine", lambda _db: motor)
+    monkeypatch.setattr(eventos_proveedor, "_desde", lambda _c, ahora: ahora)
+    bitacora = []
+    monkeypatch.setattr(
+        eventos_proveedor.audit,
+        "registrar_en_transaccion",
+        lambda _c, evento: bitacora.append((evento.accion, evento.usuario)),
+    )
+    with motor.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE Organizacion.Usuarios SET KeyUsuario = 'user_CAJA' WHERE UsuarioID = 3"
+        )
+    crudos = [
+        {
+            "id": f"event_{n}",
+            "event": nombre,
+            "created_at": "2026-12-29T14:00:00.000Z",
+            "data": {"user_id": llave},
+        }
+        for n, (nombre, llave) in enumerate(
+            [
+                ("authentication_factor.deleted", "user_CAJA"),
+                ("authentication.radar_risk_detected", "user_CAJA"),
+                # Los ids de WorkOS distinguen mayúsculas: no es la misma persona
+                ("authentication_factor.deleted", "user_caja"),
+            ]
+        )
+    ]
+    monkeypatch.setattr(eventos_proveedor, "leer", lambda _d: iter(crudos))
+    conteos = [eventos_proveedor.ejecutar() for _ in range(2)]
+    assert [(c.modificados, c.errores) for c in conteos] == [(2, 0), (0, 0)]
+    assert bitacora == [("SEG_AUTENTICACION_CAMBIADA", 3), ("SEG_ACCESO_INUSUAL", 3)]
+    avisos = _terminado(motor, "SEG:1:%")
+    assert [a.IdUsuario for a in avisos] == [3, 3]
+    textos = " ".join(a.Texto for a in avisos)
+    assert "Se quitó un método" in textos
+    assert "acceso inusual" in textos
+    assert _uno(motor, "SELECT COUNT(*) FROM Seguridad.EventoPersonal") == 2
+    assert not _uno(
+        motor, "SELECT COUNT(*) FROM Seguridad.EventoPersonal WHERE Avisado = 0"
+    )
+
+
+def test_la_tarea_del_proveedor_nace_inactiva(motor):
+    sql = "SELECT Estado FROM Sistema.Tarea WHERE Codigo = 'SEG_EVENTOS_PROVEEDOR'"
+    assert _uno(motor, sql) == "I"
 
 
 def test_la_reversa_del_contacto_anterior_se_niega_con_datos(motor):

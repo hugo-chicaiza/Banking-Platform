@@ -62,6 +62,8 @@ _TABLAS = (
     Comentario TEXT, IdUsuarioAnterior INT, IdCargoAnterior INT, IdUsuarioNuevo INT,
     IdCargoNuevo INT, FechaUtc TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%f000', 'now')),
     TraceId TEXT)""",
+    """CREATE TABLE Notificaciones.EnvioComposicion (IdEntidad INT DEFAULT 1,
+    IdEnvio INTEGER PRIMARY KEY, Monto NUMERIC, MotivoSinPlantilla TEXT, Traza TEXT)""",
     """CREATE TABLE Notificaciones.Envio (IdEntidad INT DEFAULT 1,
     IdEnvio INTEGER PRIMARY KEY, ClaveIdempotencia TEXT UNIQUE, Huella BLOB, Evento TEXT,
     Categoria TEXT, IdCliente INT, IdUsuario INT, RelacionDeuda TEXT, Remitente TEXT,
@@ -711,6 +713,28 @@ def test_filtros_y_paginas(api, con_alertas, filtro, esperadas):
     assert _referencias(api.get(f"{URL}/alertas-negocio", params=filtro)) == esperadas
 
 
+@pytest.mark.parametrize(
+    "ruta,params",
+    [
+        ("alertas-negocio", {"idEntidad": 2}),
+        ("alertas-negocio", {"mias": ["true", "false"]}),
+        ("alertas-negocio/pendientes", {"mias": "true"}),
+        ("alertas-negocio/responsables", {"q": "a", "page": 1}),
+        ("reglas-negocio", {"q": "a"}),
+    ],
+)
+def test_un_parametro_repetido_o_desconocido_se_rechaza(
+    api, con_alertas, monkeypatch, ruta, params
+):
+    _entrar(ADMIN, "ADMIN")
+    respuesta = api.get(f"{URL}/{ruta}", params=params)
+    assert respuesta.status_code == 400
+    assert respuesta.json()["code"] == "PARAMETRO_INVALIDO"
+    # Primero se comprueba quién consulta
+    simular_sesion(app, replace(usuario_con_roles("CAJERO"), id_interno=None))
+    assert api.get(f"{URL}/{ruta}", params=params).status_code == 403
+
+
 def test_un_filtro_no_amplia_lo_que_ve_un_cajero(api, con_alertas):
     _entrar(CAJERO, "CAJERO")
     pedido = api.get(f"{URL}/alertas-negocio", params={"idUsuarioResponsable": OTRA})
@@ -744,6 +768,13 @@ def test_el_cambio_queda_como_solicitud(api, cola, monkeypatch, motor):
     assert _regla(motor)[4] == 1
     # Un campo que no es del contrato no se acepta
     assert api.put(ruta, json=CAMBIO | {"idEntidad": 2}).status_code in (400, 422)
+    # Un texto no vale por un booleano; el umbral sí se admite como texto
+    for campo, valor in (
+        ("activa", "true"),
+        ("frecuenciaMinutos", "60"),
+        ("idUsuarioResponsable", True),
+    ):
+        assert api.put(ruta, json=CAMBIO | {campo: valor}).status_code == 400, campo
     assert api.put(f"{URL}/reglas-negocio/OTRA", json=CAMBIO).status_code in (400, 422)
 
 

@@ -14,9 +14,9 @@ import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -58,7 +58,7 @@ from app.integrations.workos_client import (
 )
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
-from app.modules.auth import politica_roles, repository
+from app.modules.auth import mfa_personal, politica_roles, repository
 from app.modules.auth.schemas import (
     BloqueoVigente,
     EstadoInvitacion,
@@ -78,6 +78,7 @@ logger = logging.getLogger(__name__)
 # Ruta interna del FE: empieza con "/"
 _RUTA_INTERNA = re.compile(r"^/(?![/\\])[!-\[\]-~]{0,511}$")
 _VERIFICADOR_PKCE = re.compile(r"[A-Za-z0-9_-]{43}")
+_INTENTO = re.compile(r"[A-Za-z0-9_-]{22,64}")
 _RUTA_POR_DEFECTO = "/"
 _RUTA_LOGIN = "/login"
 _TABLA_AUDITORIA = "WorkOS.Sesiones"
@@ -321,10 +322,14 @@ def _no_habilitado(
     return codigo
 
 
-def iniciar_login(return_to: str | None, origen: str) -> tuple[str, str]:
+def iniciar_login(
+    return_to: str | None, origen: str, intento: str | None = None
+) -> tuple[str, str]:
     """Devuelve la URL del Hosted UI y el valor de la cookie de state.
 
-    La cookie guarda el state, el verificador PKCE y la ruta de regreso. `origen` es
+    La cookie guarda el state, el verificador PKCE, la ruta de regreso y el `intento`
+    del FE, que solo vuelve con el aviso de bloqueo para que un enlace no lo imite.
+    `origen` es
     el del FE (resolver_origen_front): define a qué callback vuelve AuthKit.
     """
     state = secrets.token_urlsafe(32)
@@ -346,14 +351,20 @@ def iniciar_login(return_to: str | None, origen: str) -> tuple[str, str]:
     # en un equipo compartido (caja) el siguiente usuario entraría como el anterior.
     # El SDK 5.46 no tiene el parámetro.
     url = f"{url}&max_age=0"
-    return url, f"{state}.{verificador}.{destino}"
+    if not _INTENTO.fullmatch(intento or ""):
+        intento = ""
+    return url, f"{state}.{verificador}.{destino}.{intento}"
 
 
-def _leer_cookie_state(valor: str | None) -> tuple[str, str, str] | None:
-    partes = (valor or "").split(".", 2)
-    if len(partes) != 3:
+def _leer_cookie_state(valor: str | None) -> tuple[str, str, str, str] | None:
+    partes = (valor or "").split(".")
+    if len(partes) == 3:  # Ingresos iniciados antes de incluir el intento
+        partes.append("")
+    if len(partes) != 4:
         return None
-    state, verificador, destino = partes
+    state, verificador, destino, intento = partes
+    if intento and not _INTENTO.fullmatch(intento):
+        return None
     if not _VERIFICADOR_PKCE.fullmatch(verificador):
         return None
     try:
@@ -361,7 +372,7 @@ def _leer_cookie_state(valor: str | None) -> tuple[str, str, str] | None:
         ruta = base64.urlsafe_b64decode((destino + relleno).encode()).decode()
     except (binascii.Error, UnicodeDecodeError):
         return None
-    return state, verificador, ruta_segura(ruta)
+    return state, verificador, ruta_segura(ruta), intento
 
 
 def completar_login(
@@ -394,7 +405,7 @@ def completar_login(
     ):
         return fallo("SOLICITUD_INVALIDA", "state")
 
-    _, verificador, ruta = guardado
+    _, verificador, ruta, intento = guardado
     try:
         resultado = get_workos().user_management.authenticate_with_code(
             code=code,
@@ -417,9 +428,16 @@ def completar_login(
 
     if not resultado.sealed_session:
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion")
+    from app.modules.auth.control_personal import bloqueo_del_callback
+
     # Rechazar otra organizacion antes de vincular o modificar datos locales.
     try:
-        validada = validar_sesion(resultado.sealed_session)
+        with bloqueo_del_callback() as bloqueo:
+            validada = (
+                validar_sesion(resultado.sealed_session, ingreso=resultado)
+                if get_settings().personal_mfa_obligatorio
+                else validar_sesion(resultado.sealed_session)
+            )
     except HTTPException as exc:
         if exc.status_code == 403:
             # Membresía inactiva (usuario Inactivo o Bloqueado): WorkOS igual crea la
@@ -429,7 +447,20 @@ def completar_login(
         return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None
     if validada is None:
         _descartar(sid_de_cookie(resultado.sealed_session))
+        if bloqueo.hasta is not None and bloqueo.hasta > datetime.now(UTC):
+            destino, _ = fallo("BLOQUEO_TEMPORAL", "bloqueo_temporal")
+            # Segundo superior: a la hora mostrada el bloqueo ya terminó
+            hasta = (bloqueo.hasta + timedelta(microseconds=999_999)).replace(
+                microsecond=0
+            )
+            datos = {"bloqueoHasta": hasta.isoformat()}
+            if intento:
+                datos["intento"] = intento
+            return f"{destino}&{urlencode(datos)}", None
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
+    sellada = resultado.sealed_session
+    if get_settings().personal_mfa_obligatorio:
+        sellada = mfa_personal.marcar(sellada, validada.solicitud_mfa)
     usuario = validada.usuario
     anteriores: list[str] = []
 
@@ -466,23 +497,29 @@ def completar_login(
         unicidad_comprobada=bool(activado),
     )
     if codigo is not None:
-        logger.info("auth: login rechazado usuario=%s", resultado.user.id)
+        logger.info("auth: login rechazado")
         return fallo(codigo, "no_habilitado")
     from app.modules.auth.acceso_personal import registrar_ingreso
 
-    if not registrar_ingreso(usuario):
+    if not (
+        registrar_ingreso(usuario, solicitud_mfa=validada.solicitud_mfa)
+        if get_settings().personal_mfa_obligatorio
+        else registrar_ingreso(usuario)
+    ):
         _descartar(usuario.id_sesion)
         return fallo("USUARIO_NO_HABILITADO", "vigencia")
     _auditar(
         "LOGIN",
         "Exitoso",
-        f"AUT-01 Inicio de sesión workos_user={resultado.user.id}",
+        ("SEG009 AuthKit excepción" if validada.solicitud_mfa else "SEG009 Passkey")
+        if get_settings().personal_mfa_obligatorio
+        else "AUT-01 Inicio de sesión",
         ip,
         resultado.user.id,
         sesion=validada.usuario.id_sesion,
     )
-    logger.info("auth: login usuario=%s", resultado.user.id)
-    return f"{origen}{ruta}", resultado.sealed_session
+    logger.info("auth: login completado")
+    return f"{origen}{ruta}", sellada
 
 
 # --- AUT-02 refresh ----------------------------------------------------------------
@@ -1095,6 +1132,16 @@ def impedir_edicion_durante_recuperacion(
         )
 
 
+def impedir_solicitud_duplicada(conn: Connection, tipo: str, objetivo: str) -> None:
+    """Roles y altas se piden por el directorio o por su operación propia, no por ambas."""
+    if repository.solicitud_pendiente(conn, get_organizacion_id(), tipo, objetivo):
+        raise problema(
+            409,
+            "SOLICITUD_YA_PENDIENTE",
+            "Ya existe una solicitud en curso para ese objetivo.",
+        )
+
+
 def tiene_administrador(fila: repository.Fila, key: str | None) -> bool:
     """En la copia local o en la membresía del proveedor."""
     if "ADMIN" in _roles(fila):
@@ -1550,12 +1597,6 @@ def actualizar_usuario(
                     estado=nuevo_estado,
                     agencia_id=int(agencia) if agencia else None,
                 )
-                acceso_personal.evento(
-                    conn,
-                    id_usuario,
-                    nuevo_estado or "Datos",
-                    nuevo_estado in ("Bloqueado", "Inactivo"),
-                )
                 if nuevo_estado:
                     if fila["Estado"] == "Bloqueado":
                         repository.cerrar_bloqueos(conn, id_usuario, id_admin)
@@ -1589,6 +1630,14 @@ def actualizar_usuario(
                     )
                     if diario is not None:
                         recuperacion_correo.completar(conn, diario)
+                # Después de sincronizar: _revocar_sesiones guarda las mismas huellas
+                # por otra conexión y esperaría para siempre a esta transacción.
+                acceso_personal.evento(
+                    conn,
+                    id_usuario,
+                    nuevo_estado or "Datos",
+                    nuevo_estado in ("Bloqueado", "Inactivo"),
+                )
         except IntegrityError:
             _deshacer(deshacer)
             raise _duplicado() from None
@@ -1619,19 +1668,11 @@ def _aplicar_rol_en_workos(
     roles: tuple[str, ...],
     usuario: Usuario,
     deshacer: Deshacer,
-    politica: politica_roles.PoliticaRoles | None,
 ) -> None:
     gestion = get_workos().user_management
     seleccion = _parametros_roles_workos([slug_rol(rol) for rol in roles])
     if key:
         membresia = _membresia(key)
-        if politica is not None:
-            roles_proveedor = normalizar_roles(
-                sorted(_slugs(membresia)) if membresia else [], None
-            )
-            _validar_cambio_directo_roles(
-                politica, usuario.roles, roles_proveedor, roles
-            )
         if membresia is None:
             with _workos("create_organization_membership"):
                 creada = gestion.create_organization_membership(
@@ -1653,7 +1694,7 @@ def _aplicar_rol_en_workos(
             gestion.update_organization_membership(
                 organization_membership_id=id_membresia, **seleccion
             )
-    elif fila["Estado"] == "Activo":
+    elif fila["Estado"] in ("Activo", "Invitado"):
         # Sin usuario en WorkOS: la invitación lleva el rol, así que se reemplaza
         _revocar_invitacion_pendiente(fila, usuario, deshacer)
         nueva = _invitar(fila["Email"], roles[0], usuario)
@@ -1688,11 +1729,15 @@ class AdministradorRequiereAprobacion(HTTPException):
     """El cambio otorga Administrador: solo lo aplica la cola de aprobaciones."""
 
 
+class CambioPorDirectorio(HTTPException):
+    """Cambio de roles válido que solo aplica el directorio, tras su aprobación."""
+
+
 def _exigir_administrador_en_proveedor(
     key: str | None, nuevos: tuple[str, ...]
 ) -> None:
-    """La copia local no basta: un cambio directo tampoco otorga Administrador a una
-    membresía que no lo tiene."""
+    """La copia local no basta: conservar Administrador no lo otorga a una membresía
+    que no lo tiene."""
     if key and "ADMIN" in nuevos:
         membresia = _membresia(key)
         if membresia is None or _SLUG_ADMIN not in _slugs(membresia):
@@ -1712,9 +1757,9 @@ def cambiar_rol(
     id_admin: int,
     ip: str,
 ) -> UsuarioDetalle:
-    """Reemplaza los roles y revoca las sesiones emitidas con el conjunto anterior."""
-    from app.modules.auth import recuperacion_correo
-
+    """Valida el conjunto pedido. Nunca escribe roles: todo cambio termina en una
+    excepción que indica qué solicitud de aprobación corresponde. Sin cambios,
+    devuelve el detalle."""
     nuevos = normalizar_roles(datos.roles, datos.rol)
     with auditar(
         "SEG_AUTOGESTION_INTENTO" if id_usuario == id_admin else "CAMBIAR_ROL",
@@ -1728,102 +1773,64 @@ def cambiar_rol(
             raise problema(
                 403, "AUTOGESTION_NO_PERMITIDA", "No puede cambiar su propio rol."
             )
-        deshacer: Deshacer = []
-        try:
-            with conn.begin():
-                bloquear_corte_caja(conn_coop)
-                _serializar_cambios_administrativos(conn)
-                fila = _cargar(conn, id_usuario, bloquear=True)
-                actuales = _roles(fila)
-                impedir_edicion_durante_recuperacion(
-                    conn, id_usuario, quita_roles=set(nuevos) < set(actuales)
+        with conn.begin():
+            bloquear_corte_caja(conn_coop)
+            _serializar_cambios_administrativos(conn)
+            fila = _cargar(conn, id_usuario, bloquear=True)
+            actuales = _roles(fila)
+            impedir_edicion_durante_recuperacion(
+                conn, id_usuario, quita_roles=set(nuevos) < set(actuales)
+            )
+            if len(actuales) > 1 and datos.roles is None:
+                raise problema(
+                    409,
+                    "USUARIO_CON_MULTIPLES_ROLES",
+                    "La edición de un solo rol no puede reemplazar varios roles asignados.",
                 )
-                if len(actuales) > 1 and datos.roles is None:
+            hay_cambios = set(actuales) != set(nuevos)
+            if not hay_cambios and fila["KeyUsuario"]:
+                membresia = _membresia(fila["KeyUsuario"])
+                if membresia is None or _slugs(membresia) != {
+                    slug_rol(rol) for rol in nuevos
+                }:
                     raise problema(
                         409,
-                        "USUARIO_CON_MULTIPLES_ROLES",
-                        "La edición de un solo rol no puede reemplazar varios roles asignados.",
+                        "ROLES_DESINCRONIZADOS",
+                        "Los roles de WorkOS difieren del registro local. Revise los accesos antes de guardar.",
                     )
-                hay_cambios = set(actuales) != set(nuevos)
-                if not hay_cambios and fila["KeyUsuario"]:
-                    membresia = _membresia(fila["KeyUsuario"])
-                    if membresia is None or _slugs(membresia) != {
-                        slug_rol(rol) for rol in nuevos
-                    }:
-                        raise problema(
-                            409,
-                            "ROLES_DESINCRONIZADOS",
-                            "Los roles de WorkOS difieren del registro local. Revise los accesos antes de guardar.",
-                        )
-                if hay_cambios:
-                    from app.modules.caja import repository as caja_repo
+            if hay_cambios:
+                from app.modules.caja import repository as caja_repo
 
-                    if caja_repo.jornada_abierta_de_usuario(
-                        conn_coop, id_usuario, bloquear=False
-                    ):
-                        raise problema(
-                            409,
-                            "CAJERO_CON_JORNADA_ABIERTA",
-                            "Cierre la jornada antes de cambiar el rol.",
-                        )
-                    if "ADMIN" not in nuevos:
-                        _validar_ultimo_admin(conn, fila)
-                    politica = politica_roles.para_operaciones()
-                    _validar_cambio_directo_roles(
-                        politica, usuario.roles, actuales, nuevos
+                if caja_repo.jornada_abierta_de_usuario(
+                    conn_coop, id_usuario, bloquear=False
+                ):
+                    raise problema(
+                        409,
+                        "CAJERO_CON_JORNADA_ABIERTA",
+                        "Cierre la jornada antes de cambiar el rol.",
                     )
-                    segregacion.validar_asignacion(conn, nuevos)
-                    key = fila["KeyUsuario"] or _resolver_sin_vinculo(conn, fila)
-                    if len(nuevos) > 1 and not key:
-                        raise problema(
-                            409,
-                            "USUARIO_PENDIENTE_DE_VINCULO",
-                            "El usuario debe aceptar su invitación antes de recibir varios roles.",
-                        )
-                    _exigir_administrador_en_proveedor(key, nuevos)
-                    ids = agencias_repo.asignaciones(conn, id_usuario)
-                    multiagencia.validar_matriz(
-                        nuevos, ids, codigo_agencia(fila["AgenciaID"])
+                if "ADMIN" not in nuevos:
+                    _validar_ultimo_admin(conn, fila)
+                politica = politica_roles.para_operaciones()
+                _validar_cambio_directo_roles(politica, usuario.roles, actuales, nuevos)
+                segregacion.validar_asignacion(conn, nuevos)
+                key = fila["KeyUsuario"] or _resolver_sin_vinculo(conn, fila)
+                if len(nuevos) > 1 and not key:
+                    raise problema(
+                        409,
+                        "USUARIO_PENDIENTE_DE_VINCULO",
+                        "El usuario debe aceptar su invitación antes de recibir varios roles.",
                     )
-                    diario = None
-                    if key and get_settings().e104_recuperar_correo:
-                        if key != fila["KeyUsuario"] or _membresia(key) is None:
-                            raise problema(
-                                409,
-                                "USUARIO_PENDIENTE_DE_VINCULO",
-                                "Confirme primero la membresía.",
-                            )
-                        diario = recuperacion_correo.registrar(
-                            conn.engine, id_usuario, key, "Roles"
-                        )
-                    elif (
-                        get_settings().e104_recuperar_correo
-                        and fila["Estado"] == "Activo"
-                    ):
-                        previa = _invitacion_pendiente(fila["Email"])
-                        diario = recuperacion_correo.registrar(
-                            conn.engine,
-                            id_usuario,
-                            previa.id if previa else "",
-                            "Invitar",
-                        )
-                    repository.actualizar_rol(conn, id_usuario, ",".join(nuevos))
-                    _aplicar_rol_en_workos(
-                        fila,
-                        key,
-                        nuevos,
-                        usuario,
-                        [] if diario is not None else deshacer,
-                        politica,
-                    )
-                    if key:
-                        _revocar_sesiones(key)
-                        if diario is not None:
-                            recuperacion_correo.confirmar_roles(key, nuevos)
-                            recuperacion_correo.completar(conn, diario)
-                    elif diario is not None:
-                        recuperacion_correo.completar(conn, diario)
-        except Exception:
-            _deshacer(deshacer)
-            raise
+                _exigir_administrador_en_proveedor(key, nuevos)
+                ids = agencias_repo.asignaciones(conn, id_usuario)
+                multiagencia.validar_matriz(
+                    nuevos, ids, codigo_agencia(fila["AgenciaID"])
+                )
+                raise CambioPorDirectorio(
+                    status_code=409,
+                    detail={
+                        "code": "APROBACION_REQUERIDA",
+                        "message": "El cambio requiere aprobación de otra persona.",
+                    },
+                )
         return _detalle(conn, _cargar(conn, id_usuario))

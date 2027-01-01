@@ -558,9 +558,56 @@ def client(monkeypatch, conn, workos) -> Iterator[TestClient]:
     get_settings.cache_clear()
 
 
+@pytest.fixture
+def cola(monkeypatch) -> list[tuple[Any, ...]]:
+    """Solicitudes enviadas a la cola de aprobaciones, sin resolverlas."""
+    from app.modules.aprobaciones import router as aprobaciones
+
+    enviadas: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        aprobaciones,
+        "actual",
+        lambda admin: SimpleNamespace(
+            global_admin=True, id_interno=admin.id_interno, roles=("ADMIN",)
+        ),
+    )
+    monkeypatch.setattr(
+        aprobaciones,
+        "servicio",
+        lambda: SimpleNamespace(solicitar=lambda *a: enviadas.append(a) or 123),
+    )
+    return enviadas
+
+
+ESCRITURAS = {
+    "update_membership",
+    "create_membership",
+    "delete_membership",
+    "send_invitation",
+    "revoke_invitation",
+    "revoke_session",
+}
+
+
+def _solo_solicita(r, cola, workos, id_usuario: int, roles: list[str]) -> None:
+    """202 por SEG-DIRECTORIO, solo con los roles, sin tocar el proveedor."""
+    assert r.status_code == 202, r.text
+    assert r.json() == {
+        "idSolicitud": 123,
+        "estado": "Pendiente",
+        "requiereAprobacion": True,
+    }
+    ((_, codigo, objetivo, contenido, *_),) = cola
+    assert codigo == "SEG-DIRECTORIO"
+    assert (objetivo.tipo, objetivo.id) == ("Directorio", str(id_usuario))
+    # Sin campos de vigencia: el servidor conserva la actual
+    assert contenido == {"accion": "Cambio", "usuario": id_usuario, "roles": roles}
+    assert not ESCRITURAS.intersection(workos.nombres())
+
+
 @pytest.mark.parametrize("configuracion", [None, "json inválido", '{"niveles":{}}'])
 def test_cambio_de_roles_con_politica_suspendida(
-    client, monkeypatch, base, workos, configuracion
+    client, monkeypatch, base, workos, cola, configuracion
 ):
     if configuracion is None:
         service.politica_roles.institucional().politica = None
@@ -568,9 +615,8 @@ def test_cambio_de_roles_con_politica_suspendida(
         monkeypatch.setenv("E104_POLITICA_ROLES", configuracion)
     get_settings.cache_clear()
     r = client.put(f"{BASE}/2/roles", json={"roles": ["ASESOR"]})
-    assert r.status_code == 200, r.text
-    assert base.usuarios[2]["RolesWorkOS"] == "ASESOR"
-    assert service._slugs(workos.membresias["user_2"]) == {"org-asesor"}
+    _solo_solicita(r, cola, workos, 2, ["ASESOR"])
+    assert base.usuarios[2]["RolesWorkOS"] == "CAJERO"
 
 
 def test_sin_politica_sigue_disponible_la_edicion_de_perfil(
@@ -585,7 +631,9 @@ def test_sin_politica_sigue_disponible_la_edicion_de_perfil(
     assert "send_invitation" in workos.nombres()
 
 
-def test_politica_preparada_sin_activar_no_interviene(client, monkeypatch, workos):
+def test_politica_preparada_sin_activar_no_interviene(
+    client, monkeypatch, workos, cola
+):
     service.politica_roles.institucional().permiso = "qa:aprobar"
     monkeypatch.setattr(
         service.repository, "cambio_roles_en_recuperacion", lambda *_: False
@@ -600,9 +648,9 @@ def test_politica_preparada_sin_activar_no_interviene(client, monkeypatch, worko
     get_settings.cache_clear()
     alta = client.post(BASE, json=NUEVO)
     assert alta.status_code == 201, alta.text
+    workos.llamadas.clear()
     cambio = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO", "AUDITOR"]})
-    assert cambio.status_code == 200, cambio.text
-    assert service._slugs(workos.membresias["user_2"]) == {"org-cajero", "org-auditor"}
+    _solo_solicita(cambio, cola, workos, 2, ["CAJERO", "AUDITOR"])
 
 
 @pytest.mark.parametrize("configuracion", ["", "{", '{"niveles":{}}'])
@@ -625,7 +673,7 @@ def test_politica_activada_sin_configuracion_falla_cerrada(
 
 
 def test_rol_privilegiado_ausente_en_workos_no_se_restaura_directamente(
-    client, base, workos, monkeypatch
+    client, base, workos, monkeypatch, cola
 ):
     service.politica_roles.institucional().activa = True
     get_settings.cache_clear()
@@ -636,8 +684,7 @@ def test_rol_privilegiado_ausente_en_workos_no_se_restaura_directamente(
     monkeypatch.setattr(service.politica_roles, "vigente", lambda: politica)
     r = client.put(f"{BASE}/2/roles", json={"roles": ["ASESOR", "AUDITOR"]})
 
-    assert r.status_code == 409
-    assert r.json()["code"] == "APROBACION_REQUERIDA"
+    _solo_solicita(r, cola, workos, 2, ["ASESOR", "AUDITOR"])
     assert base.usuarios[2]["RolesWorkOS"] == "CAJERO,AUDITOR"
     assert service._slugs(workos.membresias["user_2"]) == {"org-cajero"}
 
@@ -1189,6 +1236,29 @@ def test_bloquear_usuario_vinculado(client, base, workos):
     assert ("revoke_session", "session_b") not in workos.llamadas
 
 
+def test_bloquear_cierra_las_sesiones_antes_de_registrar_el_evento(
+    client, workos, monkeypatch
+):
+    """El evento guarda las huellas dentro de la transacción; si va antes, la
+    revocación, que usa otra conexión, espera para siempre a esa transacción."""
+    from app.modules.auth import acceso_personal
+
+    registrar = acceso_personal.evento
+
+    def anotar(*args, **kwargs):
+        workos.llamadas.append(("evento", args[2]))
+        return registrar(*args, **kwargs)
+
+    monkeypatch.setattr(acceso_personal, "evento", anotar)
+
+    r = client.patch(f"{BASE}/2", json={"estado": "Bloqueado", "motivo": "Fraude"})
+
+    assert r.status_code == 200
+    assert workos.llamadas.index(
+        ("revoke_session", "session_a")
+    ) < workos.llamadas.index(("evento", "Bloqueado"))
+
+
 def test_desactivar_usuario_vinculado_cierra_sus_sesiones(client, workos):
     auth._revocadas.clear()
 
@@ -1341,31 +1411,11 @@ def test_diario_correo_exige_peticion_separada_y_confirma_antes_de_completar(
     assert base.usuarios[2]["Email"] == "nuevo@example.test"
 
 
-def test_diario_roles_confirma_membresia_antes_de_completar(
-    client, diario_e104, conn, workos
-):
-    respuesta = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO", "AUDITOR"]})
-    assert respuesta.status_code == 200, respuesta.text
-    diario_e104.registrar.assert_called_once_with(conn.engine, 2, "user_2", "Roles")
-    diario_e104.confirmar_roles.assert_called_once_with("user_2", ("CAJERO", "AUDITOR"))
-    diario_e104.completar.assert_called_once_with(conn, 17)
-    assert service._slugs(workos.membresias["user_2"]) == {"org-cajero", "org-auditor"}
-
-
-@pytest.mark.parametrize("cambiar_correo", [True, False])
-def test_diario_cubre_reemplazo_de_invitacion(
-    client, diario_e104, conn, cambiar_correo
-):
-    if cambiar_correo:
-        respuesta = client.patch(f"{BASE}/3", json={"email": "nuevo@example.test"})
-        diario_e104.registrar.assert_called_once_with(
-            conn.engine, 3, "inv_3", "Invitar", correo_alterno="nuevo@example.test"
-        )
-    else:
-        respuesta = client.put(f"{BASE}/3/roles", json={"roles": ["AUDITOR"]})
-        diario_e104.registrar.assert_called_once_with(
-            conn.engine, 3, "inv_3", "Invitar"
-        )
+def test_diario_cubre_reemplazo_de_invitacion(client, diario_e104, conn):
+    respuesta = client.patch(f"{BASE}/3", json={"email": "nuevo@example.test"})
+    diario_e104.registrar.assert_called_once_with(
+        conn.engine, 3, "inv_3", "Invitar", correo_alterno="nuevo@example.test"
+    )
     assert respuesta.status_code == 200, respuesta.text
     diario_e104.completar.assert_called_once_with(conn, 17)
 
@@ -1500,57 +1550,83 @@ def test_no_se_edita_username_ni_cedula(client):
 # --- AUT-09 y último ADMIN -----------------------------------------------------------
 
 
-def test_cambiar_rol_de_vinculado(client, base, workos):
-    auth._revocadas.clear()
+@pytest.mark.parametrize(
+    ("id_usuario", "previo", "estado", "pedidos"),
+    [
+        (2, {}, "asigna", ["CAJERO", "AUDITOR"]),
+        (2, {}, "sustituye", ["SUPERVISOR"]),
+        (2, {"RolesWorkOS": "CAJERO,AUDITOR"}, "retira", ["CAJERO"]),
+        (2, {"RolesWorkOS": "CAJERO,ADMIN"}, "retira ADMIN", ["CAJERO"]),
+        (2, {"Estado": "Inactivo"}, "inactivo", ["ASESOR"]),
+        (3, {}, "invitado sin aceptar", ["CONTADOR"]),
+        (3, {"Estado": "Invitado"}, "invitado", ["CONTADOR"]),
+    ],
+)
+def test_ningun_cambio_de_roles_se_aplica_directamente(
+    client, base, workos, cola, id_usuario, previo, estado, pedidos
+):
+    base.usuarios[id_usuario].update(previo)
+    antes = copy.deepcopy(base.estado())
 
+    r = client.put(f"{BASE}/{id_usuario}/roles", json={"roles": pedidos})
+
+    _solo_solicita(r, cola, workos, id_usuario, pedidos)
+    assert base.estado() == antes, estado
+
+
+def test_formato_de_un_solo_rol_tambien_se_aprueba(client, workos, cola):
     r = client.put(f"{BASE}/2/roles", json={"rol": "SUPERVISOR"})
 
-    assert r.status_code == 200
-    assert r.json()["rol"] == "SUPERVISOR"
-    assert base.usuarios[2]["RolesWorkOS"] == "SUPERVISOR"
-    assert ("update_membership", ("om_2", "org-supervisor")) in workos.llamadas
-    # Dejó de ser cajero: el corte de Caja serializa el cambio con la baja de agencias
-    assert base.cortes == 1
-    # Sus sesiones se cierran y se rechazan al instante: entra de nuevo con el rol nuevo
-    assert ("list_sessions", "user_2") in workos.llamadas
-    assert ("revoke_session", "session_a") in workos.llamadas
-    assert ("revoke_session", "session_b") not in workos.llamadas
-    assert auth.motivo_revocacion("session_a") == "SESION_REVOCADA"
+    _solo_solicita(r, cola, workos, 2, ["SUPERVISOR"])
 
 
-def test_cambiar_rol_sin_poder_cerrar_sesiones_se_revierte(client, base, workos):
-    workos.errores["list_sessions"] = _http_error(ServerException)
-
-    r = client.put(f"{BASE}/2/roles", json={"rol": "SUPERVISOR"})
-
-    assert r.status_code == 503
-    assert base.usuarios[2]["RolesWorkOS"] == "CAJERO"
-    # El rol aplicado en WorkOS se deshace
-    assert ("update_membership", ("om_2", "org-cajero")) in workos.llamadas
+def _fila_vinculada(base: _Base) -> Any:
+    return dict(base.usuarios[2])
 
 
-def test_fallo_de_sesion_restaura_todos_los_roles_del_proveedor(client, base, workos):
+def test_aplicar_roles_se_puede_deshacer(base, workos, client):
     workos.membresias["user_2"].roles = [
         {"slug": "org-cajero"},
         {"slug": "org-auditor"},
     ]
-    workos.errores["list_sessions"] = _http_error(ServerException)
+    deshacer: list[Any] = []
+    service._aplicar_rol_en_workos(
+        _fila_vinculada(base), "user_2", ("SUPERVISOR",), ADMIN, deshacer
+    )
+    assert service._slugs(workos.membresias["user_2"]) == {"org-supervisor"}
 
-    r = client.put(f"{BASE}/2/roles", json={"rol": "SUPERVISOR"})
-
-    assert r.status_code == 503
-    assert base.usuarios[2]["RolesWorkOS"] == "CAJERO"
+    service._deshacer(deshacer)
     assert service._slugs(workos.membresias["user_2"]) == {"org-cajero", "org-auditor"}
 
 
-def test_fallo_de_sesion_revierte_membresia_nueva(client, workos):
+def test_aplicar_roles_deshace_la_membresia_nueva(base, workos, client):
     del workos.membresias["user_2"]
-    workos.errores["list_sessions"] = _http_error(ServerException)
-
-    r = client.put(f"{BASE}/2/roles", json={"rol": "SUPERVISOR"})
-
-    assert r.status_code == 503
+    deshacer: list[Any] = []
+    service._aplicar_rol_en_workos(
+        _fila_vinculada(base), "user_2", ("SUPERVISOR",), ADMIN, deshacer
+    )
+    service._deshacer(deshacer)
     assert ("delete_membership", "om_nueva") in workos.llamadas
+
+
+@pytest.mark.parametrize(
+    ("estado", "invita"), [("Invitado", True), ("Activo", True), ("Inactivo", False)]
+)
+def test_aplicar_rol_a_un_invitado_reemplaza_la_invitacion(
+    base, workos, client, estado, invita
+):
+    fila: Any = {**base.usuarios[3], "Estado": estado}
+    deshacer: list[Any] = []
+    service._aplicar_rol_en_workos(fila, None, ("CONTADOR",), ADMIN, deshacer)
+
+    enviadas = [d["role_slug"] for n, d in workos.llamadas if n == "send_invitation"]
+    assert enviadas == (["org-contador"] if invita else [])
+    assert (("revoke_invitation", "inv_3") in workos.llamadas) is invita
+    if invita:
+        service._deshacer(deshacer)
+        pendientes = service._invitaciones_pendientes(fila["Email"])
+        assert len(pendientes) == 1
+        assert workos.llamadas[-2][1]["role_slug"] == "org-asesor"
 
 
 def test_edicion_de_un_rol_preserva_asignaciones_multiples(client, base, workos):
@@ -1562,14 +1638,6 @@ def test_edicion_de_un_rol_preserva_asignaciones_multiples(client, base, workos)
     assert r.json()["code"] == "USUARIO_CON_MULTIPLES_ROLES"
     assert base.usuarios[2]["RolesWorkOS"] == "CAJERO,AUDITOR"
     assert workos.llamadas == []
-
-
-def test_cambiar_rol_de_pendiente_reemplaza_la_invitacion(client, workos):
-    r = client.put(f"{BASE}/3/roles", json={"rol": "CONTADOR"})
-
-    assert r.status_code == 200
-    assert ("revoke_invitation", "inv_3") in workos.llamadas
-    assert dict(workos.llamadas)["send_invitation"]["role_slug"] == "org-contador"
 
 
 def test_mismo_rol_solo_consulta_workos(client, workos):
@@ -1605,15 +1673,6 @@ def test_rol_invalido_o_varios_roles(client):
         ).status_code
         == 400
     )
-
-
-def test_usuario_vinculado_puede_tener_varios_roles(client, base, workos):
-    r = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO", "AUDITOR"]})
-
-    assert r.status_code == 200
-    assert set(r.json()["roles"]) == {"CAJERO", "AUDITOR"}
-    assert set(base.usuarios[2]["RolesWorkOS"].split(",")) == {"CAJERO", "AUDITOR"}
-    assert service._slugs(workos.membresias["user_2"]) == {"org-cajero", "org-auditor"}
 
 
 def test_asignacion_rechaza_permisos_incompatibles_de_distintos_roles(
@@ -1691,7 +1750,7 @@ def test_cambio_concurrente_de_acceso_se_rechaza_antes_de_workos(
     assert workos.llamadas == []
 
 
-def test_admin_con_otro_admin_real_si_puede_cambiar(otro_editor, base, workos):
+def test_admin_con_otro_admin_real_si_puede_cambiar(otro_editor, base, workos, cola):
     base.usuarios[5] = _fila(5, RolesWorkOS="ADMIN")
     workos.membresias["user_5"] = SimpleNamespace(
         id="om_5", user_id="user_5", status="active", role={"slug": "org-admin"}
@@ -1700,7 +1759,7 @@ def test_admin_con_otro_admin_real_si_puede_cambiar(otro_editor, base, workos):
 
     r = otro_editor.put(f"{BASE}/1/roles", json={"rol": "AUDITOR"})
 
-    assert r.status_code == 200
+    _solo_solicita(r, cola, workos, 1, ["AUDITOR"])
 
 
 def test_admin_sin_membresia_activa_no_cuenta(otro_editor, base, workos):
@@ -1744,28 +1803,16 @@ def _miembro_sin_vinculo(
     )
 
 
-def test_cambiar_rol_de_miembro_sin_vinculo_actualiza_la_membresia(
-    client, base, workos
+@pytest.mark.parametrize("verificado", [True, False])
+def test_cambiar_rol_de_miembro_sin_vinculo_se_aprueba(
+    client, base, workos, cola, verificado
 ):
-    _miembro_sin_vinculo(base, workos)
+    _miembro_sin_vinculo(base, workos, verificado=verificado)
 
     r = client.put(f"{BASE}/6/roles", json={"rol": "ASESOR"})
 
-    assert r.status_code == 200
-    assert ("update_membership", ("om_6", "org-asesor")) in workos.llamadas
-    assert "send_invitation" not in workos.nombres()
-    # Email verificado por WorkOS: queda vinculado sin esperar otro login
-    assert base.usuarios[6]["KeyUsuario"] == "user_6"
-    assert r.json()["vinculado"] is True
-
-
-def test_miembro_con_email_sin_verificar_no_se_vincula(client, base, workos):
-    _miembro_sin_vinculo(base, workos, verificado=False)
-
-    r = client.put(f"{BASE}/6/roles", json={"rol": "ASESOR"})
-
-    assert r.status_code == 200
-    assert ("update_membership", ("om_6", "org-asesor")) in workos.llamadas
+    _solo_solicita(r, cola, workos, 6, ["ASESOR"])
+    # El vínculo lo guarda la sincronización, no la solicitud
     assert base.usuarios[6]["KeyUsuario"] is None
 
 

@@ -46,6 +46,7 @@ def escenario(monkeypatch):
         (roles, "get_settings", lambda: opciones),
         (roles, "get_engine", lambda _: motor),
         (roles, "get_organizacion_id", lambda: "org_qa"),
+        (roles.service, "get_organizacion_id", lambda: "org_qa"),
         (roles, "get_workos", lambda: SimpleNamespace(user_management=gestion)),
         (roles.identidad, "vigente", MagicMock(return_value=actor)),
         (roles.politica_roles, "vigente", lambda: politica),

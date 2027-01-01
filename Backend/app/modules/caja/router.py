@@ -54,6 +54,7 @@ from app.modules.caja import (
 )
 from app.modules.caja.schemas import (
     INT32_MAX,
+    AporteVentanilla,
     AutorizacionCuadre,
     AutorizadorDotacion,
     BorradorConteo,
@@ -1125,7 +1126,7 @@ def registrar_aporte(
     usuario: UsuarioActual,
     id_interno: IdInterno,
     id_jornada: IdJornada,
-    datos: DepositoVentanilla,
+    datos: AporteVentanilla,
     conn: Conexion,
     deps: Annotated[DependenciasOperacion, Depends(dependencias_aporte)],
 ) -> Comprobante | JSONResponse:

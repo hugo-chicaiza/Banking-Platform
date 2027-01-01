@@ -9,9 +9,11 @@ bases `*_desechable` locales, después de `scripts.datos_sinteticos`. No imprime
 """
 
 import logging
+import os
 import sys
 import traceback
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +21,17 @@ from typing import Any
 import httpx
 from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import column, func, literal_column, select, table, text
+from sqlalchemy import (
+    Connection,
+    column,
+    func,
+    literal,
+    literal_column,
+    select,
+    table,
+    text,
+    union_all,
+)
 
 from app.core.api.rate_limit import contador
 from app.core.config.settings import get_settings
@@ -31,10 +43,14 @@ from app.core.security.permisos import PERMISOS
 from app.main import app
 from app.modules.aprobaciones import identidad
 from app.modules.auth import personal
+from app.modules.seguridad import service as seguridad_service
 from scripts import datos_sinteticos
 from scripts.peticiones_openapi import normal, peticion
 
-A, B = 1, 2
+A = datos_sinteticos.ENTIDAD_A
+B = int(os.environ.get("ENSAYO_ID_ENTIDAD_B", str(datos_sinteticos.ENTIDAD_B)))
+if not 2 <= B <= 32767:
+    raise ValueError("ENSAYO_ID_ENTIDAD_B fuera del rango permitido.")
 BASES = ("cooperativa", "seguridad")
 INVENTARIO = Path(__file__).parents[1] / "tests" / "unit" / "rutas_inventario.txt"
 # Solo las filas sintéticas de B llevan estos textos
@@ -73,6 +89,20 @@ _COLUMNAS = text(
 )
 
 
+# Parámetros de ruta cuyo nombre no es el de la columna que identifican
+_COLUMNA = {
+    "idaut": "idcuentaautorizado",
+    "idbien": "idgarantebien",
+    "idemail": "idclienteemail",
+    "idlimite": "idlimiteoperacion",
+    "idprogramacion": "idproductocanalcupo",
+    "idret": "idretencion",
+    "idsub": "idsubproducto",
+    "idtutor": "idcliente",
+    "idvalor": "idparametrovalor",
+}
+
+
 def _en(id_entidad: int):
     registrada = next(e for e in entidad.registro() if e.id == id_entidad)
     return entidad.en_entidad(registrada)
@@ -89,22 +119,34 @@ def _exigir_desechable() -> None:
         raise SystemExit("Negado: solo bases locales *_desechable.")
 
 
-def huellas() -> dict[str, tuple[int, int]]:
-    """Filas y suma de control de B en cada tabla propia de las dos bases."""
+def huellas_en(conn: Connection, de: int = B) -> dict[str, tuple[int, int]]:
+    """Filas y suma de control por tabla propia, leídas por una conexión que ya está en
+    esa cooperativa. Una sola consulta: son cientos de tablas."""
+    ramas = []
+    for esquema, tabla in conn.execute(_PROPIAS).all():
+        filas = table(tabla, column("IdEntidad"), schema=esquema)
+        ramas.append(
+            select(
+                literal(f"{esquema}.{tabla}"),
+                func.count_big(literal_column("*")),
+                func.checksum_agg(func.binary_checksum(literal_column("*"))),
+            )
+            .select_from(filas)
+            .where(filas.c.IdEntidad == literal_column(str(int(de))))
+        )
+    return {
+        nombre: (total, suma or 0)
+        for nombre, total, suma in conn.execute(union_all(*ramas)).all()
+    }
+
+
+def huellas(de: int = B) -> dict[str, tuple[int, int]]:
+    """Filas y suma de control de una cooperativa en cada tabla propia."""
     resultado = {}
     for base in BASES:
-        with _en(B), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
-            for esquema, tabla in conn.execute(_PROPIAS).all():
-                filas = table(tabla, column("IdEntidad"), schema=esquema)
-                fila = conn.execute(
-                    select(
-                        func.count_big(literal_column("*")),
-                        func.checksum_agg(func.binary_checksum(literal_column("*"))),
-                    )
-                    .select_from(filas)
-                    .where(filas.c.IdEntidad == B)
-                ).one()
-                resultado[f"{base}:{esquema}.{tabla}"] = (fila[0], fila[1] or 0)
+        with _en(de), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
+            for nombre, huella in huellas_en(conn, de).items():
+                resultado[f"{base}:{nombre}"] = huella
     return resultado
 
 
@@ -178,6 +220,13 @@ def simular_workos(usuario: int) -> None:
         def get_organization_role(self, *_: Any) -> SimpleNamespace:
             return SimpleNamespace(permissions=_PERMISOS)
 
+        # Catálogo y roles vacíos: sin esto, /seguridad pide la clave real y da 500
+        def list_permissions(self, **_: Any) -> SimpleNamespace:
+            return SimpleNamespace(data=[], list_metadata=SimpleNamespace(after=None))
+
+        def list_organization_roles(self, *_: Any) -> SimpleNamespace:
+            return SimpleNamespace(data=[])
+
     def sin_red(*_: Any, **__: Any) -> Any:
         raise httpx.ConnectError("sin red en el ensayo")
 
@@ -192,6 +241,18 @@ def simular_workos(usuario: int) -> None:
                     {"e": entidad.id_actual()},
                 ).scalar_one()
             ).strip()
+
+    def interno(*_: Any, **__: Any) -> int:
+        """El usuario `sys` de la cooperativa en curso: cada una tiene el suyo."""
+        with get_engine("seguridad").connect() as conn:
+            propio = conn.execute(
+                text(
+                    "SELECT UsuarioID FROM Organizacion.Usuarios "
+                    "WHERE IdEntidad = :e AND KeyUsuario = 'sys'"
+                ),
+                {"e": entidad.id_actual()},
+            ).scalar()
+        return int(propio or usuario)
 
     def cookie(request: Request) -> str | None:
         return request.headers.get("X-Organizacion-Prueba")
@@ -208,10 +269,11 @@ def simular_workos(usuario: int) -> None:
     auth.get_cookie_password = lambda: "x"
     auth._no_revocada = lambda valida: valida
     auth.verificar_origen = lambda _: None
-    auth._id_interno_db = lambda *_, **__: usuario
+    auth._id_interno_db = interno
     auth._agencia_operativa_db = matriz
     auth._agencias_permitidas_db = lambda *a: (matriz(),)
     identidad.get_workos = Identidad
+    seguridad_service.get_workos = Identidad
     # La acreditación personal depende de un ingreso real en WorkOS
     personal.verificar = lambda *_: True
     # Las dos cooperativas del ensayo, con todos los módulos contratados
@@ -232,12 +294,12 @@ def trae_marca(contenido: bytes) -> bool:
     return any(marca in contenido for marca in MARCAS)
 
 
-def _correr() -> int:
+def preparar() -> Callable[..., httpx.Response]:
+    """La aplicación con WorkOS simulado. Devuelve cómo pedir una ruta como A o B."""
     _exigir_desechable()
     logging.disable(logging.CRITICAL)
     organizaciones = _organizaciones()
     simular_workos(datos_sinteticos.actor_sistema())
-    spec = app.openapi()
     cliente = TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     )
@@ -248,6 +310,12 @@ def _correr() -> int:
         cabeceras["X-Organizacion-Prueba"] = organizaciones[e]
         return cliente.request(metodo, f"/api/v1{camino}", headers=cabeceras, **datos)
 
+    return pedir
+
+
+def _correr() -> int:
+    pedir = preparar()
+    spec = app.openapi()
     lista = rutas()
     nombres = {
         normal(p["name"])
@@ -258,7 +326,7 @@ def _correr() -> int:
         .get("parameters", [])
         if p["in"] == "path"
     }
-    valores = {n: v for n in nombres if (v := muestra(n)) is not None}
+    valores = {n: v for n in nombres if (v := muestra(_COLUMNA.get(n, n))) is not None}
     socio = muestra("idcliente")
     if socio is None:
         print("fallo: B no tiene socios; ejecute antes scripts.datos_sinteticos")

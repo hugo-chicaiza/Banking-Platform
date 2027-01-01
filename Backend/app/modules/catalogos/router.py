@@ -36,6 +36,7 @@ from app.modules.catalogos import (
     repository,
     service,
     tipos_direccion,
+    tipos_retencion,
 )
 from app.modules.catalogos.schemas import (
     ActividadEconomica,
@@ -60,13 +61,14 @@ from app.modules.catalogos.schemas import (
 from app.modules.catalogos.subproductos import TipoTarjeta
 from app.modules.clientes.aprobacion_documentos import CAT as CODIGO_CATALOGO_DOCUMENTOS
 from app.modules.clientes.documentos_identidad import listar_tipos
-from app.modules.clientes.relaciones import relacion_vigente
+from app.modules.clientes.relaciones import relacion_vigente, tipos_para_alta
 from app.modules.clientes.schemas import (
     TipoDocumentoEscritura,
     TipoDocumentoIdentidad,
     TipoDocumentoNuevo,
 )
 from app.modules.parametros.service import hoy
+from app.modules.tarjetas import repository as tarjetas_repository
 
 # Catálogos de lectura para cualquier usuario autenticado. Las tasas de interés se crean
 # aquí (ADMIN); sus reglas están en service.py. Escribir un catálogo común a todas las
@@ -92,9 +94,18 @@ def listar_paises(conn: Db) -> Any:
     return repository.listar_paises(conn)
 
 
+@router.get("/tipos-relacion-cliente", response_model=list[str])
+def listar_tipos_relacion(conn: Db) -> list[str]:
+    return tipos_para_alta(conn, hoy())
+
+
 @router.get("/tipos-documento", response_model=list[TipoDocumentoIdentidad])
-def listar_tipos_documento(conn: Db) -> list[TipoDocumentoIdentidad]:
-    return listar_tipos(conn)
+def listar_tipos_documento(
+    conn: Db,
+    incluir_no_vigentes: Annotated[bool, Query(alias="incluirNoVigentes")] = False,
+) -> list[TipoDocumentoIdentidad]:
+    tipos = listar_tipos(conn)
+    return tipos if incluir_no_vigentes else [tipo for tipo in tipos if tipo.vigente]
 
 
 def _solicitar_tipo_documento(
@@ -107,7 +118,13 @@ def _solicitar_tipo_documento(
         aprobaciones.actual(usuario),
         CODIGO_CATALOGO_DOCUMENTOS,
         Objetivo("TipoDocumentoIdentidad", codigo, None),
-        payload.model_dump(mode="json", exclude={"codigo"}),
+        payload.model_dump(
+            mode="json",
+            exclude={
+                "codigo",
+                *({"vigencia_desde", "vigencia_hasta"} - payload.model_fields_set),
+            },
+        ),
         hoy(),
         aprobaciones.contexto(request, usuario),
     )
@@ -159,9 +176,20 @@ def listar_tipos_movimiento_caja(conn: Db) -> Any:
     return repository.listar_tipos_movimiento_caja(conn)
 
 
+@router.get("/tipos-retencion", response_model=list[tipos_retencion.TipoRetencion])
+def listar_tipos_retencion(conn: Db) -> list[tipos_retencion.TipoRetencion]:
+    return tipos_retencion.listar(conn)
+
+
 @router.get("/canales", response_model=list[Canal])
 def listar_canales(conn: Db) -> Any:
     return repository.listar_canales(conn)
+
+
+@router.get("/motivos-estado-tarjeta/vigentes", response_model=list[str])
+def listar_motivos_estado_tarjeta(conn: Db, response: Response) -> list[str]:
+    response.headers["Cache-Control"] = "no-store"
+    return tarjetas_repository.motivos_estado_vigentes(conn, hoy())
 
 
 @router.get("/redes", response_model=list[Red])
@@ -331,7 +359,10 @@ def crear_registro(
         request.headers.get("x-confirmacion-codigo"),
     )
     if clave in aprobacion.OPERACIONES:
-        _, valores = administracion.validar_alta_completa(clave, payload)
+        catalogo = administracion._catalogo(clave, conn)
+        _, valores = administracion.validar_alta_completa(
+            clave, payload, catalogo=catalogo
+        )
         return _solicitar_cambio(
             clave,
             aprobacion.id_alta(clave, valores),

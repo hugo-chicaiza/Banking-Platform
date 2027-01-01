@@ -22,10 +22,13 @@ from app.modules.atm import cambio_pin_service
 from app.modules.auditoria import alertas
 from app.modules.clientes import aprobacion_documentos
 from app.modules.clientes import service as clientes
+from app.modules.cuentas.schemas import CupoEfectivo
 from app.modules.notificaciones import eventos, repository, service
+from app.modules.notificaciones.plantillas import EVENTOS, Contexto, valores
 from app.modules.organizacion import repository as organizacion
 
 CUENTA = "4010000012345678"
+AHORA = datetime(2026, 12, 30, 9, 5)
 _MOVIMIENTO = {
     "IdCliente": 11,
     "NumeroCuenta": CUENTA,
@@ -80,6 +83,7 @@ def test_el_movimiento_dice_lo_necesario_y_oculta_la_cuenta(guardados):
     assert aviso.vias == 2
     for dato in ("$50.00", "terminada en 5678", "28/12/2026 a las 10:15", "DEP-000123"):
         assert dato in aviso.texto
+    assert aviso.texto.startswith("Transacción exitosa. Depósito en efectivo: se ")
     assert CUENTA not in aviso.texto + aviso.asunto
     assert aviso.texto.endswith(
         "Si no reconoce esta operación, comuníquese de inmediato con "
@@ -97,7 +101,155 @@ def test_el_movimiento_dice_lo_necesario_y_oculta_la_cuenta(guardados):
 )
 def test_debito_y_reverso(guardados, cambios, evento):
     eventos.movimiento(_conn_movimiento(**cambios), 9)
-    assert guardados.avisos[0].evento == evento
+    (aviso,) = guardados.avisos
+    assert aviso.evento == evento
+    assert aviso.texto.startswith("Transacción exitosa. ")
+
+
+def test_un_rechazo_no_dice_transaccion_exitosa(guardados):
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = (
+        _MOVIMIENTO
+    )
+    eventos.rechazo(conn, 9)
+    (aviso,) = guardados.avisos
+    assert aviso.texto.startswith("Se rechazó la operación")
+    assert "exitosa" not in aviso.texto
+
+
+@pytest.mark.parametrize(
+    "avisar,texto",
+    [
+        (
+            lambda c: eventos.pin_cambiado(c, 9, "PIN:1"),
+            "se cambió la clave de su tarjeta terminada en 4444.",
+        ),
+        (
+            lambda c: eventos.autorizado(c, 11, 7, alta=True),
+            "se agregó una persona autorizada en su cuenta terminada en 4444.",
+        ),
+        (
+            lambda c: eventos.autorizado(c, 11, 7, alta=False),
+            "se retiró una persona autorizada en su cuenta terminada en 4444.",
+        ),
+    ],
+)
+def test_un_cambio_de_seguridad_dice_fecha_y_hora(guardados, avisar, texto):
+    def ejecutar(sql, _parametros=None):
+        leido = MagicMock()
+        es_hora = "SA Pacific Standard Time" in str(sql)
+        leido.scalar_one.return_value = AHORA if es_hora else CUENTA[:-4] + "4444"
+        leido.one.return_value = SimpleNamespace(
+            IdCliente=11, NumeroEnmascarado="411111******4444"
+        )
+        return leido
+
+    conn = MagicMock()
+    conn.execute.side_effect = ejecutar
+    avisar(conn)
+    (aviso,) = guardados.avisos
+    assert aviso.texto.startswith(f"El 30/12/2026 a las 09:05 {texto} ")
+
+
+def _cupo(**cambios):
+    return CupoEfectivo(
+        id_canal=1,
+        origen="Personalizado",
+        cupo_diario=Decimal(300),
+        cupo_mensual=Decimal(3000),
+        monto_max_transaccion=Decimal(100),
+        max_transacciones_dia=5,
+        fecha_vigencia=None,
+        consumido_hoy=Decimal(0),
+        consumido_mes=Decimal(0),
+    ).model_copy(update=cambios)
+
+
+_CON_FECHA = {"fecha_vigencia": date(2027, 1, 31)}
+_EN_LA_CUENTA = "para Cajero automático en su cuenta terminada en 5678."
+
+
+@pytest.mark.parametrize(
+    "antes,despues,texto",
+    [
+        (
+            {},
+            {"cupo_diario": Decimal(2000)},
+            f"se cambió el límite diario de $300.00 a $2,000.00 {_EN_LA_CUENTA}",
+        ),
+        (
+            {},
+            {
+                "monto_max_transaccion": Decimal("150.50"),
+                "cupo_mensual": Decimal(2500),
+                "max_transacciones_dia": 8,
+                **_CON_FECHA,
+            },
+            (
+                "se cambiaron el límite por operación de $100.00 a $150.50, el límite mensual "
+                "de $3,000.00 a $2,500.00 y el número de operaciones al día de 5 a 8 "
+                f"{_EN_LA_CUENTA} Vigente hasta el 31/01/2027."
+            ),
+        ),
+        (
+            {},
+            _CON_FECHA,
+            (
+                f"se cambió la vigencia de los límites {_EN_LA_CUENTA} "
+                "Vigente hasta el 31/01/2027."
+            ),
+        ),
+        (
+            _CON_FECHA,
+            {},
+            f"se cambió la vigencia de los límites {_EN_LA_CUENTA}",
+        ),
+    ],
+)
+def test_el_cambio_de_cupo_nombra_solo_lo_que_cambia(guardados, antes, despues, texto):
+    datos, hora = MagicMock(), MagicMock()
+    datos.one.return_value = SimpleNamespace(
+        IdCliente=11,
+        NumeroCuenta=CUENTA,
+        NombreCanal="Cajero automático",
+        IdHistorial=7,
+    )
+    hora.scalar_one.return_value = AHORA
+    conn = MagicMock()
+    conn.execute.side_effect = [datos, hora]
+    eventos.cupo_cambiado(conn, 501, 1, _cupo(**antes), _cupo(**despues))
+    (aviso,) = guardados.avisos
+    assert (aviso.clave, aviso.evento, aviso.categoria, aviso.id_cliente) == (
+        "CUPO:7",
+        "CUPO_CAMBIADO",
+        "SEGURIDAD",
+        11,
+    )
+    assert EVENTOS[aviso.evento].categoria == aviso.categoria
+    assert aviso.texto == (
+        f"El 30/12/2026 a las 09:05 {texto} Si no reconoce este cambio, comuníquese de "
+        "inmediato con Cooperativa de prueba."
+    )
+
+
+def test_un_cupo_que_queda_igual_no_avisa(guardados):
+    conn = MagicMock()
+    # Ni el origen ni lo consumido son un límite
+    igual = _cupo(origen="Producto", consumido_hoy=Decimal(20))
+    eventos.cupo_cambiado(conn, 501, 1, _cupo(), igual)
+    assert not guardados.avisos and not guardados.programados
+    conn.execute.assert_not_called()
+
+
+def test_un_movimiento_trae_los_datos_que_exige_su_plantilla(guardados):
+    """K-CAN-27: con una plantilla aprobada, no faltan datos para usarla."""
+    eventos.movimiento(_conn_movimiento(), 9)
+    (aviso,) = guardados.avisos
+    datos = valores(aviso, Contexto("Ana", "Coop", None))
+    assert all(datos[v] for v in EVENTOS[aviso.evento].exigidas)
+    assert (datos["monto"], datos["referencia"]) == ("50,00 dólares", "DEP-000123")
+    assert datos["fecha"] == "28/12/2026 a las 10:15"
+    assert CUENTA not in str(datos)
 
 
 def test_si_el_aviso_no_se_guarda_la_operacion_falla(guardados, monkeypatch):
@@ -121,10 +273,11 @@ def test_un_vencimiento_ya_avisado_se_omite(guardados):
 
 def _conn_datos(anterior):
     conn = MagicMock()
-    ultimo, fila = MagicMock(), MagicMock()
+    ultimo, hora, fila = MagicMock(), MagicMock(), MagicMock()
     ultimo.scalar_one.return_value = 40
+    hora.scalar_one.return_value = AHORA
     fila.one.return_value = SimpleNamespace(IdHistorial=40, ValorAnterior=anterior)
-    conn.execute.side_effect = [ultimo, fila]
+    conn.execute.side_effect = [ultimo, hora, fila]
     return conn
 
 
@@ -139,6 +292,7 @@ def test_cambio_de_correo_avisa_al_vigente_y_al_anterior(guardados, monkeypatch)
     for aviso in guardados.avisos:
         assert aviso.categoria == "SEGURIDAD"
         assert "correo electrónico" in aviso.texto and "@" not in aviso.texto
+        assert aviso.texto.startswith("El 30/12/2026 a las 09:05 se actualizaron ")
 
 
 @pytest.mark.parametrize("anterior", [None, "", "x@anonimizado.invalid"])
@@ -414,8 +568,12 @@ def test_las_alertas_van_solo_a_los_administradores(monkeypatch):
     seguridad = MagicMock()
     consultas = MagicMock()
     consultas.all.return_value = [(3, "Intentos fallidos")]
+    afectados = MagicMock()
+    afectados.all.return_value = [
+        (3, "ACCESO_DENEGADO", 9, 4, datetime(2026, 12, 29, 15, 5))
+    ]
     usuarios = [(1, "ADMIN"), (2, "ADMINISTRATIVO"), (3, "CAJERO, ADMIN"), (4, None)]
-    seguridad.execute.side_effect = [consultas, usuarios]
+    seguridad.execute.side_effect = [consultas, afectados, usuarios]
     cooperativa = MagicMock()
 
     class Motor:
@@ -437,5 +595,28 @@ def test_las_alertas_van_solo_a_los_administradores(monkeypatch):
     monkeypatch.setattr(
         alertas.eventos, "alerta", lambda _c, *datos: enviados.append(datos)
     )
+    propios: list[tuple] = []
+    monkeypatch.setattr(
+        alertas.eventos, "acceso_personal", lambda _c, *datos: propios.append(datos)
+    )
     alertas._avisar_alertas()
     assert enviados == [(3, "Intentos fallidos", 1), (3, "Intentos fallidos", 3)]
+    # También a la persona dueña de la cuenta (ASVS 6.3.5)
+    ((clave, hecho, usuario),) = propios
+    assert (clave, usuario) == ("SOSPECHA:3:9", 9)
+    assert "solicitudes rechazadas hechas con su cuenta: 4" in hecho
+    assert "29/12/2026 a las 10:05" in hecho
+
+
+# REQ asvs 6.3.5
+def test_el_aviso_de_acceso_dice_como_desconocerlo(guardados):
+    eventos.acceso_personal(MagicMock(), "SEG:1:x", "Se cambió la clave.", 7)
+    (aviso,) = guardados.avisos
+    assert (aviso.id_usuario, aviso.categoria, aviso.vias) == (7, "SEGURIDAD", 2)
+    assert "Si no reconoce esta actividad" in aviso.texto
+    assert "Cooperativa de prueba" in aviso.texto
+    # K-SEG-162
+    assert "Nunca le pediremos sus claves" in service.texto_del_sistema(aviso)
+    guardados.existentes.add("SEG:1:x")
+    eventos.acceso_personal(MagicMock(), "SEG:1:x", "Se cambió la clave.", 7)
+    assert len(guardados.avisos) == 1

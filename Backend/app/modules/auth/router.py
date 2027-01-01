@@ -77,6 +77,8 @@ from app.modules.auth.agencias_schemas import (
 )
 from app.modules.auth.atajos import AtajosInicio, AtajosInicioUpdate
 from app.modules.auth.directorio import Movimiento
+from app.modules.auth.excepcion_mfa import EstadoExcepcion, Excepcion
+from app.modules.auth.excepcion_mfa import consultar as consultar_excepcion
 from app.modules.auth.schemas import (
     BusquedaUsuarios,
     EstadoUsuario,
@@ -137,11 +139,15 @@ def _redireccion(url: str) -> RedirectResponse:
 def login(
     request: Request,
     return_to: Annotated[str | None, Query(max_length=512)] = None,
+    intento: Annotated[str | None, Query(max_length=64)] = None,
 ) -> RedirectResponse:
     """Redirige al Hosted UI de AuthKit. `return_to` es la ruta del FE a la que se
-    vuelve después; si no es una ruta interna se usa "/".
+    vuelve después; si no es una ruta interna se usa "/". `intento` es un valor
+    aleatorio del FE que vuelve solo con el aviso de bloqueo temporal.
     """
-    url, valor_state = service.iniciar_login(return_to, resolver_origen_front(request))
+    url, valor_state = service.iniciar_login(
+        return_to, resolver_origen_front(request), intento
+    )
     respuesta = _redireccion(url)
     # Lax: tiene que viajar en la navegación de vuelta desde WorkOS
     respuesta.set_cookie(
@@ -625,7 +631,12 @@ def cambiar_rol(
     conn: ConexionSeguridad,
     conn_coop: ConexionCooperativa,
 ) -> UsuarioDetalle | JSONResponse:
-    """Reemplaza el conjunto de roles y cierra las sesiones del usuario."""
+    """Solicita reemplazar el conjunto de roles. Responde 202 y no cambia nada hasta
+    que otra persona aprueba. Otorgar ADMIN usa SEG-ADMIN-ROL, los roles privilegiados
+    de la política SEG-USUARIO-ROLES y los demás cambios, incluida la retirada,
+    SEG-DIRECTORIO con seg:directorio:solicitar. La vigencia se conserva. Responde 200
+    solo si los roles ya son los pedidos.
+    """
     try:
         return service.cambiar_rol(
             conn,
@@ -638,8 +649,9 @@ def cambiar_rol(
         )
     except HTTPException as error:
         de_admin = isinstance(error, service.AdministradorRequiereAprobacion)
+        por_directorio = isinstance(error, service.CambioPorDirectorio)
         detalle: Any = error.detail
-        if not de_admin and not (
+        if not (de_admin or por_directorio) and not (
             isinstance(detalle, dict)
             and detalle.get("code") == "APROBACION_REQUERIDA"
             and get_settings().e104_politica_roles_activa
@@ -649,6 +661,19 @@ def cambiar_rol(
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.aprobaciones.registro import Objetivo
     from app.modules.auth.aprobacion_roles import CODIGO, CODIGO_ADMINISTRADOR, TIPO
+
+    if por_directorio:
+        roles = list(normalizar_roles(datos.roles, datos.rol))
+        solicitud = movimiento_directorio(
+            request,
+            admin,
+            Movimiento.model_validate(
+                {"accion": "Cambio", "usuario": id_usuario, "roles": roles}
+            ),
+        )
+        return JSONResponse(
+            status_code=202, content=solicitud.model_dump(mode="json", by_alias=True)
+        )
 
     actor = aprobaciones.actual(admin)
     autorizado = "ADMIN" in actor.roles if de_admin else actor.global_admin
@@ -794,6 +819,44 @@ def guardar_atajos(
     return atajos.guardar(conn, exigir_id_interno(actor.interno()), datos)
 
 
+@router_usuarios.get("/{idUsuario}/excepcion-mfa", operation_id="SEG009Consulta")
+def estado_excepcion(
+    admin: EditorUsuarios, id_usuario: IdUsuario, conn: ConexionSeguridad
+) -> EstadoExcepcion:
+    from app.modules.aprobaciones import router as aprobaciones
+
+    actor = aprobaciones.actual(admin)
+    if not actor.global_admin or not actor.permisos.intersection(
+        {"seg:mfa:solicitar", "seg:mfa:aprobar"}
+    ):
+        raise problema(403, "SIN_PERMISO", "Acceso denegado.")
+    return consultar_excepcion(conn, id_usuario, actor.organizacion)
+
+
+@router_usuarios.post(
+    "/{idUsuario}/excepcion-mfa", operation_id="SEG009", status_code=202
+)
+def solicitar_excepcion(
+    request: Request, admin: EditorUsuarios, id_usuario: IdUsuario, datos: Excepcion
+) -> SolicitudAceptada:
+    """Solicita una excepción temporal de passkey para ingreso con contraseña bajo MFA Required de Hosted AuthKit."""
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.aprobaciones.registro import EXCEPCION_MFA, Objetivo
+
+    actor = aprobaciones.actual(admin)
+    destino = Objetivo("Personal", str(id_usuario), None)
+    return SolicitudAceptada(
+        id_solicitud=aprobaciones.servicio().solicitar(
+            actor,
+            EXCEPCION_MFA,
+            destino,
+            datos.model_dump(),
+            datetime.now(ZoneInfo("America/Guayaquil")).date(),
+            aprobaciones.contexto(request, admin),
+        )
+    )
+
+
 @router_usuarios.post(
     "/directorio/movimientos", operation_id="SEG008Solicitud", status_code=202
 )
@@ -805,6 +868,8 @@ def movimiento_directorio(
     decide directamente, sin encargos. El afectado no puede solicitar ni decidir.
     La baja corta el acceso al aprobar. Altas y cambios requieren sincronización.
     E0-08 congela roles, estado, agencia, desde, hasta y soporte en la comparación.
+    Un Cambio sin desde, hasta ni soporte conserva la vigencia. Con cualquiera de
+    los tres, la reemplaza completa. Otorgar ADMIN se solicita en /roles.
     Consultar el detalle por idSolicitud antes de decidir.
     """
     from app.modules.aprobaciones import router as aprobaciones
@@ -818,7 +883,8 @@ def movimiento_directorio(
             actor,
             CODIGO,
             destino,
-            datos.model_dump(mode="json", by_alias=True),
+            # Lo no enviado se distingue de null: decide si se conserva la vigencia
+            datos.model_dump(mode="json", by_alias=True, exclude_unset=True),
             datetime.now(ZoneInfo("America/Guayaquil")).date(),
             aprobaciones.contexto(request, admin),
         )
@@ -841,7 +907,7 @@ def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
         or "seg:directorio:sincronizar" not in actor.permisos
     ):
         raise problema(403, "SIN_PERMISO", "Falta permiso de sincronización.")
-    return sincronizar()
+    return sincronizar(actor.sujeto)
 
 
 @router_usuarios.get("/acceso/politica", operation_id="SEG011Politica")

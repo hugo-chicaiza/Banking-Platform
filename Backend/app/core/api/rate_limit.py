@@ -18,7 +18,7 @@ from app.core.api.middleware import ip_cliente
 
 logger = logging.getLogger(__name__)
 
-Clase = Literal["lectura", "escritura", "sensible"]
+Clase = Literal["lectura", "escritura", "sensible", "publica"]
 
 _VENTANA_SEGUNDOS = 60.0
 _MAX_CLAVES = 100_000
@@ -34,6 +34,10 @@ _SUFIJOS_SENSIBLES = (
     "/revelacion/desafio",
     "/cuentas-destino/consulta",
 )
+
+
+# Sin sesión: cuenta aparte, para no gastar el cupo sensible de una agencia con la misma IP
+_SUFIJO_PUBLICO = "/verificacion/documentos"
 
 
 class ContadorPeticiones:
@@ -86,6 +90,8 @@ contador = ContadorPeticiones()
 def _clasificar(metodo: str, ruta: str) -> Clase:
     if metodo in _METODOS_LECTURA:
         return "lectura"
+    if ruta.rstrip("/").endswith(_SUFIJO_PUBLICO):
+        return "publica"
     return "sensible" if ruta.rstrip("/").endswith(_SUFIJOS_SENSIBLES) else "escritura"
 
 
@@ -105,6 +111,7 @@ class LimitePeticionesMiddleware:
             "lectura": lectura,
             "escritura": escritura,
             "sensible": sensible,
+            "publica": sensible,
         }
         self._contador = contador_peticiones
 

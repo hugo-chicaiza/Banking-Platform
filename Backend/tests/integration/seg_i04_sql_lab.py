@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.database import entidad
+from app.core.security.audit import _persistir as persistir_auditoria
 from app.core.security.auth import Usuario
 from app.modules.auth import acceso_personal as acceso
 from scripts import verificar_aislamiento as rls
@@ -18,7 +19,7 @@ BASE = "mssql+pyodbc://@localhost/{}?driver=ODBC+Driver+18+for+SQL+Server&TrustS
 
 @pytest.fixture()
 def lab(monkeypatch, request):
-    nombre = "SegI04Lab_" + uuid4().hex
+    nombre = "SeguridadDB_SegI04Lab_" + uuid4().hex
     master = create_engine(
         BASE.format("master"), isolation_level="AUTOCOMMIT", poolclass=NullPool
     )
@@ -166,12 +167,12 @@ def lab(monkeypatch, request):
         monkeypatch.setattr(acceso, "get_engine", lambda _: motor)
         monkeypatch.setattr(acceso, "despachar", lambda: 0)
         from app.modules.auth import avisos_personal
-        from app.modules.notificaciones import service as notificaciones
 
         # El laboratorio no tiene proveedores externos ni una cola NOT de producción.
         monkeypatch.setattr(avisos_personal, "get_engine", lambda _: motor)
-        monkeypatch.setattr(notificaciones, "encolar", lambda conn, aviso: 1)
-        monkeypatch.setattr(notificaciones, "despachar", lambda destino, envio: None)
+        monkeypatch.setattr(
+            avisos_personal.eventos, "acceso_personal", lambda *_datos: None
+        )
         yield motor
     finally:
         motor.dispose()
@@ -180,6 +181,66 @@ def lab(monkeypatch, request):
                 "ALTER DATABASE " + nombre + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
             )
             c.exec_driver_sql("DROP DATABASE " + nombre)
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        "BajaPersonalUTC=SYSUTCDATETIME()",
+        "Estado='Inactivo'",
+        "RolesWorkOS='ADMIN'",
+        "RolesWorkOS=NULL",
+        "CortePersonalUTC=DATEADD(second,5,SYSUTCDATETIME())",
+        "VigenteHastaUTC=DATEADD(day,-1,SYSUTCDATETIME())",
+        "VigenteDesdeUTC=DATEADD(day,1,SYSUTCDATETIME())",
+        "SoporteTemporal=1",
+        "UltimoAcceso=DATEADD(day,-91,GETDATE())",
+        "BloqueoPersonalHasta=DATEADD(second,-1,SYSUTCDATETIME())",
+    ],
+)
+def test_bloqueo_temporal_solo_si_es_la_unica_causa(lab, cambio):
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.auth import control_personal as control
+
+    def persona(clave="user_1"):
+        return Usuario(clave, "sesion", "org_1", "", "", ("CAJERO",), ())
+
+    u = persona()
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+        assert acceso.bloqueo_temporal(u, int(time.time())) is None
+        with lab.begin() as c:
+            for i in range(3):
+                assert acceso.procesar(c, str(i), "user_1", True)
+            # El ingreso comprobado es posterior al corte que dejó el bloqueo.
+            c.exec_driver_sql(
+                "UPDATE Organizacion.Usuarios SET CortePersonalUTC=DATEADD(minute,-1,SYSUTCDATETIME())"
+            )
+        inicio = int(time.time())
+        assert not acceso.vigente(u, inicio)
+        hasta = acceso.bloqueo_temporal(u, inicio)
+        assert hasta is not None and hasta.tzinfo is UTC
+        restante = hasta - datetime.now(UTC)
+        assert timedelta(minutes=29) < restante <= timedelta(minutes=30, seconds=5)
+        with control.bloqueo_del_callback() as aviso:
+            control.anotar_bloqueo(u, inicio)
+        assert aviso.hasta == hasta
+        # Consultar el aviso no levanta ni modifica el bloqueo.
+        assert not acceso.registrar_ingreso(u)
+        assert acceso.bloqueo_temporal(u, inicio) == hasta
+        assert acceso.bloqueo_temporal(persona("user_2"), inicio) is None
+    with entidad.en_entidad(entidad.Entidad(2)):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+        assert acceso.bloqueo_temporal(u, inicio) is None
+        assert acceso.vigente(u, inicio)
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET " + cambio)
+        assert acceso.bloqueo_temporal(u, inicio) is None
 
 
 # REQ asvs 6.3.1
@@ -303,6 +364,128 @@ def test_cierre_por_actividad(lab, monkeypatch, minutos, horas, motivo):
             )
 
 
+def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from fastapi import HTTPException
+
+    from app.core.security import auth
+    from app.core.trazabilidad import en_traza
+    from app.modules.auth import directorio
+
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
+    _auditoria(lab)
+    monkeypatch.setattr(auth, "get_engine", lambda _: lab)
+    monkeypatch.setattr(auth, "_revocadas", {})
+    monkeypatch.setattr(directorio.audit, "get_engine", lambda _: lab)
+    monkeypatch.setattr(directorio.audit, "_persistir", persistir_auditoria)
+    persona = Usuario("user_1", "sid-expiracion", "org_1", "", "", ("CAJERO",), ())
+    ayer = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
+    autoria = directorio._Autoria(8, 9, "sys")
+    with entidad.en_entidad(entidad.Entidad(1, "org_1")), en_traza("expirar-1071"):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+            c.exec_driver_sql(
+                "INSERT Seguridad.DirectorioPersonal(IdEntidad,IdSolicitud,UsuarioID) VALUES(1,20,7)"
+            )
+        assert acceso.vigente(persona, int(time.time()))
+        assert acceso.registrar_ingreso(persona)
+        with lab.begin() as c:
+            directorio._expirar(c, 7, 20, ayer, autoria)
+        assert auth.sesion_invalidada(persona.id_sesion)
+        assert not acceso.vigente(persona, int(time.time()))
+        assert not acceso.registrar_ingreso(persona)
+        with pytest.raises(HTTPException), lab.begin() as c:
+            directorio._expirar(c, 7, 21, ayer + timedelta(hours=1), autoria)
+        directorio._fallo("VIGENCIA_AGOTADA", 21)
+        with lab.connect() as c:
+            assert c.exec_driver_sql(
+                "SELECT RolesWorkOS,VigenteHastaUTC FROM Organizacion.Usuarios"
+            ).one() == ("CAJERO", ayer.replace(tzinfo=None))
+            assert set(
+                c.exec_driver_sql("""
+                SELECT Resultado,JSON_VALUE(Cambios,'$.solicitud') FROM Auditoria.vw_Bitacora
+                WHERE CodigoEvento='SEG_DIRECTORIO' AND IdCorrelacion='expirar-1071' AND Hash IS NOT NULL
+            """)
+            ) == {("Exitoso", "20"), ("Fallido", "21")}
+    with entidad.en_entidad(entidad.Entidad(2, "org_2")), lab.connect() as c:
+        assert (
+            c.exec_driver_sql(
+                "SELECT VigenteHastaUTC FROM Organizacion.Usuarios"
+            ).scalar_one()
+            is None
+        )
+        assert (
+            c.exec_driver_sql(
+                "SELECT COUNT(*) FROM Seguridad.EventoPersonal"
+            ).scalar_one()
+            == 0
+        )
+
+
+def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
+    from app.core.api.errors import problema
+    from app.core.trazabilidad import en_traza
+    from app.modules.auth import directorio
+
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
+    _auditoria(lab)
+    monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
+    monkeypatch.setattr(directorio.audit, "get_engine", lambda _: lab)
+    monkeypatch.setattr(directorio.audit, "_persistir", persistir_auditoria)
+    monkeypatch.setattr(directorio.acceso_personal, "despachar", lambda: 0)
+    codigos = {30: "VIGENCIA_AGOTADA", 31: "PRINCIPAL_NO_ASIGNADA"}
+    intentos = []
+
+    def rechazar(solicitud, ejecutor):
+        assert ejecutor == "sys"
+        intentos.append((entidad.id_actual(), solicitud))
+        raise problema(409, codigos[solicitud], "privado")
+
+    monkeypatch.setattr(directorio, "_sincronizar", rechazar)
+    for numero in (1, 2):
+        with entidad.en_entidad(entidad.Entidad(numero)), lab.begin() as c:
+            c.exec_driver_sql(
+                "INSERT Seguridad.DirectorioPersonal(IdSolicitud,UsuarioID) VALUES(30,7),(31,7)"
+            )
+            c.exec_driver_sql(
+                f"INSERT Organizacion.Usuarios(IdEntidad,UsuarioID,KeyUsuario,Estado) VALUES({numero},{90 + numero},'sys','Activo')"
+            )
+    with entidad.en_entidad(entidad.Entidad(1)), en_traza("rechazo-1070"):
+        assert directorio.sincronizar().errores == 2
+        assert directorio._pendientes() == [31]
+        assert directorio.sincronizar().errores == 1
+    # La misma referencia en otra entidad no queda descartada.
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert directorio._pendientes() == [30, 31]
+    assert intentos == [(1, 30), (1, 31), (1, 31)]
+    with entidad.en_entidad(entidad.Entidad(1)), lab.connect() as c:
+        assert (
+            c.scalar(
+                text(
+                    "SELECT COUNT(*) FROM Seguridad.DirectorioPersonal WHERE AplicadoUTC IS NULL"
+                )
+            )
+            == 2
+        )
+        assert [
+            tuple(f)
+            for f in c.exec_driver_sql("""
+            SELECT IdObjetivo,Descripcion,UsuarioID FROM Auditoria.vw_Bitacora
+            WHERE IdCorrelacion='rechazo-1070' AND Hash IS NOT NULL ORDER BY AuditoriaID
+        """)
+        ] == [
+            ("30", "VIGENCIA_AGOTADA", 91),
+            ("31", "PRINCIPAL_NO_ASIGNADA", 91),
+            ("31", "PRINCIPAL_NO_ASIGNADA", 91),
+        ]
+
+
 # REQ asvs 7.4.2
 def test_baja_en_transaccion(lab, monkeypatch):
     import time
@@ -313,12 +496,22 @@ def test_baja_en_transaccion(lab, monkeypatch):
     monkeypatch.setattr(auth, "get_engine", lambda _: lab)
     monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
     monkeypatch.setattr(auth, "_revocadas", {})
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
     _auditoria(lab)
     persona = Usuario("user_1", "sesion", "org_1", "", "", ("ADMIN",), ())
     baja = directorio.Movimiento.model_validate({"accion": "Baja", "usuario": 7})
     with entidad.en_entidad(entidad.Entidad(1)):
         with lab.begin() as c:
             c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN'")
+            c.exec_driver_sql("""
+                CREATE TABLE Seguridad.SolicitudAprobacion(
+                    IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                    IdInternoSolicitante int, IdInternoResolutor int,
+                    PRIMARY KEY(IdEntidad,IdSolicitud));
+                INSERT Seguridad.SolicitudAprobacion VALUES (1,100,8,9),(2,100,18,19);
+            """)
         assert acceso.vigente(persona, int(time.time()))
         assert acceso.registrar_ingreso(persona)
         from app.core.config.logs import trace_id_actual
@@ -362,11 +555,20 @@ def test_baja_en_transaccion(lab, monkeypatch):
         with lab.connect() as c:
             assert c.execute(
                 text("""
-                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion'), IdCorrelacion
+                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion'), IdCorrelacion,
+                  UsuarioID, JSON_VALUE(Cambios,'$.solicitante'), JSON_VALUE(Cambios,'$.aprobador')
                 FROM Auditoria.vw_Bitacora WHERE CodigoEvento='SEG_DIRECTORIO'
                   AND Resultado='Exitoso' AND Hash IS NOT NULL
             """)
-            ).one() == ("7", "100", "Baja", "directorio-baja-1070")
+            ).one() == (
+                "7",
+                "100",
+                "Baja",
+                "directorio-baja-1070",
+                9,
+                "8",
+                "9",
+            )
         with lab.connect() as c:
             assert (
                 c.scalar(text("SELECT COUNT(*) FROM Seguridad.SesionInvalidada")) == 1
@@ -471,11 +673,13 @@ def test_politicas_aprobadas_y_aisladas(lab):
 def _auditoria(lab):
     with lab.begin() as c:
         nombre = c.scalar(text("SELECT DB_NAME()"))
-        assert nombre.startswith("SegI04Lab_")
+        assert nombre.startswith("SeguridadDB_SegI04Lab_")
         c.exec_driver_sql("""
         DECLARE @db sysname = DB_NAME();
         EXEC sys.sp_set_session_context N'migration_database', @db;
         CREATE TABLE Seguridad.LogTransacciones(Id int PRIMARY KEY);
+        CREATE TABLE Seguridad.ContextoAgenciaSesion(
+            IdSesionHash binary(32) PRIMARY KEY, UsuarioID int, IdAgencia char(3), ExpiraUTC datetime2);
         CREATE TABLE Auditoria.Auditoria(
             AuditoriaID int IDENTITY PRIMARY KEY, UsuarioID int NULL, NombreAccion varchar(100),
             TablaAfectada varchar(100), IDRegistro varchar(100), FechaHora datetime,
@@ -644,3 +848,483 @@ def test_migracion_intentos_por_entidad(lab):
                 )
                 == 3
             )
+
+
+def test_directorio_comprobante_binario_por_entidad(lab, monkeypatch):
+    from app.modules.auth import directorio
+
+    monkeypatch.setattr(directorio, "get_organizacion_id", lambda: "org_A")
+    with entidad.en_entidad(entidad.Entidad(1)), lab.begin() as c:
+        # E0-08: 202611180801 y 202611180802 en SQL_Latin1_General_CP1_CI_AS.
+        c.exec_driver_sql("""
+            CREATE TABLE Seguridad.SolicitudAprobacion(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                HashContenido binary(32), Estado varchar(20), Contenido nvarchar(max),
+                SolicitadoPor varchar(64), ResueltoPor varchar(64), IdObjetivo varchar(60),
+                IdInternoSolicitante int, IdInternoResolutor int, IdEncargo bigint,
+                PRIMARY KEY(IdEntidad,IdSolicitud));
+            CREATE TABLE Seguridad.AprobacionAplicada(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+                HashContenido binary(32), PRIMARY KEY(IdEntidad,IdSolicitud));
+        """)
+        c.exec_driver_sql("""
+            ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.AprobacionAplicada,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.AprobacionAplicada;
+        """)
+        c.exec_driver_sql("""
+            INSERT Seguridad.DirectorioPersonal(IdEntidad,IdSolicitud) VALUES (1,10),(1,11),(1,12),(1,13),(1,14);
+            INSERT Seguridad.SolicitudAprobacion
+                (IdEntidad,IdSolicitud,IdOrganizacion,CodigoTransaccion,HashContenido,Estado,Contenido)
+            SELECT IdEntidad,IdSolicitud,'org_A','SEG-DIRECTORIO',0x01,'Ejecutada',N'prueba'
+            FROM Seguridad.DirectorioPersonal;
+            INSERT Seguridad.AprobacionAplicada VALUES
+                (1,10,'org_A','SEG-DIRECTORIO',0x01),
+                (1,11,'org_A','seg-directorio',0x01),
+                (1,12,'org_a','SEG-DIRECTORIO',0x01),
+                (1,13,'org_A','SEG-DIRECTORIO',0x02);
+        """)
+    with entidad.en_entidad(entidad.Entidad(2)), lab.begin() as c:
+        c.exec_driver_sql("""
+            INSERT Seguridad.AprobacionAplicada VALUES (2,14,'org_A','SEG-DIRECTORIO',0x01);
+        """)
+    with entidad.en_entidad(entidad.Entidad(1)), lab.begin() as c:
+        fila = directorio._solicitud_ejecutada(c, 10)
+        assert fila is not None and fila.Contenido == "prueba"
+        for solicitud in (11, 12, 13, 14):
+            assert directorio._solicitud_ejecutada(c, solicitud) is None
+        assert (
+            c.scalar(
+                text(
+                    "SELECT COUNT(*) FROM Seguridad.DirectorioPersonal WHERE AplicadoUTC IS NULL"
+                )
+            )
+            == 5
+        )
+
+
+def test_excepcion_mfa_comprobante_binario_por_entidad(lab, monkeypatch):
+    import time
+
+    from fastapi import HTTPException
+
+    from app.modules.auth import excepcion_mfa
+    from app.modules.auth import mfa_personal as mfa
+    from app.modules.auth.personal import DecisionMfa
+
+    monkeypatch.setattr(mfa, "get_engine", lambda _: lab)
+    monkeypatch.setattr(mfa, "admite_excepcion", lambda *_: True)
+    with lab.begin() as c:
+        # E0-08: 202611180801 fija la intercalación binaria y 202611180802 hereda la de la base.
+        c.exec_driver_sql("""
+            CREATE TABLE Seguridad.SolicitudAprobacion(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                HashContenido binary(32), Estado varchar(12), IdObjetivo varchar(60),
+                SolicitadoPor varchar(64) COLLATE Latin1_General_100_BIN2,
+                ResueltoPor varchar(64) COLLATE Latin1_General_100_BIN2,
+                IdInternoSolicitante int, IdInternoResolutor int, IdEncargo bigint,
+                PRIMARY KEY(IdEntidad,IdSolicitud));
+            CREATE TABLE Seguridad.AprobacionAplicada(
+                IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                CodigoTransaccion varchar(20) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+                HashContenido binary(32), PRIMARY KEY(IdEntidad,IdSolicitud));
+        """)
+        c.exec_driver_sql("""
+            ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.SolicitudAprobacion,
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.AprobacionAplicada,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.AprobacionAplicada;
+        """)
+        c.exec_driver_sql(
+            "DECLARE @d sysname=DB_NAME(); EXEC sys.sp_set_session_context N'migration_database',@d"
+        )
+        c.exec_driver_sql(
+            Path("migrations/seguridad/202612301904_seg_i04_mfa.up.sql").read_text(
+                encoding="utf8"
+            )
+        )
+    u = Usuario("user_1", "sesion", "org_A", "", "", ("CAJERO",), ())
+    inicio = int(time.time())
+    with entidad.en_entidad(entidad.Entidad(1)), lab.begin() as c:
+        c.exec_driver_sql("""
+            INSERT Seguridad.SolicitudAprobacion
+                (IdEntidad,IdSolicitud,IdOrganizacion,CodigoTransaccion,HashContenido,Estado,
+                 IdObjetivo,SolicitadoPor,ResueltoPor,IdInternoSolicitante,IdInternoResolutor)
+            SELECT 1,n,'org_A','SEG-MFA-EXCEPCION',0x01,'Ejecutada','7','user_8','user_9',8,9
+            FROM (VALUES(10),(11),(12),(13),(14)) v(n);
+            INSERT Seguridad.AprobacionAplicada VALUES
+                (1,10,'org_A','SEG-MFA-EXCEPCION',0x01),
+                (1,11,'org_A','seg-mfa-excepcion',0x01),
+                (1,12,'org_a','SEG-MFA-EXCEPCION',0x01),
+                (1,13,'org_A','SEG-MFA-EXCEPCION',0x02);
+        """)
+    with entidad.en_entidad(entidad.Entidad(2)), lab.begin() as c:
+        c.exec_driver_sql(
+            "INSERT Seguridad.AprobacionAplicada VALUES (2,14,'org_A','SEG-MFA-EXCEPCION',0x01)"
+        )
+
+    def asignar(solicitud):
+        with lab.begin() as c:
+            c.execute(
+                text("""
+                UPDATE Organizacion.Usuarios SET SolicitudMfa=:s,ControlesMfa=REPLICATE('x',20),
+                  ExcepcionMfaDesdeUTC=DATEADD(minute,-1,SYSUTCDATETIME()),
+                  ExcepcionMfaHasta=DATEADD(hour,1,SYSUTCDATETIME()) WHERE UsuarioID=7
+            """),
+                {"s": solicitud},
+            )
+
+    with entidad.en_entidad(entidad.Entidad(1)):
+        asignar(10)
+        decision = DecisionMfa()
+        assert mfa.excepcion_authkit_vigente(u, inicio, True, decision=decision)
+        assert decision.solicitud == 10
+        # Una sesión ya abierta exige además su propio vínculo con la solicitud.
+        assert not mfa.excepcion_authkit_vigente(u, inicio, False)
+        with lab.begin() as c:
+            estado = excepcion_mfa.consultar(c, 7, "org_A")
+            assert estado.id_solicitud == 10 and estado.dentro_de_plazo
+        for solicitud in (11, 12, 13, 14):
+            asignar(solicitud)
+            assert not mfa.excepcion_authkit_vigente(u, inicio, True)
+            with lab.begin() as c, pytest.raises(HTTPException) as error:
+                excepcion_mfa.consultar(c, 7, "org_A")
+            assert error.value.status_code == 404
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert not mfa.excepcion_authkit_vigente(u, inicio, True)
+
+
+@pytest.mark.parametrize("fallos", [2, 3])
+def test_ingreso_con_fallos_sin_procesar(lab, monkeypatch, fallos):
+    """El acierto llega antes que la tarea. Con la API de eventos simulada."""
+    import time
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    import httpx
+    from pydantic import SecretStr
+
+    from app.core.security import auth
+    from app.core.trazabilidad import en_traza
+    from app.modules.auth import control_personal as control
+    from app.modules.auth import fallos_personal, personal
+
+    _auditoria(lab)
+    cfg = SimpleNamespace(
+        workos_eventos_personal=True,
+        workos_client_id="cliente",
+        workos_api_key=SecretStr("prueba"),
+        personal_mfa_obligatorio=False,
+    )
+    ahora = datetime.now(UTC)
+    datos = [
+        {
+            "id": f"event_{i}",
+            "event": "authentication.password_failed",
+            "created_at": (ahora - timedelta(seconds=30 - i)).isoformat(),
+            "context": {"client_id": "cliente"},
+            "data": {"organization_id": "org_1", "user_id": "user_1"},
+        }
+        for i in range(fallos)
+    ]
+    cliente = httpx.Client
+    monkeypatch.setattr(
+        fallos_personal.httpx,
+        "Client",
+        lambda **kw: cliente(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200, json={"data": datos, "list_metadata": {"after": None}}
+                )
+            ),
+            **kw,
+        ),
+    )
+    uno = entidad.Entidad(1, "org_1")
+    monkeypatch.setattr(entidad, "resolver", lambda _: uno)
+    monkeypatch.setattr(fallos_personal, "get_settings", lambda: cfg)
+    monkeypatch.setattr(fallos_personal, "get_organizacion_id", lambda: "org_1")
+    monkeypatch.setattr(fallos_personal, "get_engine", lambda _: lab)
+    monkeypatch.setattr(personal, "get_settings", lambda: cfg)
+    monkeypatch.setattr(auth, "get_engine", lambda _: lab)
+    monkeypatch.setattr(auth, "_revocadas", {})
+    u = Usuario("user_1", "sid-nueva", "org_1", "", "", ("CAJERO",), ())
+    anterior = Usuario("user_1", "sid-anterior", "org_1", "", "", ("CAJERO",), ())
+    inicio = int(time.time())
+    monkeypatch.setattr(
+        personal,
+        "_token",
+        lambda _: {
+            "sub": "user_1",
+            "sid": "sid-nueva",
+            "org_id": "org_1",
+            "client_id": "cliente",
+            "auth_time": inicio,
+        },
+    )
+    for numero in (1, 2):
+        with entidad.en_entidad(entidad.Entidad(numero)), lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+    with entidad.en_entidad(uno), en_traza("ingreso-1069"):
+        assert acceso.registrar_ingreso(anterior)
+        with lab.begin() as c:
+            c.exec_driver_sql(
+                "UPDATE Organizacion.Usuarios SET IngresoPersonalUTC=DATEADD(hour,-1,SYSUTCDATETIME())"
+            )
+        with control.bloqueo_del_callback() as aviso:
+            assert personal.verificar(u, "sellada") is (fallos == 2)
+        with lab.connect() as c:
+            auditados = [
+                tuple(f)
+                for f in c.exec_driver_sql("""
+                SELECT IDRegistro,JSON_VALUE(Cambios,'$.bloqueo') FROM Auditoria.vw_Bitacora
+                WHERE IdCorrelacion='ingreso-1069' AND Hash IS NOT NULL ORDER BY AuditoriaID
+            """)
+            ]
+        if fallos == 2:
+            assert aviso.hasta is None
+            assert auditados == [("7", "false")] * 2
+            assert acceso.registrar_ingreso(u)
+            return
+        assert aviso.hasta is not None and aviso.hasta > ahora + timedelta(minutes=29)
+        assert auditados == [("7", "false"), ("7", "false"), ("7", "true")]
+        assert not acceso.registrar_ingreso(u)
+        assert not acceso.vigente(anterior, inicio)
+        # La sesión abierta antes también queda cerrada, con su motivo.
+        auth._recordar_cierre(anterior.id_sesion)
+        assert auth.motivo_revocacion(anterior.id_sesion) == "SESION_REVOCADA"
+        auth._recordar_cierre("sid-ajena")
+        assert auth.motivo_revocacion("sid-ajena") is None
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert acceso.vigente(u, inicio)
+
+
+def test_reintentos_y_concurrencia_no_duplican_fallos(lab):
+    """La tarea y el ingreso pueden contar a la vez el mismo evento."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    salida = Barrier(4)
+
+    def contar(evento, *, revertir=False, esperar=False):
+        with entidad.en_entidad(entidad.Entidad(1)), lab.connect() as c:
+            if esperar:
+                salida.wait(timeout=30)
+            with c.begin() as tx:
+                contado = acceso.procesar(c, evento, "user_1", True)
+                if revertir:
+                    tx.rollback()
+            return contado
+
+    def estado():
+        with entidad.en_entidad(entidad.Entidad(1)), lab.connect() as c:
+            return tuple(
+                c.exec_driver_sql("""
+                SELECT ISNULL(IntentosFallidos,0),
+                    CASE WHEN BloqueoPersonalHasta IS NULL THEN 0 ELSE 1 END,
+                    (SELECT COUNT(*) FROM Seguridad.EventoPersonal)
+                FROM Organizacion.Usuarios
+            """).one()
+            )
+
+    # Una transacción revertida no cuenta y su reintento cuenta una vez.
+    assert contar("event_a", revertir=True)
+    assert estado() == (0, 0, 0)
+    assert contar("event_a")
+    assert not contar("event_a")
+    assert estado() == (1, 0, 1)
+    with ThreadPoolExecutor(4) as hilos:
+        simultaneos = list(
+            hilos.map(lambda _: contar("event_b", esperar=True), range(4))
+        )
+    assert sorted(simultaneos) == [False, False, False, True]
+    assert estado() == (2, 0, 2)
+    assert contar("event_c")
+    assert estado() == (3, 1, 3)
+    # Releer la ventana con la cuenta bloqueada tampoco suma.
+    assert not any(contar(e) for e in ("event_a", "event_b", "event_c"))
+    assert estado() == (3, 1, 3)
+
+
+@pytest.mark.parametrize("caso", ["vinculado", "invitado", "bloqueado"])
+def test_cambio_de_roles_aprobado_por_entidad(lab, monkeypatch, caso):
+    """Solicitud, decisión y sincronización de un cambio que solo trae roles."""
+    from datetime import date, datetime
+
+    from fastapi import HTTPException
+
+    from app.core.security.auth import ROLES
+    from app.modules.aprobaciones.congelacion import congelar
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.auth import aprobacion_roles, directorio, service
+    from app.modules.auth.politica_roles import PoliticaRoles
+
+    desde, hasta = datetime(2026, 1, 2, 3, 4, 5, 123456), datetime(2099, 1, 1)
+    with lab.begin() as c:
+        for e in (1, 2):
+            c.execute(text("EXEC sys.sp_set_session_context N'IdEntidad',:e"), {"e": e})
+            if e == 1:
+                c.exec_driver_sql("""
+                    ALTER TABLE Organizacion.Usuarios ADD NombreUsuario varchar(60),
+                      Nombres varchar(60),Apellidos varchar(60);
+                    CREATE TABLE Seguridad.SolicitudAprobacion(
+                      IdEntidad smallint NOT NULL,IdSolicitud bigint NOT NULL,
+                      IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                      CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                      TipoObjetivo varchar(40),IdObjetivo varchar(60),HashContenido binary(32),
+                      Estado varchar(20),Contenido nvarchar(max),SolicitadoPor varchar(64),
+                      ResueltoPor varchar(64),IdInternoSolicitante int,IdInternoResolutor int,
+                      IdEncargo bigint,PRIMARY KEY(IdEntidad,IdSolicitud));
+                    CREATE TABLE Seguridad.AprobacionAplicada(
+                      IdEntidad smallint NOT NULL,IdSolicitud bigint NOT NULL,
+                      IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                      CodigoTransaccion varchar(20),HashContenido binary(32),
+                      PRIMARY KEY(IdEntidad,IdSolicitud));
+                """)
+                c.exec_driver_sql("""
+                    ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad
+                      ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.SolicitudAprobacion,
+                      ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.SolicitudAprobacion,
+                      ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.AprobacionAplicada,
+                      ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.AprobacionAplicada;
+                """)
+            c.execute(
+                text("""UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO',AgenciaID=1,
+                    Email='x@example.test',VigenteDesdeUTC=:d,VigenteHastaUTC=:h,
+                    Estado=:estado,KeyUsuario=:llave WHERE UsuarioID=7"""),
+                {
+                    "d": desde,
+                    "h": hasta,
+                    "estado": "Invitado" if caso == "invitado" else "Activo",
+                    "llave": None if caso == "invitado" else "user_1",
+                },
+            )
+
+    actores = {
+        s: Actor(
+            s,
+            "org_A",
+            None,
+            n,
+            ("ADMIN",),
+            frozenset({directorio.PERMISO, "seg:directorio:aprobar"}),
+            (),
+        )
+        for s, n in (("maker", 10), ("checker", 11))
+    }
+    aplicadas = []
+    for destino, nombre, valor in (
+        (directorio, "get_engine", lambda _: lab),
+        (directorio, "get_organizacion_id", lambda: "org_A"),
+        (service, "get_organizacion_id", lambda: "org_A"),
+        (directorio.identidad, "vigente", lambda s, _: actores[s]),
+        (directorio, "jornada_abierta_de_usuario", lambda *_, **__: False),
+        (directorio.segregacion, "validar_asignacion", lambda *_: None),
+        (directorio.agencias_repository, "asignaciones", lambda *_: ["001"]),
+        (directorio.audit, "registrar_en_transaccion", lambda *_: None),
+        (service, "bloquear_corte_caja", lambda _: None),
+        (service, "impedir_edicion_durante_recuperacion", lambda *_, **__: None),
+        (service, "_validar_ultimo_admin", lambda *_: None),
+        (service, "_resolver_sin_vinculo", lambda *_: None),
+        (service, "_aplicar_rol_en_workos", lambda *a: aplicadas.append(a[1:3])),
+        (
+            directorio.politica_roles,
+            "vigente",
+            lambda: PoliticaRoles(
+                niveles=dict.fromkeys(ROLES, 1), privilegiados=set(), incompatibles=[]
+            ),
+        ),
+    ):
+        monkeypatch.setattr(destino, nombre, valor)
+    cambio = {"accion": "Cambio", "usuario": 7, "roles": ["ASESOR"]}
+    objetivo = directorio.Movimiento.model_validate(cambio).objetivo()
+    manejador = directorio.Directorio()
+    insertar = text("""
+        INSERT Seguridad.SolicitudAprobacion VALUES(CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad')),
+          :id,'org_A',:codigo,:tipo,'7',:hash,:estado,:contenido,'maker','checker',10,11,NULL)
+    """)
+
+    def leer(e):
+        with entidad.en_entidad(entidad.Entidad(e)), lab.connect() as c:
+            return tuple(
+                c.execute(
+                    text("""SELECT RolesWorkOS,VigenteDesdeUTC,VigenteHastaUTC,
+                        IIF(CortePersonalUTC IS NULL,0,1) FROM Organizacion.Usuarios
+                        WHERE UsuarioID=7""")
+                ).one()
+            )
+
+    # Una solicitud pendiente de la entidad 2 no interfiere con la 1, y la propia sí
+    with entidad.en_entidad(entidad.Entidad(2)), lab.begin() as c:
+        c.execute(
+            insertar,
+            {
+                "id": 1,
+                "codigo": "SEG-ADMIN-ROL",
+                "tipo": aprobacion_roles.TIPO,
+                "hash": b"x",
+                "estado": "Pendiente",
+                "contenido": "{}",
+            },
+        )
+        with pytest.raises(HTTPException, match="SOLICITUD_YA_PENDIENTE"):
+            manejador.preparar(c, objetivo, cambio, date.today())
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            plan = manejador.preparar(c, objetivo, cambio, date.today())
+            congelado = congelar(
+                {
+                    "cambio": plan.contenido,
+                    "antes": plan.antes,
+                    "despues": plan.despues,
+                    "version": plan.version,
+                }
+            )
+            datos = {
+                "id": 20,
+                "codigo": directorio.CODIGO,
+                "tipo": "Directorio",
+                "hash": congelado.huella,
+                "estado": "Pendiente",
+                "contenido": congelado.texto,
+            }
+            c.execute(insertar, datos)
+        # Pendiente: la sincronización no aplica nada
+        assert not directorio._sincronizar(20)
+        assert leer(1) == ("CAJERO", desde, hasta, 0) and aplicadas == []
+        with lab.begin() as c:
+            manejador.aplicar(c, objetivo, plan.contenido, "maker", 20)
+            c.exec_driver_sql(
+                "UPDATE Seguridad.SolicitudAprobacion SET Estado='Ejecutada' WHERE IdSolicitud=20"
+            )
+            c.execute(
+                text("""INSERT Seguridad.AprobacionAplicada
+                    VALUES(1,20,'org_A','SEG-DIRECTORIO',:hash)"""),
+                {"hash": congelado.huella},
+            )
+        assert leer(1) == ("CAJERO", desde, hasta, 0) and aplicadas == []
+        if caso == "bloqueado":
+            # El corte urgente posterior a la decisión invalida el cambio aprobado
+            with lab.begin() as c:
+                c.exec_driver_sql(
+                    "UPDATE Organizacion.Usuarios SET Estado='Bloqueado' WHERE UsuarioID=7"
+                )
+            with pytest.raises(HTTPException, match="SOLICITUD_DESACTUALIZADA"):
+                directorio._sincronizar(20)
+            assert leer(1)[:3] == ("CAJERO", desde, hasta) and aplicadas == []
+            return
+        assert directorio._sincronizar(20)
+        assert not directorio._sincronizar(20)
+    assert aplicadas == [("user_1" if caso == "vinculado" else None, ("ASESOR",))]
+    assert leer(1) == ("ASESOR", desde, hasta, 1)
+    assert leer(2) == ("CAJERO", desde, hasta, 0)

@@ -35,6 +35,8 @@ def test_toda_ruta_de_un_modulo_no_base_lo_comprueba():
         partes = getattr(dependiente and dependiente.call, "__module__", "").split(".")
         if partes[:2] != ["app", "modules"] or partes[2] == "plataforma":
             continue
+        if partes[2] == "verificacion":
+            continue  # pública y común: no es un módulo que se contrate
         # La carpeta auth (login y usuarios) es del módulo base "seguridad"
         modulo = modulos.POR_CODIGO["seguridad" if partes[2] == "auth" else partes[2]]
         if modulo.base:

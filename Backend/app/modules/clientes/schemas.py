@@ -119,6 +119,10 @@ class TipoDocumentoIdentidad(CamelModel):
     accion_al_vencer: Literal["Avisar", "Suspender"]
     activo: bool
     version: str
+    admite_vigencia: bool = False
+    vigente: bool = True
+    vigencia_desde: date | None = None
+    vigencia_hasta: date | None = None
 
 
 MotivoDocumento = Annotated[
@@ -170,6 +174,8 @@ class TipoDocumentoEscritura(CamelModel):
     permite_principal: bool
     accion_al_vencer: Literal["Avisar", "Suspender"]
     activo: bool
+    vigencia_desde: date | None = None
+    vigencia_hasta: date | None = None
     motivo: MotivoDocumento
     version: VersionDocumento | None = None
 
@@ -773,6 +779,13 @@ class ClienteBusqueda(CamelModel):
     estado: EstadoCliente | None = None
     id_agencia_registro: CodigoAgencia | None = None
     tipo_cliente: TipoCliente | None = None
+    # PAR-I09: número de cliente o de cuenta que tenía en una entidad absorbida.
+    numero_anterior: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)
+        ]
+        | None
+    ) = None
     page: int = Field(default=1, ge=1, le=10000)
     page_size: int = Field(default=20, ge=1, le=100)
     sort: OrdenCliente | None = None
@@ -791,6 +804,7 @@ class ClienteBusqueda(CamelModel):
             self.email,
             self.estado,
             self.id_agencia_registro,
+            self.numero_anterior,
         )
         return any(f is not None for f in filtros)
 

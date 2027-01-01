@@ -1,5 +1,7 @@
 """Directorio simulado por entidad. Solo se consumen decisiones firmes de la cola."""
 
+import logging
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from typing import Any, Literal, Self
@@ -13,7 +15,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Row, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
@@ -22,17 +24,26 @@ from app.core.database.db import get_engine
 from app.core.database.entidad import id_actual
 from app.core.security import audit
 from app.core.security.auth import Rol, Usuario, codigo_agencia, normalizar_roles
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
+from app.core.trazabilidad import en_traza_vigente, log_evento, trace_id
 from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.congelacion import verificar
-from app.modules.aprobaciones.registro import DIRECTORIO, Objetivo, Operacion, Plan
+from app.modules.aprobaciones.registro import (
+    DIRECTORIO,
+    TIPO_DIRECTORIO,
+    Objetivo,
+    Operacion,
+    Plan,
+)
 from app.modules.aprobaciones.servicio import Servicio
 from app.modules.auth import (
     acceso_personal,
     agencias,
     agencias_repository,
     aprobacion_alta,
+    aprobacion_roles,
     politica_roles,
     repository,
     service,
@@ -82,7 +93,52 @@ class Movimiento(BaseModel):
         clave = (
             aprobacion_alta.objetivo(self.alta).id if self.alta else str(self.usuario)
         )
-        return Objetivo("Directorio", clave, None)
+        return Objetivo(TIPO_DIRECTORIO, clave, None)
+
+
+_VIGENCIA = frozenset({"desde", "hasta", "soporte"})
+
+
+def _conservar_vigencia(
+    contenido: dict[str, Any], antes: dict[str, Any]
+) -> dict[str, Any]:
+    """Un cambio que solo trae roles lleva a la decisión la vigencia actual.
+
+    Con cualquiera de los tres campos, la vigencia enviada reemplaza a la anterior.
+    """
+    if contenido["accion"] != "Cambio" or _VIGENCIA & contenido.keys():
+        return contenido
+    return {**contenido, **{campo: antes[campo] for campo in _VIGENCIA}}
+
+
+def _validar_solicitud(conn: Connection, m: Movimiento, antes: dict[str, Any]) -> None:
+    if m.accion == "Baja":
+        # Retirar el acceso no espera por solicitudes de roles ni por la política.
+        return
+    # Sin política, la decisión quedaría aprobada y sin poder aplicarse.
+    politica_roles.vigente()
+    destino = m.objetivo().id
+    if m.alta:
+        service.impedir_solicitud_duplicada(conn, aprobacion_alta.TIPO, destino)
+        return
+    service.impedir_solicitud_duplicada(conn, aprobacion_roles.TIPO, destino)
+    roles = m.roles or []
+    if "ADMIN" in roles and "ADMIN" not in antes["roles"]:
+        raise problema(
+            422,
+            "ADMIN_POR_SEPARADO",
+            "Solicite el rol Administrador desde el cambio de roles del usuario.",
+        )
+    if len(roles) > 1 and not service._cargar(conn, int(destino))["KeyUsuario"]:
+        raise _sin_vinculo()
+
+
+def _sin_vinculo() -> HTTPException:
+    return problema(
+        409,
+        "USUARIO_PENDIENTE_DE_VINCULO",
+        "El usuario debe aceptar su invitación antes de recibir varios roles.",
+    )
 
 
 def _independiente(objetivo: Objetivo, actor: int) -> None:
@@ -92,7 +148,21 @@ def _independiente(objetivo: Objetivo, actor: int) -> None:
         )
 
 
-def _finalizar(conn: Connection, usuario: int, solicitud: int, accion: str) -> None:
+@dataclass(frozen=True)
+class _Autoria:
+    """Quién ejecuta el movimiento y quiénes lo decidieron (UsuarioID)."""
+
+    solicitante: int | None
+    aprobador: int | None
+    # KeyUsuario de quien ejecuta: `sys` en la tarea o quien sincroniza a mano. None: lo
+    # ejecuta el aprobador al decidir
+    ejecutor: str | None = None
+
+
+@en_traza_vigente()
+def _finalizar(
+    conn: Connection, usuario: int, solicitud: int, accion: str, autoria: _Autoria
+) -> None:
     conn.execute(
         text("""
         UPDATE Seguridad.DirectorioPersonal SET UsuarioID=:u,AplicadoUTC=SYSUTCDATETIME()
@@ -107,10 +177,17 @@ def _finalizar(conn: Connection, usuario: int, solicitud: int, accion: str) -> N
             tabla="Organizacion.Usuarios",
             id_registro=str(usuario),
             resultado="Exitoso",
-            usuario=None,
+            usuario=autoria.aprobador if autoria.ejecutor is None else None,
+            sujeto=autoria.ejecutor,
             ip=None,
             descripcion=f"Directorio {accion}, solicitud {solicitud}",
-            cambios={"solicitud": solicitud, "accion": accion},
+            correlacion=trace_id(),
+            cambios={
+                "solicitud": solicitud,
+                "accion": accion,
+                "solicitante": autoria.solicitante,
+                "aprobador": autoria.aprobador,
+            },
         ),
     )
 
@@ -167,6 +244,22 @@ class _AccesoAnterior(BaseModel):
     agencia: str | None
 
 
+def _expiracion(m: Movimiento, antes: dict[str, Any]) -> bool:
+    if not m.hasta or m.hasta > datetime.now(UTC):
+        return False
+    if m.accion == "Cambio":
+        previo = _AccesoAnterior.model_validate(antes)
+        if (
+            previo.estado == "Activo"
+            and m.roles == previo.roles
+            and m.soporte == previo.soporte
+            and m.desde == previo.desde
+            and (previo.hasta is None or m.hasta < previo.hasta)
+        ):
+            return True
+    raise problema(409, "VIGENCIA_AGOTADA", "El periodo solicitado venció.")
+
+
 def _completo(congelado: dict[str, Any]) -> bool:
     """Solo usa la evidencia congelada y verificada, nunca el estado de hoy."""
     antes = congelado.get("antes")
@@ -181,7 +274,13 @@ def _completo(congelado: dict[str, Any]) -> bool:
             _AccesoAnterior.model_validate(antes)
     except ValidationError:
         return False
-    return congelado.get("despues") == _despues(m, antes)
+    esperado = _despues(m, antes)
+    try:
+        if _expiracion(m, antes):
+            esperado["expiracionRetroactiva"] = True
+    except HTTPException:
+        return False
+    return congelado.get("despues") == esperado
 
 
 class Directorio:
@@ -221,10 +320,17 @@ class Directorio:
         if m.alta:
             service.comprobar_alta_disponible(conn, m.alta)
             segregacion.validar_asignacion(conn, (m.alta.rol,))
-        elif m.roles:
-            segregacion.validar_asignacion(conn, m.roles)
         antes, version = self._foto(conn, objetivo)
-        return Plan(contenido, antes, _despues(m, antes), version)
+        contenido = _conservar_vigencia(contenido, antes)
+        m = Movimiento.model_validate(contenido)
+        _validar_solicitud(conn, m, antes)
+        expirar = _expiracion(m, antes)
+        if m.roles and not expirar:
+            segregacion.validar_asignacion(conn, m.roles)
+        despues = _despues(m, antes)
+        if expirar:
+            despues["expiracionRetroactiva"] = True
+        return Plan(contenido, antes, despues, version)
 
     def aplicar(
         self,
@@ -271,12 +377,29 @@ class Directorio:
                 params,
             )
             acceso_personal.evento(conn, m.usuario, "Baja", True)
-            _finalizar(conn, m.usuario, id_solicitud, m.accion)
+            # La baja se ejecuta dentro de la decisión de quien aprueba
+            decision = conn.execute(
+                text("""
+                SELECT IdInternoSolicitante,IdInternoResolutor
+                FROM Seguridad.SolicitudAprobacion WHERE IdEntidad=:e AND IdSolicitud=:s
+            """),
+                params,
+            ).first()
+            _finalizar(
+                conn,
+                m.usuario,
+                id_solicitud,
+                m.accion,
+                _Autoria(
+                    decision.IdInternoSolicitante if decision else None,
+                    decision.IdInternoResolutor if decision else None,
+                ),
+            )
 
 
 OPERACION_DIRECTORIO = Operacion(
     CODIGO,
-    "Directorio",
+    TIPO_DIRECTORIO,
     "seguridad",
     frozenset({"ADMIN"}),
     "seg:directorio:aprobar",
@@ -294,7 +417,43 @@ def _utc(valor: datetime | None) -> datetime | None:
     return valor.astimezone(UTC).replace(tzinfo=None) if valor else None
 
 
-def _sincronizar(solicitud: int) -> bool:
+def _expirar(
+    conn: Connection, usuario: int, solicitud: int, hasta: datetime, autoria: _Autoria
+) -> None:
+    resultado = conn.execute(
+        text("""
+        UPDATE Organizacion.Usuarios SET VigenteHastaUTC=:h
+        WHERE IdEntidad=:e AND UsuarioID=:u AND Estado='Activo'
+          AND :h<=SYSUTCDATETIME()
+          AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>:h)
+          AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<:h)
+        """),
+        {"e": id_actual(), "u": usuario, "h": _utc(hasta)},
+    )
+    if resultado.rowcount != 1:
+        raise problema(409, "VIGENCIA_AGOTADA", "Revise la vigencia.")
+    acceso_personal.evento(conn, usuario, "Cambio", True)
+    _finalizar(conn, usuario, solicitud, "Cambio", autoria)
+
+
+def _solicitud_ejecutada(conn: Connection, solicitud: int) -> Row[Any] | None:
+    return conn.execute(
+        text("""
+        SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
+               s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
+        FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
+        JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
+        JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
+          AND a.IdOrganizacion=s.IdOrganizacion AND a.HashContenido=s.HashContenido
+          AND a.CodigoTransaccion COLLATE Latin1_General_100_BIN2=s.CodigoTransaccion
+        WHERE d.IdEntidad=:e AND d.IdSolicitud=:s AND d.AplicadoUTC IS NULL
+          AND s.Estado='Ejecutada' AND s.CodigoTransaccion='SEG-DIRECTORIO' AND s.IdOrganizacion=:org
+    """),
+        {"e": id_actual(), "s": solicitud, "org": get_organizacion_id()},
+    ).one_or_none()
+
+
+def _sincronizar(solicitud: int, ejecutor: str = SUJETO_SISTEMA) -> bool:
     deshacer: service.Deshacer = []
     try:
         with (
@@ -303,36 +462,26 @@ def _sincronizar(solicitud: int) -> bool:
         ):
             service.bloquear_corte_caja(coop)
             service._serializar_cambios_administrativos(conn)
-            fila = conn.execute(
-                text("""
-                SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
-                       s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
-                FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
-                JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
-                JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
-                  AND a.IdOrganizacion=s.IdOrganizacion AND a.HashContenido=s.HashContenido
-                  AND a.CodigoTransaccion=s.CodigoTransaccion
-                WHERE d.IdEntidad=:e AND d.IdSolicitud=:s AND d.AplicadoUTC IS NULL
-                  AND s.Estado='Ejecutada' AND s.CodigoTransaccion='SEG-DIRECTORIO' AND s.IdOrganizacion=:org
-            """),
-                {"e": id_actual(), "s": solicitud, "org": get_organizacion_id()},
-            ).one_or_none()
+            fila = _solicitud_ejecutada(conn, solicitud)
             if not fila:
                 return False
+            autoria = _Autoria(
+                fila.IdInternoSolicitante, fila.IdInternoResolutor, ejecutor
+            )
             decision = verificar(fila.Contenido, bytes(fila.HashContenido))
             m = Movimiento.model_validate(decision["cambio"], context=ALMACENADO)
             destino = m.objetivo()
-            if (
-                destino.id != fila.IdObjetivo
-                or Directorio().version(conn, destino) != decision["version"]
-            ):
+            if destino.id != fila.IdObjetivo:
+                raise problema(409, "OBJETIVO_INVALIDO", "El destino no coincide.")
+            antes, version = Directorio()._foto(conn, destino)
+            if version != decision["version"]:
                 raise problema(
                     409, "SOLICITUD_DESACTUALIZADA", "Revise el cambio aprobado."
                 )
             if fila.IdEncargo is not None or fila.SolicitadoPor == fila.ResueltoPor:
                 raise problema(
                     403,
-                    "SIN_PERMISO",
+                    "DECISION_NO_DIRECTA",
                     "Se requiere una decisión directa e independiente.",
                 )
             origen = identidad.vigente(fila.SolicitadoPor, get_organizacion_id())
@@ -358,7 +507,13 @@ def _sincronizar(solicitud: int) -> bool:
                 id_interno=origen.id_interno,
             )
             politica = politica_roles.vigente()
-            if m.hasta and m.hasta <= datetime.now(UTC):
+            expirar = _expiracion(m, antes)
+            marcada = isinstance(decision.get("despues"), dict) and (
+                decision["despues"].get("expiracionRetroactiva") is True
+            )
+            if expirar != marcada or (
+                expirar and (decision.get("antes") != antes or not _completo(decision))
+            ):
                 raise problema(409, "VIGENCIA_AGOTADA", "El periodo solicitado venció.")
             if m.alta:
                 alta = m.alta
@@ -380,30 +535,45 @@ def _sincronizar(solicitud: int) -> bool:
             elif m.usuario and m.roles:
                 usuario = m.usuario
                 actual = service._cargar(conn, usuario, bloquear=True)
-                service.impedir_edicion_durante_recuperacion(conn, usuario)
-                if (
-                    actual["Estado"] != "Activo"
-                    or not actual["KeyUsuario"]
-                    or jornada_abierta_de_usuario(coop, usuario, bloquear=False)
-                ):
+                anteriores = service._roles(actual)
+                service.impedir_edicion_durante_recuperacion(
+                    conn, usuario, quita_roles=set(m.roles) < set(anteriores)
+                )
+                if jornada_abierta_de_usuario(coop, usuario, bloquear=False):
                     raise problema(
-                        409, "CAMBIO_NO_DISPONIBLE", "Revise el estado y la jornada."
+                        409, "CAMBIO_NO_DISPONIBLE", "Cierre primero la jornada."
                     )
+                # Expirar no asigna roles ni agencias. Una asignación incoherente no
+                # debe impedir el retiro del acceso. El nivel del actor sí se exige.
                 politica.requiere_aprobacion(
-                    actor.roles, service._roles(actual), m.roles
+                    actor.roles, anteriores, () if expirar else m.roles
                 )
-                segregacion.validar_asignacion(conn, m.roles)
-                agencias.validar_matriz(
-                    m.roles,
-                    agencias_repository.asignaciones(conn, usuario),
-                    codigo_agencia(actual["AgenciaID"]),
-                )
-                if "ADMIN" not in m.roles:
+                if not expirar:
+                    segregacion.validar_asignacion(conn, m.roles)
+                    agencias.validar_matriz(
+                        m.roles,
+                        agencias_repository.asignaciones(conn, usuario),
+                        codigo_agencia(actual["AgenciaID"]),
+                    )
+                if expirar or "ADMIN" not in m.roles:
                     service._validar_ultimo_admin(conn, actual)
-                repository.actualizar_rol(conn, usuario, ",".join(m.roles))
-                service._aplicar_rol_en_workos(
-                    actual, actual["KeyUsuario"], tuple(m.roles), actor, deshacer, None
+                if expirar and m.hasta is not None:
+                    _expirar(conn, usuario, solicitud, m.hasta, autoria)
+                    return True
+                # Invitado: sin aceptar se reemplaza la invitación, que lleva un solo
+                # rol; si ya aceptó y no ha ingresado, se actualiza su membresía.
+                key = actual["KeyUsuario"] or service._resolver_sin_vinculo(
+                    conn, actual
                 )
+                if not key and len(m.roles) > 1:
+                    raise _sin_vinculo()
+                if "ADMIN" in anteriores:
+                    service._exigir_administrador_en_proveedor(key, tuple(m.roles))
+                repository.actualizar_rol(conn, usuario, ",".join(m.roles))
+                if key or set(m.roles) != set(anteriores):
+                    service._aplicar_rol_en_workos(
+                        actual, key, tuple(m.roles), actor, deshacer
+                    )
             else:
                 return False
             conn.execute(
@@ -420,27 +590,167 @@ def _sincronizar(solicitud: int) -> bool:
                 },
             )
             acceso_personal.evento(conn, usuario, m.accion, m.accion == "Cambio")
-            _finalizar(conn, usuario, solicitud, m.accion)
+            _finalizar(conn, usuario, solicitud, m.accion, autoria)
             return True
     except Exception:
         service._deshacer(deshacer)
         raise
 
 
-def sincronizar() -> Conteo:
+_logger = logging.getLogger(__name__)
+# La decisión congelada no puede aplicarse aunque cambie el entorno. No se reintenta.
+_DEFINITIVOS = {
+    "OBJETIVO_INVALIDO",
+    "AUTOGESTION_NO_PERMITIDA",
+    "VIGENCIA_AGOTADA",
+    "SOLICITUD_DESACTUALIZADA",
+    "CONTENIDO_ALTERADO",
+    "DECISION_NO_DIRECTA",
+    "USUARIO_NO_ENCONTRADO",
+}
+# Causas que se corrigen o son temporales. Se vuelven a intentar.
+_MOTIVOS = _DEFINITIVOS | {
+    "WORKOS_NO_DISPONIBLE",
+    "WORKOS_RECHAZO",
+    "ORGANIZACION_NO_AUTORIZADA",
+    "SOLICITUD_NO_ENCONTRADA",
+    "ASIGNACIONES_CAJA_OCUPADAS",
+    "USUARIOS_OCUPADOS",
+    "POLITICA_ROLES_NO_CONFIGURADA",
+    "ROLES_DESINCRONIZADOS",
+    "ROLES_INCOMPATIBLES",
+    "NIVEL_INSUFICIENTE",
+    "PERMISOS_INCOMPATIBLES",
+    "SEGREGACION_NO_DISPONIBLE",
+    "SEGREGACION_NO_CONFIGURADA",
+    "ASIGNACIONES_INVALIDAS",
+    "PRINCIPAL_NO_ASIGNADA",
+    "MULTIAGENCIA_NO_PERMITIDA",
+    "ULTIMO_ADMIN",
+    "SIN_PERMISO",
+    "ACTOR_NO_ACTIVO",
+    "USUARIO_EN_CONCILIACION",
+    "IDENTIDAD_NO_DISPONIBLE",
+    "CAMBIO_NO_DISPONIBLE",
+    "IDENTIDAD_EXISTENTE",
+    "USUARIO_PENDIENTE_DE_VINCULO",
+    "USUARIO_WORKOS_SIN_MEMBRESIA",
+    "VINCULO_EN_CONFLICTO",
+    "INVITACION_SIN_ROL",
+}
+
+
+def _motivo(exc: Exception) -> str:
+    if isinstance(exc, HTTPException):
+        codigo = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+        if isinstance(codigo, str) and codigo in _MOTIVOS:
+            return codigo
+        return "OPERACION_RECHAZADA"
+    return "ERROR_SQL" if isinstance(exc, SQLAlchemyError) else "DATOS_INVALIDOS"
+
+
+def _fallo(
+    motivo: str,
+    solicitud: int | None,
+    cantidad: int = 1,
+    *,
+    revocacion: bool = False,
+    ejecutor: str = SUJETO_SISTEMA,
+) -> None:
+    campos = {
+        "motivo": motivo,
+        "solicitud": solicitud,
+        "cantidad": cantidad,
+        "definitivo": motivo in _DEFINITIVOS,
+    }
+    log_evento(
+        _logger,
+        "SEG_DIRECTORIO",
+        nivel=logging.ERROR,
+        entidad=id_actual(),
+        resultado="Fallido",
+        **campos,
+    )
+    # La transacción del movimiento ya terminó. El fallo debe sobrevivir al rollback.
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="SEG_DIRECTORIO",
+            tabla="Seguridad.DirectorioPersonal"
+            if not revocacion
+            else "Seguridad.EventoPersonal",
+            id_registro=str(solicitud) if solicitud is not None else None,
+            resultado="Fallido",
+            usuario=None,
+            sujeto=ejecutor,
+            ip=None,
+            descripcion=motivo,
+            cambios={**campos, "entidad": id_actual()},
+            correlacion=trace_id(),
+        )
+    )
+
+
+def _pendientes() -> list[int]:
+    """Excluye los rechazos definitivos ya auditados. AplicadoUTC sigue en NULL.
+
+    La bitácora encadenada es la constancia. Si no se pudo escribir, se reintenta.
+    """
     with get_engine("seguridad").connect() as conn:
-        ids = conn.scalars(
-            text("""
-            SELECT IdSolicitud FROM Seguridad.DirectorioPersonal WHERE IdEntidad=:e AND AplicadoUTC IS NULL
-            ORDER BY IdSolicitud
+        return list(
+            conn.scalars(
+                text("""
+            SELECT d.IdSolicitud FROM Seguridad.DirectorioPersonal d
+            WHERE d.IdEntidad=:e AND d.AplicadoUTC IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM Auditoria.vw_Bitacora a
+                WHERE a.TipoObjetivo='Seguridad.DirectorioPersonal'
+                  AND a.IdObjetivo=CONVERT(varchar(100),d.IdSolicitud)
+                  AND a.CodigoEvento='SEG_DIRECTORIO' AND a.Resultado='Fallido'
+                  AND JSON_VALUE(a.Cambios,'$.definitivo')='true'
+                  AND JSON_VALUE(a.Cambios,'$.entidad')=CONVERT(varchar(6),d.IdEntidad))
+            ORDER BY d.IdSolicitud
         """),
-            {"e": id_actual()},
-        ).all()
+                {"e": id_actual()},
+            ).all()
+        )
+
+
+@en_traza_vigente()
+def sincronizar(ejecutor: str = SUJETO_SISTEMA) -> Conteo:
+    """`ejecutor`: KeyUsuario de quien la lanza a mano; la tarea actúa como `sys`."""
+    try:
+        ids = _pendientes()
+    except Exception:
+        _fallo("LECTURA_FALLIDA", None, ejecutor=ejecutor)
+        raise
     conteo = Conteo(procesados=len(ids))
     for solicitud in ids:
         try:
-            conteo.modificados += int(_sincronizar(solicitud))
-        except (HTTPException, SQLAlchemyError, ValueError):
+            aplicado = _sincronizar(solicitud, ejecutor)
+        except (HTTPException, SQLAlchemyError, ValueError) as exc:
             conteo.errores += 1
-    conteo.errores += acceso_personal.despachar()
+            _fallo(_motivo(exc), solicitud, ejecutor=ejecutor)
+        except Exception:
+            _fallo("SINCRONIZACION_FALLIDA", solicitud, ejecutor=ejecutor)
+            raise
+        else:
+            if aplicado:
+                conteo.modificados += 1
+                log_evento(
+                    _logger,
+                    "SEG_DIRECTORIO",
+                    entidad=id_actual(),
+                    solicitud=solicitud,
+                    resultado="Exitoso",
+                )
+    try:
+        pendientes = acceso_personal.despachar()
+    except Exception:
+        _fallo("DESPACHO_FALLIDO", None, revocacion=True, ejecutor=ejecutor)
+        raise
+    if pendientes:
+        _fallo(
+            "REVOCACION_PENDIENTE", None, pendientes, revocacion=True, ejecutor=ejecutor
+        )
+        conteo.errores += pendientes
     return conteo

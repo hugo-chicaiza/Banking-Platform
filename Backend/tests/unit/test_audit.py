@@ -1,4 +1,4 @@
-"""Auditoría (F-04) y su uso en las escrituras de tarjetas."""
+"""Auditoría (F-04) y su uso en las operaciones de tarjetas."""
 
 import logging
 from types import SimpleNamespace
@@ -169,7 +169,9 @@ def test_emision_rechazada_se_audita_sin_id(monkeypatch, eventos_auditados):
     assert evento.descripcion.endswith("CUENTA_NO_ENCONTRADA")
 
 
-def test_lecturas_no_se_auditan(monkeypatch, eventos_auditados):
+def test_lectura_de_tarjeta_audita_actor_y_recurso_sin_copiar_datos(
+    monkeypatch, eventos_auditados
+):
     c = _cliente(monkeypatch)
     monkeypatch.setattr(repository, "obtener_tarjeta", lambda _c, _i, **_k: FILA)
     try:
@@ -177,4 +179,13 @@ def test_lecturas_no_se_auditan(monkeypatch, eventos_auditados):
     finally:
         app.dependency_overrides.clear()
 
-    assert eventos_auditados == []
+    (evento,) = eventos_auditados
+    assert evento.accion == "TAR_CONSULTADO"
+    assert evento.tabla == "Tarjeta.Tarjeta"
+    assert evento.id_registro == "301"
+    assert evento.usuario == ID_AUDITORIA
+    assert evento.resultado == "Exitoso"
+    assert evento.descripcion == "GET /api/v1/tarjetas/{idTarjeta}"
+    assert evento.cambios is None
+    for campo in ("token_tarjeta", "numero_enmascarado", "nombre_tarjeta"):
+        assert FILA[campo] not in repr(evento)

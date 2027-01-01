@@ -1,5 +1,70 @@
 # SEG-I04 · Preparación de publicación del backend
 
+### #1069 · Consumo de eventos
+
+El backend consulta `GET https://api.workos.com/events` en `SEG_INACTIVAR_PERSONAL`. Para QA, verificar primero la clave con lectura de Events, el cliente del entorno y la asociación exacta organización-entidad. Usar `WORKOS_EVENTOS_PERSONAL=true` solo en el entorno verificado. No configurar un webhook ni enviar intentos desde el navegador.
+
+La tarea recorre hasta 30 páginas de 100 elementos en la ventana de 30 minutos. Relee con deduplicación por entidad y evento. Una ejecución parcial requiere revisar los conteos de `SEG_EVENTOS_PERSONAL` con la traza de tarea. Los límites de fecha usan UTC con sufijo `Z`. Las páginas siguientes envían solo el cursor, porque [Events API](https://workos.com/docs/reference/events/list) no admite `after` con `range_start`. No extrapolar el umbral a intentos sin atribución, interrupciones mayores que la ventana ni accesos anteriores al procesamiento.
+
+Ante `TAREA_PARCIAL`, buscar en el log técnico con el Trace ID de la ejecución:
+
+| Evento | Campo | Lectura |
+| --- | --- | --- |
+| `SEG_INACTIVAR_PERSONAL` | `errores_eventos`, `errores_revocaciones`, `errores_avisos` | Etapa que falló |
+| `SEG_EVENTOS_PERSONAL` | `causa=WORKOS_HTTP_<estado>` | Respuesta de WorkOS. Con 401 revisar la clave y con 403 el permiso `events:read` |
+| `SEG_EVENTOS_PERSONAL` | `causa=CONFIGURACION_INCOMPLETA` o `ENTIDAD_NO_COINCIDE` | Clave o cliente ausentes, o entidad distinta de la organización |
+| `SEG_EVENTOS_PERSONAL` | `descartes=CLIENTE_AUSENTE:n` o `CLIENTE_DISTINTO:n` | Eventos sin `context.client_id` o de otro cliente. No se cuentan |
+| `SEG_EVENTOS_PERSONAL` | `descartes=ORGANIZACION_NO_ACREDITADA:n` | Titular sin una membresía única y anterior al intento |
+
+En QA, registrar hora UTC y contador inicial de una cuenta de prueba sin sesiones de terceros. Verificar que cada evento válido incrementa una sola vez, que el umbral aprobado bloquea, que una repetición no suma y que la otra entidad permanece intacta. Confirmar por separado la revocación, el aviso y la denegación del siguiente ingreso. No conservar JSON del proveedor en evidencias compartidas.
+
+### #1069 · Tiempo hasta el bloqueo
+
+Una cuenta bloqueada se rechaza en la petición siguiente a la confirmación en SQL: cada petición con sesión consulta estado, bloqueo, corte, baja, vigencia y desuso, sin caché. Lo que tarda es conocer los fallos, que ocurren en AuthKit.
+
+| Momento | Quién lo detecta | Demora |
+| --- | --- | --- |
+| Bloqueo o inactivación desde Usuarios, baja aprobada | La misma transacción | Petición siguiente |
+| El titular completa el ingreso con fallos sin procesar | El callback, antes de crear la cookie | La de publicación del evento en WorkOS |
+| Fallos sin un ingreso posterior, con otra sesión abierta | `SEG_INACTIVAR_PERSONAL` | Hasta 60 s más lo que dure el ciclo completo de tareas |
+
+El callback lee como máximo diez páginas de la ventana de 30 minutos, con 3 s por petición, y solo abre SQL si hay fallos del titular. Si WorkOS no responde decide con lo ya registrado y deja `SEG_EVENTOS_INGRESO` con su `causa`. Requiere `WORKOS_EVENTOS_PERSONAL=true`.
+
+**Limitación por publicación tardía.** [Events API](https://workos.com/docs/reference/events/list) no documenta cuánto tarda en publicar un evento ni lo garantiza. Un fallo que aún no está publicado cuando el titular completa el ingreso no se puede contar en ese momento. El ingreso se acepta, fija `IngresoPersonalUTC` y la tarea registra después ese fallo como `Intento`, sin sumarlo ni bloquear, porque es anterior al ingreso. Un evento publicado más de 30 minutos después queda fuera de la ventana y no se registra. Medir en QA la diferencia entre `OrigenUTC` y `CreadoUTC` de `Seguridad.EventoPersonal`, que incluye la espera de la tarea. Una decisión síncrona exigiría evaluar [AuthKit Actions](https://workos.com/docs/authkit/actions).
+
+**Reintentos.** Cada evento cuenta una vez por entidad. La fila del titular se bloquea antes de buscar el evento y la clave de `EventoPersonal` es entidad y evento, así que la tarea y el ingreso pueden leer el mismo fallo a la vez. Una transacción revertida no deja conteo. Lo comprueba `test_reintentos_y_concurrencia_no_duplican_fallos`.
+
+La organización de cada intento se resuelve una vez por proceso durante la ventana. Antes se repetía en cada pasada y entidad.
+
+El planificador espera 60 s después de que terminan todas las tareas, así que el período crece con la más lenta. Para medirlo, en SeguridadDB y solo lectura, por entidad:
+
+```sql
+DECLARE @entidad smallint = 1; -- repetir por entidad activa
+EXEC sys.sp_set_session_context N'IdEntidad', @entidad;
+WITH e AS (
+  SELECT Codigo, InicioUTC, DATEDIFF(second, InicioUTC, FinUTC) AS Duracion,
+         DATEDIFF(second, LAG(InicioUTC) OVER (PARTITION BY Codigo ORDER BY InicioUTC), InicioUTC) AS Periodo
+  FROM Sistema.TareaEjecucion
+  WHERE IdEntidad = @entidad AND InicioUTC > DATEADD(hour, -24, SYSUTCDATETIME()))
+SELECT Codigo, COUNT(*) AS Ejecuciones, AVG(Periodo) AS PeriodoMedio, MAX(Periodo) AS PeriodoMaximo,
+       AVG(Duracion) AS DuracionMedia, MAX(Duracion) AS DuracionMaxima
+FROM e GROUP BY Codigo ORDER BY MAX(Duracion) DESC;
+```
+
+En la bitácora, cada fallo de ingreso lleva la persona en `IdObjetivo` y `bloqueo` en `Cambios`, que es `true` en el intento que bloqueó.
+
+### #1070 · Autoría en la bitácora del Directorio
+
+`SEG_DIRECTORIO` identifica a quien ejecuta. `Cambios` añade `solicitante` y `aprobador`, con su UsuarioID.
+
+| Ejecución | Actor |
+| --- | --- |
+| `SEG_DIRECTORIO_PERSONAL` | Usuario `sys` |
+| `POST /usuarios/directorio/sincronizar` | Quien la lanza |
+| Baja, dentro de la aprobación | Quien aprueba |
+
+Los fallos llevan el mismo actor y la referencia de la solicitud. Los registros anteriores no se modifican, porque la bitácora está encadenada: su autoría se consulta en `Seguridad.SolicitudAprobacion` con el número de solicitud.
+
 ## 1. Bloqueos y vigencias · #1069
 
 La línea base ya aplicada comienza con `Backend/migrations/seguridad/202612281002_seg_i04_acceso.up.sql` en SeguridadDB. Requiere el esquema multientidad vigente, contexto migration_database confirmado, RLS activo en producción, sesiones E1-07 y catálogo de tareas. Confirmar FILTER y BLOCK en las tablas propias y las organizaciones activas. No cambiar las identidades SQL. Respaldar antes del corte y conservar cortes, eventos y revocaciones en cualquier reversión.
@@ -32,7 +97,7 @@ Todas las rutas administrativas requieren ADMIN, sesión válida, origen permiti
 | Resolver SEG-DIRECTORIO en la cola | seg:directorio:aprobar |
 | POST /api/v1/usuarios/directorio/sincronizar | seg:directorio:sincronizar |
 
-Alta usa UsuarioCreate y su rol inicial. Cambio reemplaza la lista de roles y la vigencia. Soporte exige desde y hasta con zona. Baja solo recibe accion y usuario. Una persona distinta aprueba. La baja corta el acceso en la misma transacción de aprobación y encola la revocación remota. Antes de aprobar revisar jornadas, solicitudes en curso y disponibilidad de otro administrador. Altas y cambios se sincronizan tras verificar el contenido, su versión, el comprobante y los permisos. El laboratorio SQL invoca el escritor E8-02 de develop y comprueba el hash, la solicitud y la acción Baja en Auditoria.vw_Bitacora. También ejecuta la sincronización y comprueba el rechazo 401 de la sesión anterior con la autenticación externa simulada.
+Alta usa UsuarioCreate y su rol inicial. Cambio reemplaza la lista de roles y, si se envía, la vigencia; sin desde, hasta ni soporte la conserva. PUT /api/v1/usuarios/{idUsuario}/roles nunca escribe roles: crea la solicitud que corresponde (ver [contrato](seg-i04-frontend.md#cambio-de-roles)). Soporte exige desde y hasta con zona. Baja solo recibe accion y usuario. Una persona distinta aprueba. La baja corta el acceso en la misma transacción de aprobación y encola la revocación remota. Antes de aprobar revisar jornadas, solicitudes en curso y disponibilidad de otro administrador. Altas y cambios se sincronizan tras verificar el contenido, su versión, el comprobante y los permisos. El laboratorio SQL invoca el escritor E8-02 de develop y comprueba el hash, la solicitud y la acción Baja en Auditoria.vw_Bitacora. También ejecuta la sincronización y comprueba el rechazo 401 de la sesión anterior con la autenticación externa simulada.
 
 ### Revisión de autorización #1070
 
@@ -50,8 +115,10 @@ Sobre 1002 y 1003, sin repetirlas, aplicar en una ventana de mantenimiento con l
 
 El acceso de personal deniega inmediatamente una cuenta bloqueada, fuera de vigencia o sin uso. El contador es transaccional y deduplica por entidad y evento. El corte local protege también durante un fallo de revocación remota. La tarea existente procesa las revocaciones pendientes.
 
-- [Events de WorkOS](https://workos.com/docs/events) permite leer los fallos desde un servidor autenticado. El ejemplo de contraseña no garantiza organización. El adaptador interno `fallos_personal.contabilizar` requiere cliente en context, organización de la entidad y user_id exacto vinculado. Rechaza fechas futuras y eventos con más de 30 minutos. No usar correo, IP, dispositivo, una única membresía actual o proximidad temporal como prueba. No exponer este adaptador a peticiones del navegador.
-- Antes de conectar una fuente real, verificar que entrega esas claves por intento. Para Events API resolver primero la entidad, confirmar la transacción antes de avanzar el cursor y medir descartes sin datos personales. Una entrega por webhook firmado también necesita esas claves y deduplicación. Si faltan, hace falta una correlación de intento emitida y confirmada por el proveedor. Una acción posterior al éxito no observa cada error previo. [Radar](https://workos.com/docs/authkit/radar) aporta protección contra fuerza bruta, sin demostrar el umbral exacto por entidad. No se activa consumidor ni se modifica AuthKit.
+- [Events de WorkOS](https://workos.com/docs/events) requiere lectura de eventos y de membresías por usuario. Consultar sin filtrar por organización. Si falta `data.organization_id`, comprobar una sola membresía activa del titular, sin otras filas ni páginas, creada y actualizada a más tardar al producirse el intento. Una consulta actual no reconstruye membresías eliminadas. Confirmar por separado la conservación del historial en WorkOS. Sin `user_id`, con datos contradictorios o ante ambigüedad, omitir la atribución. Confirmar el cliente de entorno, el registro de la entidad y la vinculación local exacta antes de contar.
+- En QA partir de un titular activo con uno o dos fallos. Completar el acceso en AuthKit y el callback local. Comprobar cero intentos, ausencia de bloqueo, ingreso actualizado y sesión registrada. Releer la ventana y confirmar que un fallo anterior no vuelve a incrementar el contador. Un evento `authentication.mfa_succeeded` aislado, un callback rechazado o una renovación no restablecen el contador.
+- Antes de conectar una fuente real, verificar que entrega esas claves por intento. Para Events API resolver primero la entidad, confirmar la transacción antes de avanzar el cursor y medir descartes sin datos personales. Una entrega por webhook firmado también necesita esas claves y deduplicación. Si faltan, hace falta una correlación de intento emitida y confirmada por el proveedor. Una acción posterior al éxito no observa cada error previo. [Radar](https://workos.com/docs/authkit/radar) aporta protección contra fuerza bruta, sin demostrar el umbral exacto por entidad. La activación se configura por entorno sin modificar AuthKit.
+- SEG_EVENTOS_PROVEEDOR (#2185) lee de la misma API solo los cambios de factor o de clave y los accesos que Radar marca como riesgosos, los deja en la bitácora y los avisa a la persona. No lee los `*_failed`: comparte con `fallos_personal` la clave de EventoPersonal y un fallo guardado por otra vía dejaría de contar para el bloqueo. No cierra sesiones, porque estos eventos no traen organización. La persona se ubica por su user_id exacto en cada entidad. Aplicar `seguridad/202612301800_seg_eventos_proveedor.up.sql` antes del backend. La tarea nace inactiva y se puede ejecutar a mano en QA. Radar debe estar habilitado en el tenant.
 - NOT #2284 se integró en 88df4157. Aplicar sus migraciones 202612281200 y 202612281202 antes de 2100 y 2101. Se conservan los eventos con Avisado=0 hasta confirmar el encolado. La tarea usa Aviso, encolar y despachar, con clave estable por entidad y evento. Avisado señala encolado durable. La entrega por canal independiente requiere evidencia de NOT. No se copian módulos del PR ni se crean colas paralelas.
 
 ### Trazabilidad de los criterios originales
@@ -63,7 +130,7 @@ Matriz de evidencia interna basada en #1069 y los issues SEG-L3. Los códigos K 
 | ASVS 5.0 6.3.1 · PCI DSS 8.3.4 · PCI-CPL 6.4.b/c · K-ACC-01/02 y K-TAR-43 | seg_i04_sql_lab prueba tercer fallo, umbral dos por entidad, duración, evidencia posterior al corte y reversión sin auditoría. test_politicas_personal cubre límites y atribución | Eventos reales inequívocos y permiso operativo |
 | ASVS 7.4.2/7.4.5 y 8.3.2 · K-ACC-36/47 · #2180 | Corte local, invalidación de sesiones, baja y revalidación del operador. test_sesion_requisitos y laboratorio SQL | Revalidación universal de permisos fuera del alcance de este flujo |
 | ASVS 7.1.1, 7.3.1/2 y 8.2.4 · PCI DSS 8.2.8 · PCI-CPL 6.3.a · K-ACC-33/34/48 y K-TAR-40 · #2179 | Inactividad hasta 15 minutos, duración hasta 12 horas desde autenticación y validación por petición. test_cierre_por_actividad | Riesgo contextual general de SEG-L3 |
-| ASVS 6.3.5/7 · K-ACC-16 | test_avisos_personal verifica el contrato y la conservación de pendientes | Entrega independiente y origen de eventos de factores |
+| ASVS 6.3.5/7 · K-ACC-16 | SEG_EVENTOS_PROVEEDOR y AUD_EVALUAR_ALERTAS. test_eventos_proveedor, test_avisos_personal y test_eventos_avisos_sql | Prueba con el tenant, activación de la tarea y entrega por canal real |
 | PCI DSS 8.2.7 · K-TAR-39 | test_limites_de_politica_y_soporte y bitácora del directorio | Verificar vigilancia operativa del soporte |
 | ASVS 8.4.2 y 7.5.3 · K-ACC-48 y K-TAR-119 · #2182 y #2186 | Operador distinto, autorización actual, autenticación reciente del titular, auditoría y sesión firmada | Evaluación del dispositivo y factor ligado a cada operación de la lista SEG-L3. #1068 sigue separado |
 

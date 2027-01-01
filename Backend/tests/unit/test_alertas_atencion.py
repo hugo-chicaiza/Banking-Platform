@@ -8,11 +8,13 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
 from app.core.security import operador
 from app.modules.notificaciones import alertas_negocio as alertas
 from app.modules.notificaciones import eventos, service
+from app.modules.notificaciones.alertas_atencion import ReasignarEntrada
 from app.modules.organizacion import organigrama
 from tests.unit import test_alertas_negocio as base
 from tests.unit.test_alertas_negocio import (
@@ -132,6 +134,10 @@ def test_queda_auditada_sin_el_comentario(api, motor):
     _ok(_pedir(api, SUYA, "atender", comentario="Texto libre"))
     (evento,) = _auditados(motor)
     assert (evento["idObjetivo"], evento["correlacion"]) == ("1", "traza-849")
+    # El relevo busca el usuario interno con el sujeto
+    assert (evento["sujeto"], evento["resultado"]) == ("user_prueba", "Exitoso")
+    assert evento["codigo"] == "NOT_ALERTA_NEGOCIO_ACTUALIZADA"
+    assert evento["tablaAfectada"] == "Notificaciones.AlertaNegocio"
     assert evento["cambios"]["antes"]["Estado"] == "Pendiente"
     assert evento["cambios"]["despues"]["Estado"] == "Atendida"
     assert "Texto libre" not in json.dumps(evento, ensure_ascii=False)
@@ -203,6 +209,21 @@ def test_un_campo_de_mas_no_se_acepta(api, motor):
     _entrar(CAJERO, "CAJERO")
     assert _pedir(api, SUYA, "tomar", estado="Atendida").status_code in (400, 422)
     assert _estado(motor, SUYA)[0] == "Pendiente"
+
+
+@pytest.mark.parametrize("version", ["1", 1.0, True])
+def test_la_version_es_un_entero(api, motor, version):
+    _entrar(CAJERO, "CAJERO")
+    assert _pedir(api, SUYA, "tomar", version=version).status_code == 400
+    assert _estado(motor, SUYA)[0] == "Pendiente"
+
+
+@pytest.mark.parametrize("campo", ["idUsuarioResponsable", "idCargoResponsable"])
+@pytest.mark.parametrize("valor", ["1", 1.0, True])
+def test_el_responsable_es_un_entero(campo, valor):
+    with pytest.raises(ValidationError):
+        ReasignarEntrada.model_validate({"version": 1, campo: valor})
+    assert ReasignarEntrada.model_validate({"version": 1, campo: 1})
 
 
 def test_con_una_version_vieja_responde_409(api, motor):

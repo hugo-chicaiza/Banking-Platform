@@ -18,7 +18,9 @@ Requisitos previos, comprobados antes de escribir (menos la fase 3):
 - La entidad 2, si ya existe, es la sintética de este comando (nombre y RUC).
 
 Registra la entidad 2 si falta, la siembra desde la 1 (`plataforma.semillas`) y deja en
-cada una 20 socios con pasaporte ficticio, una cuenta y tres movimientos con su asiento.
+cada una 20 socios con pasaporte ficticio, una cuenta y tres movimientos con su asiento,
+y al primer socio un crédito desembolsado. El de la entidad 2 lleva fecha de un día ya
+terminado, que queda como el siguiente por cerrar, para que la cartera lo pueda cortar.
 Identificaciones y números de cuenta coinciden entre ambas: una consulta sin filtro
 devuelve la fila de la otra. Es repetible. Al final concilia saldos y asientos con los
 movimientos; la custodia de caja no se concilia: no hay jornada ni movimiento de caja.
@@ -32,12 +34,22 @@ import argparse
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from secrets import token_hex
 
 from fastapi import HTTPException
-from sqlalchemy import Connection, case, column, func, insert, select, table, update
+from sqlalchemy import (
+    Connection,
+    case,
+    column,
+    func,
+    insert,
+    select,
+    table,
+    text,
+    update,
+)
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.expression import TableClause
 
@@ -48,9 +60,15 @@ from app.modules.clientes import repository as clientes_repo
 from app.modules.clientes import service as clientes_service
 from app.modules.clientes.schemas import ClienteCreate, DireccionCreate, RiesgoCreate
 from app.modules.contabilidad import apertura
+from app.modules.contabilidad import cierre_diario_repository as cierres
 from app.modules.contabilidad import repository as contabilidad_repo
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
+from app.modules.creditos import configuracion as creditos_configuracion
+from app.modules.creditos import desembolso
+from app.modules.creditos import repository as creditos_repo
+from app.modules.creditos import service as creditos_service
+from app.modules.creditos.schemas import Simulacion, SimulacionRequest
 from app.modules.cuentas import service as cuentas_service
 from app.modules.cuentas.schemas import CuentaPendienteCreate
 from app.modules.parametros import general
@@ -263,7 +281,7 @@ def verificar_destino(
                 )
 
 
-def verificar_politicas() -> None:
+def verificar_politicas(entidad_b: int = ENTIDAD_B) -> None:
     """Cada tabla propia de las dos bases con FILTER y BLOCK, todas las políticas
     activas y, de hecho, sin ver filas ajenas desde la segunda entidad (login exento)."""
     sondas = {"cooperativa": _AGENCIA, "seguridad": _USUARIOS}
@@ -283,9 +301,9 @@ def verificar_politicas() -> None:
                 f"Aislamiento incompleto en {base} (ver scripts.verificar_aislamiento): "
                 f"{'; '.join(fallos[:5])}"
             )
-        with en_entidad(Entidad(ENTIDAD_B)), motor.connect() as conn:
+        with en_entidad(Entidad(entidad_b)), motor.connect() as conn:
             visibles = conn.execute(
-                total.where(sonda.c.IdEntidad != ENTIDAD_B)
+                total.where(sonda.c.IdEntidad != entidad_b)
             ).scalar_one()
         if not propias or visibles:
             raise ErrorDatos(
@@ -306,43 +324,43 @@ def verificar_migracion() -> None:
         raise ErrorDatos("Falta la migración 202612281000 en CooperativaDB.")
 
 
-def verificar_entidad_b() -> None:
-    """Una entidad 2 que no sea la sintética no se toca."""
+def verificar_entidad_b(entidad_b: int = ENTIDAD_B) -> None:
+    """Comprueba en las dos bases que el destino está libre o es el sintético."""
     consultas: tuple[tuple[DbName, TableClause, tuple[str, str]], ...] = (
         ("seguridad", _REGISTRO, ("Nombre", "RUC")),
         ("cooperativa", _PERFIL, ("RazonSocial", "RUC")),
     )
-    with en_entidad(Entidad(ENTIDAD_B)):
+    with en_entidad(Entidad(entidad_b)):
         for base, tabla, (nombre, ruc) in consultas:
             with get_engine(base).connect() as conn:
                 fila = conn.execute(
                     select(tabla.c[nombre], tabla.c[ruc]).where(
-                        tabla.c.IdEntidad == ENTIDAD_B
+                        tabla.c.IdEntidad == entidad_b
                     )
                 ).first()
             if fila is not None and tuple(fila) != (NOMBRE_B, RUC_B):
                 raise ErrorDatos(
-                    f"Negado: la entidad {ENTIDAD_B} de {base} no es la sintética."
+                    f"Negado: la entidad {entidad_b} de {base} no es la sintética."
                 )
 
 
-def verificar_requisitos() -> int:
+def verificar_requisitos(entidad_b: int = ENTIDAD_B) -> int:
     """Todo antes de la primera escritura. Devuelve el usuario `sys`."""
-    verificar_politicas()
+    verificar_politicas(entidad_b)
     verificar_migracion()
-    verificar_entidad_b()
+    verificar_entidad_b(entidad_b)
     return actor_sistema()
 
 
-def registrar_entidad_b() -> None:
+def registrar_entidad_b(entidad_b: int = ENTIDAD_B) -> None:
     """Solo en el registro: el perfil de CooperativaDB lo crea la siembra."""
-    propia = _REGISTRO.c.IdEntidad == ENTIDAD_B
+    propia = _REGISTRO.c.IdEntidad == entidad_b
     with get_engine("seguridad").begin() as conn:
         estado = conn.execute(select(_REGISTRO.c.Estado).where(propia)).first()
         if estado is None:
             conn.execute(
                 insert(_REGISTRO).values(
-                    IdEntidad=ENTIDAD_B, Nombre=NOMBRE_B, RUC=RUC_B, Estado="A"
+                    IdEntidad=entidad_b, Nombre=NOMBRE_B, RUC=RUC_B, Estado="A"
                 )
             )
         elif estado[0] != "A":
@@ -584,6 +602,56 @@ def asegurar_contabilidad(conn: Connection, id_entidad: int) -> None:
             )
 
 
+def _insertar_transaccion(
+    conn: Connection,
+    movimiento: Movimiento,
+    catalogo: contabilidad_ventanilla.ConfiguracionCanal,
+    id_cuenta: int,
+    lugar: tuple[str, str],
+    actor: int,
+    ahora: datetime,
+    id_fecha: int,
+) -> int:
+    """La fila de la operación, numerada y con su clave. `lugar` es agencia y país."""
+    if not bloquear_numeracion(conn):
+        raise ErrorDatos("No se pudo reservar el consecutivo.")
+    numero = numerar_transaccion(conn, ahora, catalogo.prefijo, catalogo.procesamiento)
+    sistema = catalogo_operacion.id_canal(conn, "SIS")
+    id_tx = transacciones_repo.insertar_transaccion(
+        conn,
+        {
+            "numero_comprobante": numero.numero_comprobante,
+            "secuencial": numero.secuencial,
+            "registro_unico": token_hex(6).upper(),
+            "numero_autorizacion": numero.numero_autorizacion,
+            "mti": "0200",
+            "codigo_procesamiento": numero.codigo_procesamiento,
+            "stan": numero.stan,
+            "rrn": numero.rrn,
+            "tipo_operacion": "Normal",
+            "tipo_transaccion": movimiento.tipo,
+            "id_cuenta": id_cuenta,
+            "id_cuenta_destino": None,
+            "id_canal": sistema,
+            "id_agencia": lugar[0],
+            "id_jornada": None,
+            "id_relacionada": None,
+            "monto": movimiento.monto,
+            "codigo_pais": lugar[1],
+            "fecha_hora": ahora,
+            "codigo_respuesta": "00",
+            "ip": None,
+            "estado": "Completada",
+            "creado_por": actor,
+            "id_fecha_contable": id_fecha,
+        },
+    )
+    transacciones_repo.vincular_clave(conn, id_tx, movimiento.clave)
+    if movimiento.naturaleza == "C":
+        cuentas_service.activar_si_corresponde(conn, id_cuenta, movimiento.monto, actor)
+    return id_tx
+
+
 def registrar_movimiento(
     conn: Connection,
     movimiento: Movimiento,
@@ -610,48 +678,6 @@ def registrar_movimiento(
         )
         ahora = ahora_ecuador()
         id_fecha = resolver_id_fecha_contable(conn, ahora)
-
-        def registrar() -> tuple[int, int]:
-            if not bloquear_numeracion(conn):
-                raise ErrorDatos("No se pudo reservar el consecutivo.")
-            numero = numerar_transaccion(
-                conn, ahora, catalogo.prefijo, catalogo.procesamiento
-            )
-            id_tx = transacciones_repo.insertar_transaccion(
-                conn,
-                {
-                    "numero_comprobante": numero.numero_comprobante,
-                    "secuencial": numero.secuencial,
-                    "registro_unico": token_hex(6).upper(),
-                    "numero_autorizacion": numero.numero_autorizacion,
-                    "mti": "0200",
-                    "codigo_procesamiento": numero.codigo_procesamiento,
-                    "stan": numero.stan,
-                    "rrn": numero.rrn,
-                    "tipo_operacion": "Normal",
-                    "tipo_transaccion": movimiento.tipo,
-                    "id_cuenta": id_cuenta,
-                    "id_cuenta_destino": None,
-                    "id_canal": sistema,
-                    "id_agencia": id_agencia,
-                    "id_jornada": None,
-                    "id_relacionada": None,
-                    "monto": movimiento.monto,
-                    "codigo_pais": pais,
-                    "fecha_hora": ahora,
-                    "codigo_respuesta": "00",
-                    "ip": None,
-                    "estado": "Completada",
-                    "creado_por": actor,
-                    "id_fecha_contable": id_fecha,
-                },
-            )
-            transacciones_repo.vincular_clave(conn, id_tx, movimiento.clave)
-            if movimiento.naturaleza == "C":
-                cuentas_service.activar_si_corresponde(
-                    conn, id_cuenta, movimiento.monto, actor
-                )
-            return id_tx, id_fecha
 
         def contabilizar(datos: DatosAsiento) -> int:
             operacion = (
@@ -686,12 +712,286 @@ def registrar_movimiento(
                 cobros=None,
                 comision=Decimal(0),
                 contabilizar=contabilizar,
-                registrar=registrar,
+                registrar=lambda: (
+                    _insertar_transaccion(
+                        conn,
+                        movimiento,
+                        catalogo,
+                        id_cuenta,
+                        (id_agencia, pais),
+                        actor,
+                        ahora,
+                        id_fecha,
+                    ),
+                    id_fecha,
+                ),
                 registrar_efectivo=lambda *_: None,
                 finalizar=lambda _: None,
             ),
         )
     return True
+
+
+_NUEVA_SITUACION = text("""
+    SET NOCOUNT ON;
+    INSERT Credito.SituacionFinanciera(
+        IdCliente,RelacionLaboral,AntiguedadLaboralMeses,IngresoMensual,GastoMensual,
+        RegistradoPor,VigenteHasta
+    ) VALUES(:cliente,'DEPENDIENTE',24,2000,500,:actor,:hasta);
+    SELECT CONVERT(bigint,SCOPE_IDENTITY());
+""")
+# Nace aprobada: la evaluación, los niveles y las firmas no son lo que se ensaya
+_NUEVA_SOLICITUD = text("""
+    SET NOCOUNT ON;
+    INSERT Credito.CreditoSolicitud(
+        NumeroSolicitud,IdCliente,IdTipoCredito,IdProducto,IdSubProducto,IdAgencia,IdCanal,
+        IdSituacion,Monto,PlazoMeses,SistemaAmortizacion,TasaNominalAnual,CuotaReferencial,
+        TotalIntereses,TotalSeguros,TotalImpuestos,CapacidadPago,Estado,ConsienteConsultaBuro,
+        DeclaraLicitudFondos,FechaSolicitud,FechaResolucion,TipoRevision,CreadoPor,
+        IdFechaContable,IdCuentaDestino,InicioVigenciaAprobacion
+    ) VALUES(
+        :numero,:cliente,:tipo,:producto,:subproducto,:agencia,:canal,
+        :situacion,:monto,:plazo,:sistema,:tasa,:cuota,
+        :intereses,:seguros,:impuestos,1500,'APROBADA',0,
+        1,:fecha,:instante,'Automatica',:actor,
+        :id_fecha,:cuenta,:fecha
+    );
+    SELECT CONVERT(bigint,SCOPE_IDENTITY());
+""")
+
+
+def _plan_de_credito(
+    conn: Connection, id_entidad: int, fecha: date, agencia: str
+) -> tuple[int, int, int, Decimal, Simulacion, str]:
+    """(subproducto, producto, tipo, monto, plan, sistema) del primer subproducto con el
+    que la copia permite simular y repartir la cartera."""
+    candidatos = conn.execute(
+        text("""
+            SELECT s.IdSubProducto,p.IdProducto,p.IdTipoCredito
+            FROM ProductosFinancieros.SubProducto s
+            JOIN ProductosFinancieros.Producto p ON p.IdProducto=s.IdProducto
+            WHERE s.IdEntidad=:e AND s.Estado='A' AND s.EstadoSubProducto='Activo'
+              AND p.Estado='A' AND p.EstadoProducto='Activo'
+              AND p.TipoProducto='Credito' AND p.IdTipoCredito IS NOT NULL
+            ORDER BY s.CodigoSubProducto
+        """),
+        {"e": id_entidad},
+    ).all()
+    motivos: set[str] = set()
+    for subproducto, producto, tipo in candidatos:
+        tasas = creditos_repo.tasas_vigentes(conn, tipo, fecha, producto, subproducto)
+        for tasa in tasas:
+            monto = max(Decimal(tasa["monto_minimo"] or 0), Decimal("1000.00"))
+            if tasa["monto_maximo"] is not None:
+                monto = min(monto, Decimal(tasa["monto_maximo"]))
+            plazo = min(
+                max(tasa.get("plazo_minimo_meses") or 1, 12),
+                tasa["plazo_maximo_meses"],
+            )
+            for sistema in ("FRANCES", "ALEMAN"):
+                try:
+                    plan = creditos_service.simular(
+                        conn,
+                        SimulacionRequest.model_validate(
+                            {
+                                "idTipoCredito": tipo,
+                                "idSubProducto": subproducto,
+                                "monto": monto,
+                                "plazoMeses": plazo,
+                                "sistemaAmortizacion": sistema,
+                            }
+                        ),
+                        hoy=fecha,
+                        agencia=agencia,
+                    )
+                    desembolso.capital_por_bandas(conn, subproducto, fecha, plan)
+                except HTTPException as exc:
+                    motivos.add(str(exc.detail["code"]))  # pyright: ignore[reportArgumentType]
+                    continue
+                return subproducto, producto, tipo, monto, plan, sistema
+    raise ErrorDatos(
+        f"La entidad {id_entidad} no puede desembolsar un crédito "
+        f"({', '.join(sorted(motivos)) or 'sin subproducto o tasa de crédito'})."
+    )
+
+
+def _dia_ya_terminado(conn: Connection, vigente: date, actor: int) -> tuple[int, date]:
+    """Un día contable anterior al vigente, dejando cerrado el que lo precede: así es
+    el siguiente que toca cerrar. No el último del mes, que además cierra el mes."""
+
+    def anterior(fecha: date) -> tuple[int, date]:
+        fila = cierres.ultimo_dia_contable_antes(conn, fecha)
+        if fila is None:
+            raise ErrorDatos("El calendario no tiene días contables anteriores.")
+        return fila["id_fecha_contable"], fila["fecha"]
+
+    siguiente = vigente
+    id_fecha, fecha = anterior(siguiente)
+    while siguiente.month != fecha.month:
+        siguiente = fecha
+        id_fecha, fecha = anterior(siguiente)
+    if cierres.ultimo_cerrado(conn) is None:
+        conn.execute(
+            text("""
+                INSERT Contabilidad.CierreDiario(
+                    IdFechaContable,Estado,IniciadoPor,FechaCierre,CerradoPor
+                ) VALUES(:id,'CERRADO',:actor,SYSUTCDATETIME(),:actor)
+            """),
+            {"id": anterior(fecha)[0], "actor": actor},
+        )
+    return id_fecha, fecha
+
+
+def asegurar_credito(conn: Connection, id_entidad: int, actor: int) -> None:
+    """Un crédito desembolsado en la cuenta del primer socio, con su transacción, plan,
+    cuotas y asiento reales. Todo o nada; repetible."""
+    with conn.begin():
+        socio = clientes_repo.obtener_cliente_por_identificacion(
+            conn, identificacion(1)
+        )
+        if socio is None:
+            raise ErrorDatos(f"La entidad {id_entidad} no tiene socios sintéticos.")
+        cliente = int(socio["id_cliente"])
+        if conn.execute(
+            text(
+                "SELECT 1 FROM Credito.Credito "
+                "WHERE IdEntidad=:e AND IdCliente=:cliente"
+            ),
+            {"e": id_entidad, "cliente": cliente},
+        ).first():
+            return
+        cuenta = conn.execute(
+            select(_CUENTA.c.IdCuenta)
+            .where(_CUENTA.c.IdEntidad == id_entidad, _CUENTA.c.IdCliente == cliente)
+            .order_by(_CUENTA.c.IdCuenta)
+        ).scalar_one()
+        agencia, _, pais = _agencia(conn, id_entidad)
+        ahora = ahora_ecuador()
+        id_fecha = resolver_id_fecha_contable(conn, ahora)
+        calendario = contabilidad_repo.obtener_por_id(conn, id_fecha)
+        if calendario is None:
+            raise ErrorDatos("Falta la fecha contable de hoy.")
+        fecha = calendario["fecha"]
+        # En A los cierres son los de la copia: su crédito va en el día en curso
+        if id_entidad != ENTIDAD_A:
+            id_fecha, fecha = _dia_ya_terminado(conn, fecha, actor)
+        # La semilla de bandas nace por confirmar; solo en esta base desechable
+        if not creditos_configuracion.vigente(
+            conn, "bandas", 0, fecha, solo_confirmadas=True
+        ):
+            conn.execute(
+                text(
+                    "UPDATE Credito.Configuracion SET PorConfirmar=0 "
+                    "WHERE IdEntidad=:e AND Clase='bandas'"
+                ),
+                {"e": id_entidad},
+            )
+        subproducto, producto, tipo, monto, plan, sistema = _plan_de_credito(
+            conn, id_entidad, fecha, agencia
+        )
+        situacion = conn.execute(
+            _NUEVA_SITUACION,
+            {"cliente": cliente, "actor": actor, "hasta": fecha + timedelta(days=365)},
+        ).scalar_one()
+        solicitud = int(
+            conn.execute(
+                _NUEVA_SOLICITUD,
+                {
+                    "numero": f"SINT-{cliente}",
+                    "cliente": cliente,
+                    "tipo": tipo,
+                    "producto": producto,
+                    "subproducto": subproducto,
+                    "agencia": agencia,
+                    "canal": catalogo_operacion.id_canal(conn, "VENT"),
+                    "situacion": situacion,
+                    "monto": monto,
+                    "plazo": len(plan.plan),
+                    "sistema": sistema,
+                    "tasa": plan.tasa_nominal_anual,
+                    "cuota": plan.cuota_referencial,
+                    "intereses": plan.total_intereses,
+                    "seguros": plan.total_seguros,
+                    "impuestos": plan.total_impuestos,
+                    "fecha": fecha,
+                    "instante": ahora,
+                    "actor": actor,
+                    "id_fecha": id_fecha,
+                    "cuenta": cuenta,
+                },
+            ).scalar_one()
+        )
+        movimiento = Movimiento(
+            f"sintcred:e{id_entidad}:{cliente}", "Desembolso_Credito", "C", monto
+        )
+        canal = catalogo_operacion.id_canal(conn, "SIS")
+        catalogo = contabilidad_ventanilla.configuracion_canal(
+            conn, movimiento.tipo, canal, "SIS", sin_jornada=True
+        )
+        destino = conn.execute(
+            select(_CUENTA.c.IdSubProducto).where(_CUENTA.c.IdCuenta == cuenta)
+        ).scalar_one()
+        id_tx = nucleo.registrar_operacion(
+            conn,
+            movimiento.tipo,
+            canal,
+            cuenta,
+            monto,
+            nucleo.ContextoRegistro(
+                deps=None,
+                agencia=agencia,
+                naturaleza=movimiento.naturaleza,
+                cobros=None,
+                comision=Decimal(0),
+                contabilizar=lambda datos: desembolso.contabilizar_desembolso(
+                    conn,
+                    id_transaccion=datos.id_transaccion,
+                    actor=actor,
+                    agencia=agencia,
+                    id_fecha_contable=id_fecha,
+                    instante=ahora,
+                    subproducto_credito=subproducto,
+                    subproducto_destino=destino,
+                    cuenta_solca=None,
+                    impuesto=Decimal(0),
+                    plan=plan,
+                ),
+                registrar=lambda: (
+                    _insertar_transaccion(
+                        conn,
+                        movimiento,
+                        catalogo,
+                        cuenta,
+                        (agencia, pais),
+                        actor,
+                        ahora,
+                        id_fecha,
+                    ),
+                    id_fecha,
+                ),
+                registrar_efectivo=lambda *_: None,
+                finalizar=lambda id_transaccion: id_transaccion,
+            ),
+        )
+        comprobante = conn.execute(
+            text(
+                "SELECT NumeroComprobante FROM Transacciones.Transaccion "
+                "WHERE IdTransaccion=:id"
+            ),
+            {"id": id_tx},
+        ).scalar_one()
+        desembolso.confirmar_desembolso(
+            conn,
+            id_solicitud=solicitud,
+            id_transaccion=id_tx,
+            actor=actor,
+            comprobante=comprobante,
+            instante=ahora,
+            fecha_contable=fecha,
+            neto=monto,
+            impuesto=Decimal(0),
+            plan=plan,
+        )
 
 
 def verificar_saldos(conn: Connection, cuentas: Sequence[int]) -> None:
@@ -817,19 +1117,22 @@ def poblar(id_entidad: int, actor: int, referencia: Resumen | None = None) -> Re
                 nuevos += registrar_movimiento(
                     conn, movimiento, id_cuenta, agencia, actor
                 )
+        asegurar_credito(conn, id_entidad, actor)
         verificar_saldos(conn, cuentas)
         verificar_asientos(conn, id_entidad)
     return Resumen(id_entidad, codigo, numeros, nuevos)
 
 
-def generar(confirmar: Mapping[str, tuple[str, str]]) -> tuple[Resumen, Resumen]:
+def generar(
+    confirmar: Mapping[str, tuple[str, str]], entidad_b: int = ENTIDAD_B
+) -> tuple[Resumen, Resumen]:
     verificar_destino(confirmar)
-    actor = verificar_requisitos()
-    registrar_entidad_b()
-    sembrar(ENTIDAD_B, plantilla=ENTIDAD_A)
+    actor = verificar_requisitos(entidad_b)
+    registrar_entidad_b(entidad_b)
+    sembrar(entidad_b, plantilla=ENTIDAD_A)
     entidades.reiniciar_registro()
     primera = poblar(ENTIDAD_A, actor)
-    return primera, poblar(ENTIDAD_B, actor, primera)
+    return primera, poblar(entidad_b, actor, primera)
 
 
 def main(argv: list[str] | None = None) -> int:

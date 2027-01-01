@@ -29,6 +29,8 @@ from app.modules.atm.schemas import AtmCambioPinRequest
 from app.modules.tarjetas.identificacion import hash_pan
 from tests.tarjetas_hsm import HSM, PAN
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 
 class Conexion:
     def __init__(self, lab, base):
@@ -548,6 +550,7 @@ def test_http_jwt_rs256_real_y_repeticion_revocada(
             "cuentas": [] if restringida else [1],
             "cambioPinRequerido": restringida,
             "pinVersion": lab.sesion.pin_version,
+            "entidad": 1,
         },
         emisor.clave,
         algorithm="RS256",

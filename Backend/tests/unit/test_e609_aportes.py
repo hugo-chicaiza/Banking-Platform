@@ -63,6 +63,7 @@ def cuenta(monkeypatch):
         "IdSubProducto": 9,
     }
     monkeypatch.setattr(repo, "cuenta", Mock(return_value=datos))
+    monkeypatch.setattr(repo, "total_aportes_cliente", lambda *_: datos["Saldo"])
     monkeypatch.setattr(repo, "redencion", Mock(return_value=None))
     monkeypatch.setattr(repo, "retenciones_activas", Mock(return_value=False))
     monkeypatch.setattr(aportes, "fecha_contable", Mock(return_value=FECHA))
@@ -394,6 +395,7 @@ def abono_configurado(conn, monkeypatch):
     )
     monkeypatch.setattr(aportes_pago, "generar_asiento", efectos.asiento)
     monkeypatch.setattr(repo, "registrar_pago", efectos.registrar)
+    monkeypatch.setattr(repo, "redencion", Mock(return_value=None))
     monkeypatch.setattr(aportes_pago.idempotencia, "guardar", efectos.reintento)
     auditoria = RegistroAuditado()
     monkeypatch.setattr(auditoria, "confirmar", efectos.auditar)
@@ -514,6 +516,7 @@ def test_control_anual_calcula_saldos_y_distribucion(conn, monkeypatch):
     )
     monkeypatch.setattr(aportes, "_aplica_tope_anual", Mock(return_value=True))
     monkeypatch.setattr(aportes, "_porcentaje", Mock(return_value=Decimal(5)))
+    monkeypatch.setattr(aportes, "capital_social", Mock(return_value=None))
     monkeypatch.setattr(
         repo,
         "distribucion_anual",

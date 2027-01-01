@@ -185,21 +185,28 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
+    from app.modules.notificaciones.plantillas_service import (
+        OPERACION as plantilla_aviso,
+    )
     from app.modules.notificaciones.reglas_negocio import OPERACION_REGLA_NEGOCIO
     from app.modules.organizacion.aprobacion_encargo import (
         OPERACION as alta_encargo,
     )
     from app.modules.parametros.cancelacion import OPERACION as cancelacion_parametro
     from app.modules.parametros.limites import OPERACION as operacion_limites
+    from app.modules.sistema.absorciones.confirmacion import OPERACION as absorcion
     from app.modules.tarjetas.aprobacion import OPERACION as solicitud_tarjeta
     from app.modules.transacciones.reversos import OPERACION as reverso_transaccion
 
     registro = Registro()
     from app.modules.auth.directorio import OPERACION_DIRECTORIO
+    from app.modules.auth.excepcion_mfa import OPERACION_MFA
 
     registro.agregar(OPERACION_DIRECTORIO)
+    registro.agregar(OPERACION_MFA)
     registro.agregar(operacion_limites)
     registro.agregar(alta_encargo)
+    registro.agregar(plantilla_aviso)
     registro.agregar(rol_administrador())
     registro.agregar(alta_administrador())
     registro.agregar(
@@ -233,6 +240,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_ASIENTO_MANUAL)
     registro.agregar(OPERACION_REVERSO)
     registro.agregar(OPERACION_CIERRE_MENSUAL)
+    registro.agregar(absorcion)
     from app.core.security.exportaciones import OPERACION
 
     registro.agregar(OPERACION)

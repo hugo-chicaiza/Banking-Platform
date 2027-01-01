@@ -15,6 +15,11 @@
 name: Restaurar respaldo de base de datos
 
 on:
+  # AIS-I09.4: el ensayo es un control obligatorio de develop. Corre en todo PR y el filtro
+  # de rutas está en el trabajo «detectar»: un filtro en el disparador dejaría el control
+  # pendiente para siempre en los PR que no tocan el backend
+  pull_request:
+    branches: [develop]
   workflow_dispatch:
     inputs:
       base:
@@ -30,9 +35,9 @@ on:
         type: boolean
         default: false
       modo:
-        description: verificar (SQL Server temporal), azure (base nueva) o ensayo (multientidad, las dos bases)
+        description: verificar, azure (base nueva), ensayo (multientidad) o linea-base (guiones de una base vacía)
         type: choice
-        options: [verificar, azure, ensayo]
+        options: [verificar, azure, ensayo, linea-base]
         default: verificar
       destino:
         description: "Solo modo azure: nombre de la base nueva (p. ej. CooperativaDB_restaurada_20261120)"
@@ -46,7 +51,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: restaurar-bd
+  group: restaurar-bd-${{ github.event.pull_request.number || 'manual' }}
   cancel-in-progress: false
 
 env:
@@ -56,7 +61,7 @@ env:
 jobs:
   restaurar:
     name: Restaurar ${{ inputs.base }} (${{ inputs.modo }})
-    if: inputs.modo != 'ensayo'
+    if: github.event_name == 'workflow_dispatch' && inputs.modo != 'ensayo' && inputs.modo != 'linea-base'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: respaldos
@@ -225,9 +230,40 @@ jobs:
           docker rm -f "$SQL_CONTAINER" >/dev/null 2>&1 || true
           rm -rf entrada conteo.txt
 
+  detectar:
+    name: Detectar cambios del backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      ensayar: ${{ steps.cambios.outputs.ensayar }}
+    steps:
+      - id: cambios
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODO: ${{ inputs.modo }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ensayar=false
+          if [ -z "$PR" ]; then
+            if [ "$MODO" = ensayo ] || [ "$MODO" = linea-base ]; then ensayar=true; fi
+          else
+            rutas=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+            if grep -qE '^(Backend/|\.github/workflows/restaurar-bd\.yml$)' <<<"$rutas"; then ensayar=true; fi
+          fi
+          echo "ensayar=$ensayar" >> "$GITHUB_OUTPUT"
+
   ensayo:
     name: Ensayar multientidad (fases 3 y 4)
-    if: inputs.modo == 'ensayo'
+    needs: detectar
+    # Si la detección falla, el ensayo corre: un control omitido cuenta como aprobado.
+    # Un PR desde otro repositorio no recibe secretos y el ensayo falla
+    if: >-
+      !cancelled() &&
+      (needs.detectar.result != 'success' || needs.detectar.outputs.ensayar == 'true')
     # Fija: ubuntu-latest ya es 26.04; la 24.04 trae el controlador ODBC
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -319,6 +355,7 @@ jobs:
           rm -rf entrada
 
       - name: Ensayar migraciones y fases 3 y 4
+        if: inputs.modo != 'linea-base'
         working-directory: Backend
         env:
           DB_TRUST_SERVER_CERTIFICATE: "yes"
@@ -333,6 +370,30 @@ jobs:
           SQL_CONTAINER: ${{ job.services.sql.id }}
           ENSAYO_MONGO_URI: mongodb://localhost:27017
         run: python -m scripts.ensayo_multientidad
+
+      - name: Generar la línea base
+        if: inputs.modo == 'linea-base'
+        working-directory: Backend
+        env:
+          DB_TRUST_SERVER_CERTIFICATE: "yes"
+          COOPERATIVA_DB_SERVER: localhost
+          COOPERATIVA_DB_NAME: CooperativaDB_desechable
+          COOPERATIVA_DB_USER: sa
+          COOPERATIVA_DB_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+          SEGURIDAD_DB_SERVER: localhost
+          SEGURIDAD_DB_NAME: SeguridadDB_desechable
+          SEGURIDAD_DB_USER: sa
+          SEGURIDAD_DB_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+          SQL_CONTAINER: ${{ job.services.sql.id }}
+        run: python -m scripts.linea_base
+
+      - name: Publicar la línea base
+        if: inputs.modo == 'linea-base' && always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linea-base
+          path: Backend/linea_base/
+          retention-days: 3
 
       - name: Limpiar
         if: always()

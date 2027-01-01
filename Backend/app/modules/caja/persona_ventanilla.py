@@ -15,7 +15,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.caja.schemas import DepositoVentanilla, OperacionVentanilla
-from app.modules.clientes.documentos_identidad import CODIGOS
+from app.modules.clientes.documentos_identidad import CODIGOS, tipo_vigente
 from app.modules.parametros.general import valor
 
 PARAMETRO_ORIGEN_FONDOS = "CAJ_MONTO_ORIGEN_FONDOS"
@@ -135,7 +135,10 @@ def depositante(
         )
     if persona.tipo_documento is None:
         raise RuntimeError("Estado interno incompleto de la operación.")
-    if not _tipo_documento_activo(conn, persona.tipo_documento):
+    if not (
+        _tipo_documento_activo(conn, persona.tipo_documento)
+        and tipo_vigente(conn, persona.tipo_documento, fecha)
+    ):
         raise problema(
             422, "TIPO_DOCUMENTO_NO_VALIDO", "El tipo de documento no es válido."
         )

@@ -77,6 +77,7 @@ class Configuracion:
     minimo_historial: int
     monto_minimo: Decimal
     monto_sin_historial: Decimal
+    cantidad_minima: int
     plazo_horas: int
 
 
@@ -84,6 +85,15 @@ class Configuracion:
 class Perfil:
     cantidad: int
     promedio: Decimal
+    dias_activos: int  # tramos de 24 h, contados desde «ahora», con algún envío
+
+
+@dataclass(frozen=True)
+class Dia:
+    """Lo enviado a terceros en las últimas 24 h y lo que aún espera al cliente."""
+
+    monto: Decimal
+    cantidad: int
 
 
 def evento(estado: str) -> str:
@@ -133,6 +143,7 @@ def configuracion(conn: Connection, fecha: date) -> Configuracion:
         minimo_historial=entero("TRX_INUSUAL_MINIMO_HISTORIAL"),
         monto_minimo=importe("TRX_INUSUAL_MONTO_MINIMO"),
         monto_sin_historial=importe("TRX_INUSUAL_MONTO_SIN_HISTORIAL"),
+        cantidad_minima=entero("TRX_INUSUAL_CANTIDAD_MINIMA"),
         plazo_horas=entero("TRX_INUSUAL_PLAZO_HORAS"),
     )
     if config.ventana_dias < 2:  # el último día no cuenta: no quedaría historial
@@ -157,7 +168,9 @@ def perfil(
     """Transferencias del cliente a terceros, desde todas sus cuentas, sin el último día."""
     fila = conn.execute(
         text("""
-            SELECT COUNT(*) AS Cantidad, AVG(t.Monto) AS Promedio
+            SELECT COUNT(*) AS Cantidad, AVG(t.Monto) AS Promedio,
+                   COUNT(DISTINCT DATEDIFF_BIG(MICROSECOND, CAST(:desde AS datetime2),
+                       t.FechaHoraSistema) / CAST(86400000000 AS bigint)) AS Dias
             FROM Cuentas.Cuenta AS c
             JOIN Transacciones.Transaccion AS t ON t.IdCuenta = c.IdCuenta
             LEFT JOIN Cuentas.Cuenta AS d ON d.IdCuenta = t.IdCuentaDestino
@@ -173,7 +186,7 @@ def perfil(
             "hasta": ahora - _UN_DIA,
         },
     ).one()
-    return Perfil(int(fila.Cantidad), Decimal(fila.Promedio or 0))
+    return Perfil(int(fila.Cantidad), Decimal(fila.Promedio or 0), int(fila.Dias))
 
 
 def _limite(actual: Perfil, config: Configuracion) -> Decimal:
@@ -184,14 +197,23 @@ def _limite(actual: Perfil, config: Configuracion) -> Decimal:
     return limite.quantize(_CENTAVO, ROUND_DOWN)
 
 
-def _acumulado(conn: Connection, id_cliente: int, ahora: datetime) -> Decimal:
+def _limite_cantidad(actual: Perfil, config: Configuracion) -> int:
+    """Envíos a terceros en 24 h que no se consultan al cliente."""
+    limite = Decimal(config.cantidad_minima)
+    if actual.cantidad >= config.minimo_historial:
+        habitual = config.multiplo * actual.cantidad / actual.dias_activos
+        limite = max(habitual, limite)
+    return int(limite)  # trunca: para un conteo entero es el mismo límite
+
+
+def _del_dia(conn: Connection, id_cliente: int, ahora: datetime) -> Dia:
     """Lo enviado a terceros en 24 h y lo que aún espera confirmación. Lo que el cliente ya
     confirmó no cuenta: no se le vuelve a preguntar por ello."""
-    return Decimal(
-        conn.execute(
-            text("""
-            SELECT COALESCE((
-                SELECT SUM(t.Monto)
+    fila = conn.execute(
+        text("""
+            SELECT COALESCE(SUM(e.Monto), 0) AS Monto, COUNT(*) AS Cantidad
+            FROM (
+                SELECT t.Monto
                 FROM Cuentas.Cuenta AS c
                 JOIN Transacciones.Transaccion AS t ON t.IdCuenta = c.IdCuenta
                 LEFT JOIN Cuentas.Cuenta AS d ON d.IdCuenta = t.IdCuentaDestino
@@ -201,14 +223,14 @@ def _acumulado(conn: Connection, id_cliente: int, ahora: datetime) -> Decimal:
                   AND (d.IdCliente IS NULL OR d.IdCliente <> c.IdCliente)
                   AND NOT EXISTS (SELECT 1 FROM Transacciones.OperacionInusual AS o
                                   WHERE o.IdTransaccion = t.IdTransaccion)
-            ), 0) + COALESCE((
-                SELECT SUM(o.Monto) FROM Transacciones.OperacionInusual AS o
+                UNION ALL
+                SELECT o.Monto FROM Transacciones.OperacionInusual AS o
                 WHERE o.IdCliente = :cliente AND o.Estado = 'Pendiente' AND o.Vence > :ahora
-            ), 0)
+            ) AS e
         """),
-            {"cliente": id_cliente, "desde": ahora - _UN_DIA, "ahora": ahora},
-        ).scalar_one()
-    )
+        {"cliente": id_cliente, "desde": ahora - _UN_DIA, "ahora": ahora},
+    ).one()
+    return Dia(Decimal(fila.Monto), int(fila.Cantidad))
 
 
 # --- Retención ---------------------------------------------------------------------
@@ -227,8 +249,11 @@ def retener(conn: Connection, orden: Orden) -> OperacionPendiente | None:
     config = configuracion(conn, fecha)
     actual = perfil(conn, orden.id_cliente, orden.fecha_hora, config.ventana_dias)
     limite = _limite(actual, config)
-    acumulado = orden.monto + _acumulado(conn, orden.id_cliente, orden.fecha_hora)
-    if acumulado <= limite:
+    limite_cantidad = _limite_cantidad(actual, config)
+    dia = _del_dia(conn, orden.id_cliente, orden.fecha_hora)
+    acumulado = orden.monto + dia.monto
+    cantidad_dia = dia.cantidad + 1  # con la orden actual
+    if acumulado <= limite and cantidad_dia <= limite_cantidad:
         return None
 
     id_retencion = retenciones.crear_retencion(
@@ -253,14 +278,16 @@ def retener(conn: Connection, orden: Orden) -> OperacionPendiente | None:
                 IdCliente, IdCuenta, IdCuentaDestino, IdCanal, TipoTransaccion, Monto,
                 ComisionReservada, ClaveIdempotencia, Huella, Contenido, HashContenido,
                 IdCajero, IdJornadaCaja, IdAgencia, IdSolicitud, PerfilCantidad,
-                PerfilPromedio, Limite, Acumulado, Creada, Vence, IdRetencion
+                PerfilPromedio, Limite, Acumulado, CantidadDia, LimiteCantidad,
+                Creada, Vence, IdRetencion
             )
             OUTPUT inserted.IdOperacion
             VALUES (
                 :cliente, :cuenta, :destino, :canal, :tipo, :monto,
                 :comision, :clave, :huella, :contenido, :hash,
                 :cajero, :jornada, :agencia, :solicitud, :cantidad,
-                :promedio, :limite, :acumulado, :creada, :vence, :retencion
+                :promedio, :limite, :acumulado, :cantidad_dia, :limite_cantidad,
+                :creada, :vence, :retencion
             )
         """),
         {
@@ -283,6 +310,8 @@ def retener(conn: Connection, orden: Orden) -> OperacionPendiente | None:
             "promedio": actual.promedio.quantize(_CENTAVO, ROUND_HALF_UP),
             "limite": limite,
             "acumulado": acumulado,
+            "cantidad_dia": cantidad_dia,
+            "limite_cantidad": limite_cantidad,
             "creada": orden.fecha_hora,
             "vence": vence,
             "retencion": id_retencion,

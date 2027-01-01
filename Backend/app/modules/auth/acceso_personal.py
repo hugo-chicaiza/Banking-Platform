@@ -1,5 +1,6 @@
 """SEG-011/012. El bloqueo temporal es independiente del estado administrativo."""
 
+import logging
 from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import uuid4
@@ -14,22 +15,27 @@ from app.core.database import entidad
 from app.core.database.db import get_engine
 from app.core.security.auth import Usuario, revocar_sesion_local
 from app.core.tareas.ejecutor import Conteo
+from app.core.trazabilidad import en_traza_vigente, log_evento
 from app.integrations.workos_client import get_workos
 from app.modules.auth import repository
 from app.modules.parametros import personal as politica
 
+_logger = logging.getLogger(__name__)
 
-def vigente(u: Usuario, inicio: int) -> bool:
+
+def _acceso(u: Usuario, inicio: int) -> tuple[bool, datetime | None]:
+    """Si cumple todo salvo el bloqueo por intentos, y hasta cuándo dura este."""
     with get_engine("seguridad").connect() as conn:
-        roles = conn.scalar(
+        resultado = conn.execute(
             text(
                 """
-            SELECT RolesWorkOS FROM Organizacion.Usuarios WHERE IdEntidad=:e
+            SELECT RolesWorkOS,CASE WHEN BloqueoPersonalHasta>SYSUTCDATETIME()
+                THEN BloqueoPersonalHasta END AS BloqueadoHasta
+            FROM Organizacion.Usuarios WHERE IdEntidad=:e
               AND ((KeyUsuario=:k AND Estado='Activo') OR
                    (KeyUsuario IS NULL AND Email=:correo AND Estado IN ('Activo','Invitado')))
               AND (CortePersonalUTC IS NULL OR CortePersonalUTC<:inicio)
               AND BajaPersonalUTC IS NULL
-              AND (BloqueoPersonalHasta IS NULL OR BloqueoPersonalHasta<=SYSUTCDATETIME())
               AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<=SYSUTCDATETIME())
               AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>SYSUTCDATETIME())
               AND (SoporteTemporal=0 OR (VigenteDesdeUTC IS NOT NULL AND VigenteHastaUTC IS NOT NULL))
@@ -44,10 +50,32 @@ def vigente(u: Usuario, inicio: int) -> bool:
                 "inicio": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
             },
         )
-        return bool(roles) and set(roles.split(",")) == set(u.roles)
+        fila = resultado.mappings().first()
+    if fila is None or not fila["RolesWorkOS"]:
+        return False, None
+    hasta = fila["BloqueadoHasta"]
+    return (
+        set(fila["RolesWorkOS"].split(",")) == set(u.roles),
+        hasta.replace(tzinfo=UTC) if hasta is not None else None,
+    )
 
 
-def registrar_ingreso(u: Usuario) -> bool:
+def vigente(u: Usuario, inicio: int) -> bool:
+    habilitado, bloqueado_hasta = _acceso(u, inicio)
+    return habilitado and bloqueado_hasta is None
+
+
+def bloqueo_temporal(u: Usuario, inicio: int) -> datetime | None:
+    """Fin UTC del bloqueo, solo si es la única causa que impide el ingreso.
+
+    Llamar con la identidad ya verificada: una baja, una vigencia terminada o un
+    cambio de roles no se anuncian como un bloqueo que se levanta solo.
+    """
+    habilitado, bloqueado_hasta = _acceso(u, inicio)
+    return bloqueado_hasta if habilitado else None
+
+
+def registrar_ingreso(u: Usuario, *, solicitud_mfa: int | None = None) -> bool:
     try:
         with get_engine("seguridad").begin() as conn:
             params = {
@@ -81,6 +109,23 @@ def registrar_ingreso(u: Usuario) -> bool:
             """),
                 {**params, "u": usuario},
             )
+            if solicitud_mfa is not None and (
+                conn.execute(
+                    text("""
+                    UPDATE s SET SolicitudMfa=u.SolicitudMfa
+                    FROM Seguridad.SesionPersonal s JOIN Organizacion.Usuarios u
+                      ON u.IdEntidad=s.IdEntidad AND u.UsuarioID=s.UsuarioID
+                    WHERE s.IdEntidad=:e AND s.UsuarioID=:u AND s.Huella=:h
+                      AND u.SolicitudMfa=:aprobada
+                      AND u.ExcepcionMfaHasta>SYSUTCDATETIME()
+                      AND (u.CortePersonalUTC IS NULL OR u.CortePersonalUTC<u.ExcepcionMfaDesdeUTC)
+                """),
+                    {**params, "u": usuario, "aprobada": solicitud_mfa},
+                ).rowcount
+                != 1
+            ):
+                conn.rollback()
+                return False
             return True
     except SQLAlchemyError:
         return False
@@ -232,6 +277,7 @@ def despachar() -> int:
     return errores
 
 
+@en_traza_vigente()
 def ejecutar() -> Conteo:
     with get_engine("seguridad").begin() as conn:
         ids = conn.scalars(
@@ -264,5 +310,24 @@ def ejecutar() -> Conteo:
             {"e": entidad.id_actual()},
         )
     from app.modules.auth.avisos_personal import enviar_pendientes
+    from app.modules.auth.fallos_personal import recibir
 
-    return Conteo(len(ids), len(ids), despachar() + enviar_pendientes())
+    total = recibir()
+    total.procesados += len(ids)
+    total.modificados += len(ids)
+    eventos = total.errores
+    revocaciones = despachar()
+    avisos = enviar_pendientes()
+    total.errores += revocaciones + avisos
+    if total.errores:
+        # TAREA_PARCIAL no distingue la etapa. Solo cantidades.
+        log_evento(
+            _logger,
+            "SEG_INACTIVAR_PERSONAL",
+            nivel=logging.WARNING,
+            entidad=entidad.id_actual(),
+            errores_eventos=eventos,
+            errores_revocaciones=revocaciones,
+            errores_avisos=avisos,
+        )
+    return total

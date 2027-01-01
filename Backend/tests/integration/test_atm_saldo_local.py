@@ -24,6 +24,8 @@ from app.modules.atm.saldo_service import numeracion, repo, repository
 from tests.integration import test_atm_pin_version_local as pin_helpers
 from tests.pin_version import FECHA_PIN, DriverLimitesSQL
 
+pytestmark = pytest.mark.usefixtures("en_entidad_1")
+
 RUTA = "/api/v1/atm/consulta-saldo"
 BODY = {"idCuenta": 501, "registroUnico": "SALDOLAB0001"}
 pin_lab = pin_helpers.lab

@@ -14,7 +14,9 @@ on:
       - "Backend/migrations/cooperativa/202612031320_contabilidad_aplicar_saldos_naturaleza.*"
       - "Backend/app/modules/notificaciones/**"
       - "Backend/tests/integration/test_notificaciones_sql.py"
+      - "Backend/tests/integration/test_notificaciones_plantillas_sql.py"
       - "Backend/migrations/*/2026122812*_notificaciones_*"
+      - "Backend/migrations/*/20261229220*_notificaciones_*"
       - "Backend/migrations/cooperativa/202612290001_notificaciones_contacto_anterior.*"
       - "Backend/tests/integration/test_eventos_avisos_sql.py"
       - "Backend/tests/integration/test_operacion_inusual_sql.py"
@@ -24,7 +26,12 @@ on:
       - "Backend/app/modules/caja/transferencias.py"
       - "Backend/app/modules/cuentas/retenciones.py"
       - "Backend/migrations/*/2026122916*_trx_operacion_inusual*"
+      - "Backend/migrations/*/2026123112*_trx_operacion_inusual*"
       - "Backend/tests/integration/test_alertas_negocio_sql.py"
+      - "Backend/app/modules/organizacion/gobierno*.py"
+      - "Backend/app/modules/organizacion/socios.py"
+      - "Backend/tests/integration/test_gobierno_sql.py"
+      - "Backend/migrations/*/2026123109*_gob_i01_*"
       - "Backend/migrations/*/20261229210*_not_i04_alertas_negocio.*"
       - "Backend/app/core/database/tras_confirmar.py"
       - "Backend/app/modules/transacciones/repository.py"
@@ -32,6 +39,13 @@ on:
       - "Backend/app/modules/clientes/tareas.py"
       - "Backend/app/modules/tarjetas/tareas.py"
       - "Backend/app/modules/auditoria/alertas.py"
+      - "Backend/app/modules/auth/avisos_personal.py"
+      - "Backend/app/modules/auth/eventos_proveedor.py"
+      - "Backend/migrations/seguridad/202612301800_seg_eventos_proveedor.*"
+      - "Backend/app/modules/cuentas/certificados_libro.py"
+      - "Backend/app/modules/verificacion/**"
+      - "Backend/tests/integration/test_gob_i02_certificados_sql.py"
+      - "Backend/migrations/cooperativa/2026123012*_gob_i02_*"
       - "Backend/scripts/sql/restaurar_objetos_e7_laboratorio.sql"
       - ".github/workflows/e6-concurrencia-sql.yml"
 
@@ -72,8 +86,11 @@ jobs:
       - run: >-
           python -m pytest -q
           Backend/tests/integration/test_e6_concurrencia_sql.py
+          Backend/tests/integration/test_gob_i02_certificados_sql.py
           Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
           Backend/tests/integration/test_notificaciones_sql.py
+          Backend/tests/integration/test_notificaciones_plantillas_sql.py
           Backend/tests/integration/test_eventos_avisos_sql.py
           Backend/tests/integration/test_operacion_inusual_sql.py
           Backend/tests/integration/test_alertas_negocio_sql.py
+          Backend/tests/integration/test_gobierno_sql.py

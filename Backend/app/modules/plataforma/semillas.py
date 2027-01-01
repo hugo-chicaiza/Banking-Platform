@@ -518,6 +518,9 @@ EXCLUIDAS = {
     "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
     "Organizacion.AutorizacionOperacion": "depende de la autorización de cada entidad",
     "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
+    "Notificaciones.Plantilla": "cada entidad escribe y aprueba sus textos",
+    "Notificaciones.PlantillaVersion": "cada entidad escribe y aprueba sus textos",
+    "Notificaciones.PlantillaAdjunto": "archivos de las plantillas de cada entidad",
 }
 
 # Propias que nunca se siembran: datos de socios, operación, historial o estructura
@@ -525,6 +528,11 @@ EXCLUIDAS = {
 # listas de siembra o en EXCLUIDAS (lo exige scripts.revisar_filtro_entidad).
 SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
     "cooperativa": {
+        "Sistema": (
+            "ArchivoDefinicion ArchivoProgramacion Lote LoteFila "
+            "Absorcion AbsorcionEquivalencia AbsorcionNumero AbsorcionCuadre "
+            "AbsorcionCarga"
+        ),
         "ATM": (
             "ATM CuadreATM Gaveta GavetaMovimiento LiquidacionRed PartidaRed "
             "SolicitudEfectivoATM"
@@ -547,7 +555,8 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         "Canal": "CanalCupoClienteCustom CuposModHis",
         "Clientes": (
             "AdjuntoAlta Cliente ClienteArchivo ClienteDocumento ClienteEmail "
-            "ClienteRelacion ClientesHis ConsentimientoEmpresarial ContactoTutor "
+            "ClienteRelacion ClientesHis ConsentimientoEmpresarial ConsentimientoFinalidad "
+            "ConsultaExterna ContactoTutor "
             "Direcciones PersonaFusion RepresentacionEmpresarial "
             "RepresentanteEmpresarial RiesgoCliente RiesgoClienteAntecedente "
             "RiesgoEvaluacionIntento RiesgoReevaluacion SeguimientoTarea TramiteAlta"
@@ -576,17 +585,20 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "Garante GaranteBien ReporteBuro SituacionFinanciera"
         ),
         "Cuentas": (
-            "AsignacionRedencion Cuenta CuentaAutorizado CuentaEvento "
+            "AsignacionRedencion CertificadoAportacion CertificadoMovimiento "
+            "Cuenta CuentaAutorizado CuentaEvento "
             "InteresCapitalizacion InteresCapitalizacionDetalle InteresDevengado "
             "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
             "RedencionAportes Retencion"
         ),
         "Notificaciones": (
             "AlertaNegocio AlertaNegocioHistorial Aplazamiento Envio "
-            "EnvioContactoAnterior Intento OrdenCanal"
+            "EnvioComposicion EnvioContactoAnterior EnvioContenido "
+            "Intento OrdenCanal PreferenciaAviso Suscripcion"
         ),
+        "Organizacion": "DignidadGobierno MiembroGobierno OrganoGobierno",
         "Reportes": "Ejecucion",
-        "Seguridad": "AprobacionAplicada",
+        "Seguridad": "AprobacionAplicada CodigoVerificacion",
         "Tarjeta": (
             "CambioPINATMAplicado EnviosTarjeta SolicitudAprobacionPendiente "
             "Tarjeta TarjetaHis"
@@ -614,7 +626,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         # Cada cooperativa configura su propia política de segregación.
         "Seguridad": (
             "AccesoPorCertificar AprobacionAplicada Bloqueos CampanaCertificacion ContextoAgenciaSesion "
-            "DirectorioPersonal EventoPersonal HorarioRolPermiso "
+            "DirectorioPersonal EventoPersonal HorarioRolPermiso RevisionCritica EntregaSiem "
             "InterbancariaCorrelacion LogTransacciones PermisoCampoRol "
             "PermisoIncompatible RolCritico SesionPersonal Sesiones "
             "SincronizacionProveedor SolicitudAprobacion "

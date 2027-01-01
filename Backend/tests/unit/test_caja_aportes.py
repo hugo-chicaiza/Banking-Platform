@@ -16,7 +16,7 @@ from app.main import app
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.caja import aportes, aprobacion_monetaria, service
-from app.modules.caja.schemas import Comprobante, DepositoVentanilla
+from app.modules.caja.schemas import AporteVentanilla, Comprobante, DepositoVentanilla
 from app.modules.transacciones import comprobantes, contabilidad_ventanilla, nucleo
 from app.modules.transacciones.dependencias import DatosAsiento
 from tests.sesion import usuario_con_roles
@@ -202,7 +202,7 @@ def test_ruta_exige_cajero_y_responde_201_200_y_202(monkeypatch):
 
 def test_aporte_aprobado_se_aplica_con_el_productor_del_aporte(monkeypatch):
     usuario = replace(usuario_con_roles("CAJERO"), id_organizacion="org_e710")
-    datos = DepositoVentanilla.model_validate(CUERPO)
+    datos = AporteVentanilla.model_validate(CUERPO)
     contenido = aprobacion_monetaria._contenido(usuario, datos, aportes.TIPO, 1, "")
     actor = identidad.Actor(
         usuario.id_usuario,
@@ -237,6 +237,14 @@ def test_comprobante_reimprime_el_aporte():
     assert aportes.TIPO in service.INGRESOS_VENTANILLA
 
 
+@pytest.fixture
+def motivos(monkeypatch):
+    monkeypatch.setattr(aportes.certificados, "fecha_contable", MagicMock())
+    monkeypatch.setattr(
+        aportes.libro, "nombre_motivo", MagicMock(return_value="Aumentos")
+    )
+
+
 def _resumen(
     liquidacion: aportes.certificados.Liquidacion | None = None,
 ) -> MagicMock:
@@ -245,6 +253,7 @@ def _resumen(
             bloqueos_redencion=[],
             estado="Activa",
             saldo_aportes=Decimal("60.00"),
+            total_aportes_cliente=Decimal("60.00"),
             minimo_primer_aporte=Decimal("50.00"),
             tope_individual=Decimal("100.00"),
             monto_adicional_permitido=Decimal("40.00"),
@@ -254,7 +263,7 @@ def _resumen(
     )
 
 
-def test_certificados_solo_expone_al_cajero_lo_que_opera(monkeypatch):
+def test_certificados_solo_expone_al_cajero_lo_que_opera(monkeypatch, motivos):
     conn = MagicMock()
     monkeypatch.setitem(app.dependency_overrides, cooperativa, lambda: conn)
     monkeypatch.setitem(app.dependency_overrides, id_usuario_auditoria, lambda: 1)
@@ -279,6 +288,7 @@ def test_certificados_solo_expone_al_cajero_lo_que_opera(monkeypatch):
         "minimoPrimerAporte": 50.0,
         "montoAdicionalPermitido": 40.0,
         "redencionPorPagar": None,
+        "motivo": {"codigo": "CA", "nombre": "Aumentos"},
     }
     assert respuesta.headers["cache-control"] == "no-store"
     resumen.assert_called_once_with(conn, 3, cajero.id_agencia)
@@ -293,7 +303,9 @@ def test_certificados_solo_expone_al_cajero_lo_que_opera(monkeypatch):
         (Decimal(0), None),
     ],
 )
-def test_certificados_muestra_la_redencion_por_pagar(monkeypatch, autorizado, esperado):
+def test_certificados_muestra_la_redencion_por_pagar(
+    monkeypatch, motivos, autorizado, esperado
+):
     liquidacion = aportes.certificados.Liquidacion(
         causa="Exclusion",
         monto_aportes=Decimal("90.00"),
@@ -439,6 +451,7 @@ def test_comprobante_distingue_series_registradas_y_pendientes(monkeypatch):
         codigo_respuesta="00",
     )
     monkeypatch.setattr(service, "_comprobante", MagicMock(return_value=base))
+    monkeypatch.setattr(aportes.libro, "de_transaccion", MagicMock(return_value=None))
     adaptador = aportes.AdaptadorAporte(
         MagicMock(),
         usuario_con_roles("CAJERO"),

@@ -21,6 +21,12 @@ def _registro_de_entidades_sin_base(monkeypatch):
     entidad.cerrar_contexto(token)
 
 
+@pytest.fixture
+def en_entidad_1():
+    """Deja la entidad 1 en curso, como la deja el terminal antes de emitir sesiones."""
+    entidad.fijar(entidad.Entidad(1))
+
+
 @pytest.fixture(autouse=True)
 def _todos_los_modulos(monkeypatch):
     """Todos los módulos contratados salvo que la prueba instale otra lectura."""

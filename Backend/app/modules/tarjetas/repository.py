@@ -3,7 +3,7 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
-from app.core.security.hsm import REFERENCIA_HMAC_PAN, VERSION_HMAC_PAN, VERSION_PAN
+from app.core.security.hsm import REFERENCIA_HMAC_PAN, VERSION_HMAC_PAN
 from app.core.security.pin_version import PinVersionNoDisponible, version_desde_fecha
 from app.modules.catalogos import vigencia_ubicaciones, vigencias
 
@@ -435,6 +435,30 @@ def motivo_estado(conn: Connection, codigo: str) -> dict[str, Any] | None:
     )
 
 
+def motivos_estado_vigentes(conn: Connection, fecha: date) -> list[str]:
+    if not vigencias.instalada(conn, "Catalogo.MotivoEstadoTarjeta"):
+        return list(
+            conn.execute(
+                text("""
+            SELECT Codigo FROM Catalogo.MotivoEstadoTarjeta
+            WHERE Estado='A' ORDER BY Codigo
+        """)
+            ).scalars()
+        )
+    return list(
+        conn.execute(
+            text("""
+        SELECT Codigo FROM Catalogo.MotivoEstadoTarjeta
+        WHERE Estado='A'
+          AND (VigenciaDesde IS NULL OR VigenciaDesde <= :fecha)
+          AND (VigenciaHasta IS NULL OR VigenciaHasta >= :fecha)
+        ORDER BY Codigo
+    """),
+            {"fecha": fecha},
+        ).scalars()
+    )
+
+
 def ultimo_bloqueo(conn: Connection, id_tarjeta: int) -> dict[str, Any] | None:
     return _one(
         conn,
@@ -588,6 +612,7 @@ def guardar_pan_seguro(
     cifrado: bytes,
     referencia: str,
     token_tarjeta: str,
+    version: int,
 ) -> None:
     """El PAN llega cifrado por el HSM; nunca se guarda en claro."""
     conn_seguridad.execute(
@@ -603,7 +628,7 @@ def guardar_pan_seguro(
             "token": token_tarjeta,
             "cifrado": cifrado,
             "referencia": referencia,
-            "version": VERSION_PAN,
+            "version": version,
         },
     )
 

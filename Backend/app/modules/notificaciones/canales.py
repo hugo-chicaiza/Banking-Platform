@@ -14,6 +14,14 @@ CANALES: tuple[Canal, ...] = get_args(Canal)
 
 
 @dataclass(frozen=True)
+class Adjunto:
+    """Un PDF ya descifrado, solo en memoria."""
+
+    nombre: str
+    contenido: bytes
+
+
+@dataclass(frozen=True)
 class Mensaje:
     # La misma en cada reintento del canal: el proveedor descarta el duplicado
     clave: str
@@ -21,6 +29,7 @@ class Mensaje:
     remitente: str
     asunto: str
     texto: str
+    adjuntos: tuple[Adjunto, ...] = ()
 
 
 @dataclass(frozen=True)

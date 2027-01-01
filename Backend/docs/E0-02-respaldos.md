@@ -4,6 +4,7 @@
 |---|---|---|
 | Respaldo diario cifrado | **Activo** (desde que el workflow esté en `main`, la rama por defecto: GitHub solo programa desde ahí) | `.github/workflows/respaldo-bd.yml` |
 | Restauración | **Activa**, manual | `.github/workflows/restaurar-bd.yml` |
+| Ensayo multientidad | **Obligatorio** en PR a `develop` que toquen el backend (usa los secretos del respaldo) | `.github/workflows/restaurar-bd.yml`, trabajo `ensayo` |
 | Ensayo de migraciones en una copia | **Apagado** (`ENSAYO_MIGRACIONES` ≠ `true`) | `.github/workflows/ensayo-migraciones.yml` |
 
 ## Respaldo
@@ -19,6 +20,9 @@
 5. Sube el archivo y su SHA-256 a **Backblaze B2** (`enquo-respaldos-coop`, privado, cifrado del lado del servidor),
    en `<Base>/<Base>_<AAAAMMDDTHHMMSSZ>.bacpac.gz.enc`. El bucket oculta cada respaldo a los **14 días** y lo borra al día
    siguiente (regla de ciclo de vida).
+
+El cifrado en reposo de las bases se comprueba con `scripts/sql/seg_i07/verificar_cifrado_reposo.sql` (solo lectura);
+qué evidencia guardar está en `SEG-I07-claves.md`.
 
 ## Restauración
 
