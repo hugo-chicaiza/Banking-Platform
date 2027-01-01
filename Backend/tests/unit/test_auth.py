@@ -754,6 +754,38 @@ def test_callback_cuenta_los_fallos_pendientes(client, bloqueada, monkeypatch, b
         assert COOKIE_SESION in _cookies(r)
 
 
+def test_callback_no_ingresa_si_la_consulta_de_fallos_no_termina(
+    client, bloqueada, monkeypatch
+):
+    """Agotado el límite no se sabe si hay fallos sin contar: no se crea la sesión. El
+    reintento, con la consulta completa, decide con normalidad."""
+    import threading
+
+    from app.core.tareas.ejecutor import Conteo
+    from app.modules.auth import acceso_personal, fallos_personal
+
+    liberar = threading.Event()
+
+    def consulta(*_, **__):
+        liberar.wait(10)
+        return Conteo()
+
+    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: True)
+    monkeypatch.setattr(fallos_personal, "_registrar", consulta)
+    monkeypatch.setattr(fallos_personal, "LIMITE_INGRESO", 0.1)
+    try:
+        state, cookie = _iniciar(client, intento=INTENTO)
+        aviso = _aviso(_callback(client, cookie, code="code-1", state=state))
+        assert aviso == {"error": ["AUTENTICACION_NO_DISPONIBLE"]}
+    finally:
+        liberar.set()
+    monkeypatch.setattr(fallos_personal, "LIMITE_INGRESO", 10)
+    state, cookie = _iniciar(client)
+    assert COOKIE_SESION in _cookies(
+        _callback(client, cookie, code="code-1", state=state)
+    )
+
+
 def test_peticion_con_sesion_no_consulta_eventos(client, bloqueada, monkeypatch):
     from app.modules.auth import acceso_personal, fallos_personal
 
