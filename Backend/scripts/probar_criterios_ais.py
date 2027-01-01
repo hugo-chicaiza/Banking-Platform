@@ -255,10 +255,10 @@ def creditos(informe: Informe) -> None:
             with _en(de), get_engine("cooperativa").connect() as conn:
                 datos_sinteticos.asegurar_credito(conn, de, actor)
         except ErrorDatos as exc:
-            informe.aviso(996, f"{quien} sin crédito sintético: {exc}")
+            informe.fallo(996, f"{quien} sin crédito sintético: {exc}")
         except HTTPException as exc:
             codigo = exc.detail["code"]  # pyright: ignore[reportArgumentType]
-            informe.aviso(996, f"{quien} sin crédito sintético: {codigo}")
+            informe.fallo(996, f"{quien} sin crédito sintético: {codigo}")
         except SQLAlchemyError as exc:
             informe.fallo(996, f"crédito sintético de {quien}: {describir(exc)}")
         else:
@@ -282,7 +282,7 @@ def mayor(pedir: Pedir, informe: Informe) -> None:
         with _en(de), get_engine("cooperativa").connect() as conn:
             linea = conn.execute(_DEBITO_DE_CARTERA, {"e": de}).first()
         if linea is None:
-            informe.aviso(996, f"{quien} no tiene desembolso que ver en el mayor")
+            informe.fallo(996, f"{quien} no tiene desembolso que ver en el mayor")
             continue
         cuenta, asiento = linea
         with _en(de), get_engine("cooperativa").connect() as conn:
@@ -296,7 +296,7 @@ def mayor(pedir: Pedir, informe: Informe) -> None:
         suyo = pedir(de, "GET", camino, params={**rango, "pageSize": 100})
         ajeno = pedir(otra, "GET", camino, params={**rango, "pageSize": 100})
         if suyo.status_code != 200:
-            informe.aviso(996, f"mayor de {quien}: {_codigo(suyo)}")
+            informe.fallo(996, f"mayor de {quien}: {_codigo(suyo)}")
             continue
         vistos = {m["idAsientoContable"] for m in suyo.json()["movimientos"]}
         if asiento not in vistos:
@@ -306,7 +306,7 @@ def mayor(pedir: Pedir, informe: Informe) -> None:
         }:
             informe.fallo(996, f"el mayor de {quien} se ve desde la otra")
         elif ajeno.status_code not in (200, 404):
-            informe.aviso(996, f"mayor de {quien} desde la otra: {_codigo(ajeno)}")
+            informe.fallo(996, f"mayor de {quien} desde la otra: {_codigo(ajeno)}")
         else:
             informe.ok(996, f"el mayor de {quien} trae su desembolso y solo ella")
 
@@ -333,7 +333,7 @@ def cartera(pedir: Pedir, informe: Informe) -> None:
             else None
         )
         if not corte:
-            informe.aviso(996, f"cartera de {quien}: no tiene un día cerrado")
+            informe.fallo(996, f"cartera de {quien}: no tiene un día cerrado")
             continue
         vista = pedir(
             de,
@@ -342,13 +342,13 @@ def cartera(pedir: Pedir, informe: Informe) -> None:
             json={"filtros": {"corte": corte}, "pageSize": 100},
         )
         if vista.status_code != 200:
-            informe.aviso(996, f"cartera de {quien}: {_codigo(vista)}")
+            informe.fallo(996, f"cartera de {quien}: {_codigo(vista)}")
             continue
         listados = {f["credito"] for f in vista.json()["items"] if f.get("credito")}
         if listados & creditos_de[otra]:
             informe.fallo(996, f"la cartera de {quien} trae créditos de la otra")
         elif not listados & creditos_de[de]:
-            informe.aviso(996, f"la cartera de {quien} al corte no lista créditos")
+            informe.fallo(996, f"la cartera de {quien} al corte no lista créditos")
         else:
             informe.ok(996, f"la cartera de {quien} lista solo créditos propios")
 

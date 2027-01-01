@@ -19,7 +19,8 @@ Requisitos previos, comprobados antes de escribir (menos la fase 3):
 
 Registra la entidad 2 si falta, la siembra desde la 1 (`plataforma.semillas`) y deja en
 cada una 20 socios con pasaporte ficticio, una cuenta y tres movimientos con su asiento,
-y al primer socio un crédito desembolsado si la copia tiene la configuración para ello.
+y al primer socio un crédito desembolsado. El de la entidad 2 lleva fecha de un día ya
+terminado, que queda como el siguiente por cerrar, para que la cartera lo pueda cortar.
 Identificaciones y números de cuenta coinciden entre ambas: una consulta sin filtro
 devuelve la fila de la otra. Es repetible. Al final concilia saldos y asientos con los
 movimientos; la custodia de caja no se concilia: no hay jornada ni movimiento de caja.
@@ -32,7 +33,6 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -60,6 +60,7 @@ from app.modules.clientes import repository as clientes_repo
 from app.modules.clientes import service as clientes_service
 from app.modules.clientes.schemas import ClienteCreate, DireccionCreate, RiesgoCreate
 from app.modules.contabilidad import apertura
+from app.modules.contabilidad import cierre_diario_repository as cierres
 from app.modules.contabilidad import repository as contabilidad_repo
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
@@ -814,6 +815,33 @@ def _plan_de_credito(
     )
 
 
+def _dia_ya_terminado(conn: Connection, vigente: date, actor: int) -> tuple[int, date]:
+    """Un día contable anterior al vigente, dejando cerrado el que lo precede: así es
+    el siguiente que toca cerrar. No el último del mes, que además cierra el mes."""
+
+    def anterior(fecha: date) -> tuple[int, date]:
+        fila = cierres.ultimo_dia_contable_antes(conn, fecha)
+        if fila is None:
+            raise ErrorDatos("El calendario no tiene días contables anteriores.")
+        return fila["id_fecha_contable"], fila["fecha"]
+
+    siguiente = vigente
+    id_fecha, fecha = anterior(siguiente)
+    while siguiente.month != fecha.month:
+        siguiente = fecha
+        id_fecha, fecha = anterior(siguiente)
+    if cierres.ultimo_cerrado(conn) is None:
+        conn.execute(
+            text("""
+                INSERT Contabilidad.CierreDiario(
+                    IdFechaContable,Estado,IniciadoPor,FechaCierre,CerradoPor
+                ) VALUES(:id,'CERRADO',:actor,SYSUTCDATETIME(),:actor)
+            """),
+            {"id": anterior(fecha)[0], "actor": actor},
+        )
+    return id_fecha, fecha
+
+
 def asegurar_credito(conn: Connection, id_entidad: int, actor: int) -> None:
     """Un crédito desembolsado en la cuenta del primer socio, con su transacción, plan,
     cuotas y asiento reales. Todo o nada; repetible."""
@@ -844,6 +872,9 @@ def asegurar_credito(conn: Connection, id_entidad: int, actor: int) -> None:
         if calendario is None:
             raise ErrorDatos("Falta la fecha contable de hoy.")
         fecha = calendario["fecha"]
+        # En A los cierres son los de la copia: su crédito va en el día en curso
+        if id_entidad != ENTIDAD_A:
+            id_fecha, fecha = _dia_ya_terminado(conn, fecha, actor)
         # La semilla de bandas nace por confirmar; solo en esta base desechable
         if not creditos_configuracion.vigente(
             conn, "bandas", 0, fecha, solo_confirmadas=True
@@ -1086,9 +1117,7 @@ def poblar(id_entidad: int, actor: int, referencia: Resumen | None = None) -> Re
                 nuevos += registrar_movimiento(
                     conn, movimiento, id_cuenta, agencia, actor
                 )
-        # Si la copia no lo permite, scripts.probar_criterios_ais dice por qué
-        with suppress(HTTPException, ErrorDatos, SQLAlchemyError):
-            asegurar_credito(conn, id_entidad, actor)
+        asegurar_credito(conn, id_entidad, actor)
         verificar_saldos(conn, cuentas)
         verificar_asientos(conn, id_entidad)
     return Resumen(id_entidad, codigo, numeros, nuevos)

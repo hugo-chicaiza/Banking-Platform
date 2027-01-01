@@ -951,8 +951,17 @@ def _sin_ejercer() -> set[str]:
     return {linea for linea in lineas if linea and not linea.startswith("#")}
 
 
+# Con el calendario doble llegan a SQL, pero se rechazan antes de buscar su recurso
+_PARADAS_ANTES = {
+    "GET /api/v1/contabilidad/redenciones-aportes/control-anual",
+    "POST /api/v1/contabilidad/redenciones-aportes/asignacion",
+    "POST /api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas",
+    "PUT /api/v1/creditos/parametros-politica/{clave}",
+}
+
+
 def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
-    """Llegó a SQL y no terminó en un rechazo de validación ni en un error 5xx."""
+    """Llegó a su recurso y no terminó en un rechazo de validación ni en un 5xx."""
     # La consulta de vigencia es común a toda sesión. La ruta debe llegar a su propio SQL.
     if (
         not any(
@@ -974,23 +983,10 @@ def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     )
 
 
-_RANGO = {"fechaDesde": HOY.isoformat(), "fechaHasta": HOY.isoformat()}
 _PERIODO = {"anio": 2026, "mes": 11}
-_SOCIO = {"nombres": "Socio", "apellidos": "Prueba"}
-_DESGLOSE = {"desglose": [{"idDenominacion": 1, "cantidad": 1}]}
+_CANTIDAD = {"cantidad": 1}
 # Lo que la petición genérica no sabe formar: valores por nombre, y cuerpo o consulta
 _ENTRADAS: dict[str, dict[str, Any]] = {
-    "POST /api/v1/auditoria/eventos/busqueda": {"json": RANGO},
-    "POST /api/v1/auditoria/eventos/opciones": {"json": RANGO},
-    "POST /api/v1/auditoria/eventos/exportacion": {"json": {**RANGO, "formato": "csv"}},
-    "POST /api/v1/auditoria/verificaciones": {"json": RANGO},
-    "GET /api/v1/contabilidad/balance-comprobacion": {"params": _RANGO},
-    "GET /api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor": {
-        "params": _RANGO
-    },
-    "GET /api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor/export": {
-        "params": {**_RANGO, "formato": "csv"}
-    },
     "GET /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
     "POST /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
     "GET /api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos": {
@@ -1008,39 +1004,19 @@ _ENTRADAS: dict[str, dict[str, Any]] = {
     },
     "POST /api/v1/clientes/busqueda": {"json": {"nombre": NOMBRE[B]}},
     "POST /api/v1/clientes/busqueda/exportacion": {"json": {"nombre": NOMBRE[B]}},
-    "POST /api/v1/clientes": {"valores": _SOCIO},
-    "POST /api/v1/clientes/reincorporaciones": {"valores": _SOCIO},
-    "POST /api/v1/clientes/alta-temporal/{tramite}/confirmacion": {"valores": _SOCIO},
     "PATCH /api/v1/clientes/{idCliente}/documentos/{idDocumento}": {
         "valores": {"version": "0" * 16}
     },
-    "PUT /api/v1/clientes/{idCliente}/documentos/{idDocumento}/principal": {
-        "valores": {"version": "0" * 16}
-    },
-    "POST /api/v1/creditos/simulaciones": {"valores": {"plazomeses": 12}},
     "POST /api/v1/creditos/solicitudes": {"valores": {"plazomeses": 12}},
-    "POST /api/v1/creditos/{idCredito}/pagos/cancelacion/efectivo": {
-        "valores": {"cantidad": 1}
-    },
     "PUT /api/v1/cuentas/{idCuenta}/cupos/{idCanal}": {
         "valores": {"maxtransaccionesdia": 1}
     },
-    "POST /api/v1/caja/jornadas/{idJornada}/solicitudes-dotacion": {"json": _DESGLOSE},
     "POST /api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion": {
-        "valores": {"cantidad": 1}
+        "valores": _CANTIDAD
     },
-    "POST /api/v1/caja/jornadas/{idJornada}/devoluciones": {"valores": {"cantidad": 1}},
+    "POST /api/v1/caja/jornadas/{idJornada}/devoluciones": {"valores": _CANTIDAD},
     "PUT /api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador": {
-        "valores": {"cantidad": 1}
-    },
-    "POST /api/v1/caja/jornadas/{idJornada}/pagos-credito": {
-        "valores": {"cantidad": 1}
-    },
-    "PUT /api/v1/notificaciones/reglas-negocio/{codigo}": {
-        "valores": {"frecuenciaminutos": 60}
-    },
-    "POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar": {
-        "valores": {"version": 1}
+        "valores": _CANTIDAD
     },
 }
 
@@ -1359,7 +1335,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         fuera += [
             f"{ruta}: entidad {s.entidad}" for s in motor.sentencias if s.entidad != A
         ]
-        if not _cuenta_como_ejercida(motor, respuesta):
+        if ruta in _PARADAS_ANTES or not _cuenta_como_ejercida(motor, respuesta):
             no_ejercidas.add(ruta)
     assert fuera == []
     anotadas = _sin_ejercer()
