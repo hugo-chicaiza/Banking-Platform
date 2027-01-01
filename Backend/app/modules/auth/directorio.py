@@ -28,13 +28,20 @@ from app.core.trazabilidad import en_traza_vigente, log_evento, trace_id
 from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.congelacion import verificar
-from app.modules.aprobaciones.registro import DIRECTORIO, Objetivo, Operacion, Plan
+from app.modules.aprobaciones.registro import (
+    DIRECTORIO,
+    TIPO_DIRECTORIO,
+    Objetivo,
+    Operacion,
+    Plan,
+)
 from app.modules.aprobaciones.servicio import Servicio
 from app.modules.auth import (
     acceso_personal,
     agencias,
     agencias_repository,
     aprobacion_alta,
+    aprobacion_roles,
     politica_roles,
     repository,
     service,
@@ -84,7 +91,52 @@ class Movimiento(BaseModel):
         clave = (
             aprobacion_alta.objetivo(self.alta).id if self.alta else str(self.usuario)
         )
-        return Objetivo("Directorio", clave, None)
+        return Objetivo(TIPO_DIRECTORIO, clave, None)
+
+
+_VIGENCIA = frozenset({"desde", "hasta", "soporte"})
+
+
+def _conservar_vigencia(
+    contenido: dict[str, Any], antes: dict[str, Any]
+) -> dict[str, Any]:
+    """Un cambio que solo trae roles lleva a la decisión la vigencia actual.
+
+    Con cualquiera de los tres campos, la vigencia enviada reemplaza a la anterior.
+    """
+    if contenido["accion"] != "Cambio" or _VIGENCIA & contenido.keys():
+        return contenido
+    return {**contenido, **{campo: antes[campo] for campo in _VIGENCIA}}
+
+
+def _validar_solicitud(conn: Connection, m: Movimiento, antes: dict[str, Any]) -> None:
+    if m.accion == "Baja":
+        # Retirar el acceso no espera por solicitudes de roles ni por la política.
+        return
+    # Sin política, la decisión quedaría aprobada y sin poder aplicarse.
+    politica_roles.vigente()
+    destino = m.objetivo().id
+    if m.alta:
+        service.impedir_solicitud_duplicada(conn, aprobacion_alta.TIPO, destino)
+        return
+    service.impedir_solicitud_duplicada(conn, aprobacion_roles.TIPO, destino)
+    roles = m.roles or []
+    if "ADMIN" in roles and "ADMIN" not in antes["roles"]:
+        raise problema(
+            422,
+            "ADMIN_POR_SEPARADO",
+            "Solicite el rol Administrador desde el cambio de roles del usuario.",
+        )
+    if len(roles) > 1 and not service._cargar(conn, int(destino))["KeyUsuario"]:
+        raise _sin_vinculo()
+
+
+def _sin_vinculo() -> HTTPException:
+    return problema(
+        409,
+        "USUARIO_PENDIENTE_DE_VINCULO",
+        "El usuario debe aceptar su invitación antes de recibir varios roles.",
+    )
 
 
 def _independiente(objetivo: Objetivo, actor: int) -> None:
@@ -248,6 +300,9 @@ class Directorio:
             service.comprobar_alta_disponible(conn, m.alta)
             segregacion.validar_asignacion(conn, (m.alta.rol,))
         antes, version = self._foto(conn, objetivo)
+        contenido = _conservar_vigencia(contenido, antes)
+        m = Movimiento.model_validate(contenido)
+        _validar_solicitud(conn, m, antes)
         expirar = _expiracion(m, antes)
         if m.roles and not expirar:
             segregacion.validar_asignacion(conn, m.roles)
@@ -306,7 +361,7 @@ class Directorio:
 
 OPERACION_DIRECTORIO = Operacion(
     CODIGO,
-    "Directorio",
+    TIPO_DIRECTORIO,
     "seguridad",
     frozenset({"ADMIN"}),
     "seg:directorio:aprobar",
@@ -437,19 +492,18 @@ def _sincronizar(solicitud: int) -> bool:
             elif m.usuario and m.roles:
                 usuario = m.usuario
                 actual = service._cargar(conn, usuario, bloquear=True)
-                service.impedir_edicion_durante_recuperacion(conn, usuario)
-                if (
-                    actual["Estado"] != "Activo"
-                    or not actual["KeyUsuario"]
-                    or jornada_abierta_de_usuario(coop, usuario, bloquear=False)
-                ):
+                anteriores = service._roles(actual)
+                service.impedir_edicion_durante_recuperacion(
+                    conn, usuario, quita_roles=set(m.roles) < set(anteriores)
+                )
+                if jornada_abierta_de_usuario(coop, usuario, bloquear=False):
                     raise problema(
-                        409, "CAMBIO_NO_DISPONIBLE", "Revise el estado y la jornada."
+                        409, "CAMBIO_NO_DISPONIBLE", "Cierre primero la jornada."
                     )
                 # Expirar no asigna roles ni agencias. Una asignación incoherente no
                 # debe impedir el retiro del acceso. El nivel del actor sí se exige.
                 politica.requiere_aprobacion(
-                    actor.roles, service._roles(actual), () if expirar else m.roles
+                    actor.roles, anteriores, () if expirar else m.roles
                 )
                 if not expirar:
                     segregacion.validar_asignacion(conn, m.roles)
@@ -463,10 +517,20 @@ def _sincronizar(solicitud: int) -> bool:
                 if expirar and m.hasta is not None:
                     _expirar(conn, usuario, solicitud, m.hasta)
                     return True
-                repository.actualizar_rol(conn, usuario, ",".join(m.roles))
-                service._aplicar_rol_en_workos(
-                    actual, actual["KeyUsuario"], tuple(m.roles), actor, deshacer, None
+                # Invitado: sin aceptar se reemplaza la invitación, que lleva un solo
+                # rol; si ya aceptó y no ha ingresado, se actualiza su membresía.
+                key = actual["KeyUsuario"] or service._resolver_sin_vinculo(
+                    conn, actual
                 )
+                if not key and len(m.roles) > 1:
+                    raise _sin_vinculo()
+                if "ADMIN" in anteriores:
+                    service._exigir_administrador_en_proveedor(key, tuple(m.roles))
+                repository.actualizar_rol(conn, usuario, ",".join(m.roles))
+                if key or set(m.roles) != set(anteriores):
+                    service._aplicar_rol_en_workos(
+                        actual, key, tuple(m.roles), actor, deshacer
+                    )
             else:
                 return False
             conn.execute(
@@ -526,6 +590,10 @@ _MOTIVOS = _DEFINITIVOS | {
     "IDENTIDAD_NO_DISPONIBLE",
     "CAMBIO_NO_DISPONIBLE",
     "IDENTIDAD_EXISTENTE",
+    "USUARIO_PENDIENTE_DE_VINCULO",
+    "USUARIO_WORKOS_SIN_MEMBRESIA",
+    "VINCULO_EN_CONFLICTO",
+    "INVITACION_SIN_ROL",
 }
 
 

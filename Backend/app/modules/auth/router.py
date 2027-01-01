@@ -631,7 +631,12 @@ def cambiar_rol(
     conn: ConexionSeguridad,
     conn_coop: ConexionCooperativa,
 ) -> UsuarioDetalle | JSONResponse:
-    """Reemplaza el conjunto de roles y cierra las sesiones del usuario."""
+    """Solicita reemplazar el conjunto de roles. Responde 202 y no cambia nada hasta
+    que otra persona aprueba. Otorgar ADMIN usa SEG-ADMIN-ROL, los roles privilegiados
+    de la política SEG-USUARIO-ROLES y los demás cambios, incluida la retirada,
+    SEG-DIRECTORIO con seg:directorio:solicitar. La vigencia se conserva. Responde 200
+    solo si los roles ya son los pedidos.
+    """
     try:
         return service.cambiar_rol(
             conn,
@@ -644,8 +649,9 @@ def cambiar_rol(
         )
     except HTTPException as error:
         de_admin = isinstance(error, service.AdministradorRequiereAprobacion)
+        por_directorio = isinstance(error, service.CambioPorDirectorio)
         detalle: Any = error.detail
-        if not de_admin and not (
+        if not (de_admin or por_directorio) and not (
             isinstance(detalle, dict)
             and detalle.get("code") == "APROBACION_REQUERIDA"
             and get_settings().e104_politica_roles_activa
@@ -655,6 +661,19 @@ def cambiar_rol(
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.aprobaciones.registro import Objetivo
     from app.modules.auth.aprobacion_roles import CODIGO, CODIGO_ADMINISTRADOR, TIPO
+
+    if por_directorio:
+        roles = list(normalizar_roles(datos.roles, datos.rol))
+        solicitud = movimiento_directorio(
+            request,
+            admin,
+            Movimiento.model_validate(
+                {"accion": "Cambio", "usuario": id_usuario, "roles": roles}
+            ),
+        )
+        return JSONResponse(
+            status_code=202, content=solicitud.model_dump(mode="json", by_alias=True)
+        )
 
     actor = aprobaciones.actual(admin)
     autorizado = "ADMIN" in actor.roles if de_admin else actor.global_admin
@@ -849,6 +868,8 @@ def movimiento_directorio(
     decide directamente, sin encargos. El afectado no puede solicitar ni decidir.
     La baja corta el acceso al aprobar. Altas y cambios requieren sincronización.
     E0-08 congela roles, estado, agencia, desde, hasta y soporte en la comparación.
+    Un Cambio sin desde, hasta ni soporte conserva la vigencia. Con cualquiera de
+    los tres, la reemplaza completa. Otorgar ADMIN se solicita en /roles.
     Consultar el detalle por idSolicitud antes de decidir.
     """
     from app.modules.aprobaciones import router as aprobaciones
@@ -862,7 +883,8 @@ def movimiento_directorio(
             actor,
             CODIGO,
             destino,
-            datos.model_dump(mode="json", by_alias=True),
+            # Lo no enviado se distingue de null: decide si se conserva la vigencia
+            datos.model_dump(mode="json", by_alias=True, exclude_unset=True),
             datetime.now(ZoneInfo("America/Guayaquil")).date(),
             aprobaciones.contexto(request, admin),
         )

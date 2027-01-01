@@ -2,6 +2,7 @@
 
 # ruff: noqa: F811 - las fixtures importadas se reciben como parámetros
 
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -14,7 +15,7 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.servicio import Servicio
-from app.modules.auth import aprobacion_alta, aprobacion_roles, service
+from app.modules.auth import aprobacion_alta, aprobacion_roles, directorio, service
 from tests.unit.test_usuarios import (  # noqa: F401 - fixtures del mismo falso
     BASE,
     NUEVO,
@@ -26,7 +27,9 @@ from tests.unit.test_usuarios import (  # noqa: F401 - fixtures del mismo falso
 )
 
 CONTEXTO = ContextoAuditoria()
-SOLICITANTE = Actor("maker", ORG, "Ana", 1, ("ADMIN",), frozenset(), ())
+SOLICITANTE = Actor(
+    "maker", ORG, "Ana", 1, ("ADMIN",), frozenset({directorio.PERMISO}), ()
+)
 APROBADOR = Actor("checker", ORG, "Beto", 9, ("ADMIN",), frozenset(), ())
 SUPERVISOR = Actor("boss", ORG, "Sol", 8, ("SUPERVISOR",), frozenset(), ())
 
@@ -40,6 +43,20 @@ class _Seguridad:
         self.eventos: list[str] = []
         self.sin_catalogo = False
         self.fallar_al_auditar_ejecucion = False
+
+    def scalar(self, sentencia, parametros=None):
+        """Otra solicitud pendiente de la persona con otro tipo de objetivo."""
+        assert "FROM Seguridad.SolicitudAprobacion" in str(sentencia)
+        p = parametros or {}
+        return (
+            1
+            if any(
+                (s["TipoObjetivo"], s["IdObjetivo"], s["Estado"])
+                == (p["tipo"], p["id"], "Pendiente")
+                for s in self.solicitudes.values()
+            )
+            else None
+        )
 
     def execute(self, sentencia, parametros=None):
         sql, p = str(sentencia), parametros or {}
@@ -167,11 +184,103 @@ def test_aprobar_otorga_el_rol(client, base, workos, cola):
     assert "org-admin" in service._slugs(workos.membresias["user_2"])
 
 
-def test_cambio_de_roles_posterior_cierra_la_solicitud_sin_bloquear(
+def _foto_de(monkeypatch, base) -> None:
+    """La fotografía del directorio sale de la misma fila falsa."""
+
+    def foto(_self, _conn, objetivo):
+        fila = base.usuarios[int(objetivo.id)]
+        antes = {
+            "estado": fila["Estado"],
+            "roles": fila["RolesWorkOS"].split(","),
+            "agencia": "001",
+            "desde": None,
+            "hasta": None,
+            "soporte": False,
+        }
+        return antes, repr(antes)
+
+    monkeypatch.setattr(directorio.Directorio, "_foto", foto)
+
+
+def _movimiento(client, **datos):
+    return client.post(f"{BASE}/directorio/movimientos", json=datos)
+
+
+def test_una_sola_solicitud_de_roles_por_persona(
+    client, base, workos, cola, monkeypatch
+):
+    _foto_de(monkeypatch, base)
+    _pedir_rol(client)
+    for r in (
+        client.put(f"{BASE}/2/roles", json={"rol": "ASESOR"}),
+        _movimiento(client, accion="Cambio", usuario=2, roles=["ASESOR"]),
+    ):
+        assert r.status_code == 409, r.text
+        assert r.json()["code"] == "SOLICITUD_YA_PENDIENTE"
+    assert len(cola.tablas.solicitudes) == 1
+
+    cola.tablas.solicitudes.clear()
+    r = client.put(f"{BASE}/2/roles", json={"rol": "ASESOR"})
+    assert r.status_code == 202, r.text
+    r = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO", "ADMIN"]})
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "SOLICITUD_YA_PENDIENTE"
+    assert [s["CodigoTransaccion"] for s in cola.tablas.solicitudes.values()] == [
+        "SEG-DIRECTORIO"
+    ]
+    assert base.usuarios[2]["RolesWorkOS"] == "CAJERO"
+
+
+def test_el_directorio_no_duplica_la_aprobacion_de_administrador(
+    client, base, cola, monkeypatch
+):
+    _foto_de(monkeypatch, base)
+    r = _movimiento(client, accion="Cambio", usuario=2, roles=["CAJERO", "ADMIN"])
+
+    assert r.status_code == 422, r.text
+    assert r.json()["code"] == "ADMIN_POR_SEPARADO"
+    assert cola.tablas.solicitudes == {}
+
+
+def test_la_baja_se_solicita_aunque_haya_roles_pendientes(
+    client, base, cola, monkeypatch
+):
+    _foto_de(monkeypatch, base)
+    _pedir_rol(client)
+    service.politica_roles.institucional().politica = None
+
+    r = _movimiento(client, accion="Baja", usuario=2)
+
+    assert r.status_code == 202, r.text
+
+
+def test_alta_del_mismo_correo_por_una_sola_via(client, cola):
+    _pedir_alta(client)
+    r = _movimiento(client, accion="Alta", alta={**NUEVO, "rol": "ADMIN"})
+
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "SOLICITUD_YA_PENDIENTE"
+
+
+def test_sin_politica_no_se_crea_una_decision_inaplicable(
+    client, base, cola, monkeypatch
+):
+    _foto_de(monkeypatch, base)
+    service.politica_roles.institucional().politica = None
+
+    r = client.put(f"{BASE}/2/roles", json={"rol": "ASESOR"})
+
+    assert r.status_code == 503, r.text
+    assert r.json()["code"] == "POLITICA_ROLES_NO_CONFIGURADA"
+    assert cola.tablas.solicitudes == {}
+
+
+def test_roles_cambiados_despues_cierran_la_solicitud_sin_bloquear(
     client, base, workos, cola
 ):
     _pedir_rol(client)
-    assert client.put(f"{BASE}/2/roles", json={"rol": "ASESOR"}).status_code == 200
+    base.usuarios[2]["RolesWorkOS"] = "ASESOR"
+    workos.membresias["user_2"].role = {"slug": "org-asesor"}
 
     with pytest.raises(Exception, match="ROLES_DESINCRONIZADOS"):
         _aprobar(cola)
@@ -215,6 +324,42 @@ def test_la_baja_no_espera_por_la_solicitud(client, base, monkeypatch, cola):
     assert base.usuarios[2]["Estado"] == "Inactivo"
 
 
+@pytest.mark.parametrize(
+    ("roles", "permisos", "codigo"),
+    [
+        (("ADMIN",), {directorio.PERMISO}, 202),
+        (("ADMIN", "AUDITOR"), {directorio.PERMISO}, 202),
+        (("ADMIN",), set(), 403),
+        (("ADMIN", "CAJERO"), {directorio.PERMISO}, 403),
+    ],
+)
+@pytest.mark.parametrize("estado", ["Bloqueado", "Inactivo"])
+def test_cortar_el_acceso_no_depende_de_la_cola_ni_de_sus_permisos(
+    client, base, workos, cola, monkeypatch, roles, permisos, codigo, estado
+):
+    """Solo el cambio de roles exige el permiso; el corte urgente es inmediato."""
+    from app.modules.aprobaciones import router as aprobaciones
+
+    _foto_de(monkeypatch, base)
+    actor = replace(SOLICITANTE, roles=roles, permisos=frozenset(permisos))
+    monkeypatch.setattr(aprobaciones, "actual", lambda _: actor)
+
+    r = client.put(f"{BASE}/2/roles", json={"rol": "ASESOR"})
+    assert r.status_code == codigo, r.text
+    pendientes = [s["Estado"] for s in cola.tablas.solicitudes.values()]
+    assert pendientes == (["Pendiente"] if codigo == 202 else [])
+    assert base.usuarios[2]["RolesWorkOS"] == "CAJERO"
+
+    cuerpo = {"estado": estado}
+    if estado == "Bloqueado":
+        cuerpo["motivo"] = "Fraude"
+    r = client.patch(f"{BASE}/2", json=cuerpo)
+    assert r.status_code == 200, r.text
+    assert base.usuarios[2]["Estado"] == estado
+    assert workos.membresias["user_2"].status == "inactive"
+    assert ("revoke_session", "session_a") in workos.llamadas
+
+
 def test_retirar_roles_no_espera_por_una_solicitud_de_administrador(
     client, base, workos, monkeypatch, cola
 ):
@@ -232,13 +377,14 @@ def test_retirar_roles_no_espera_por_una_solicitud_de_administrador(
     suma = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO", "ASESOR"]})
     assert suma.json()["code"] == "USUARIO_EN_CONCILIACION"
 
+    _foto_de(monkeypatch, base)
     retiro = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO"]})
-    assert retiro.status_code == 200, retiro.text
-    assert base.usuarios[2]["RolesWorkOS"] == "CAJERO"
-    assert service._slugs(workos.membresias["user_2"]) == {"org-cajero"}
+    assert retiro.status_code == 202, retiro.text
 
 
-def test_correo_y_reactivacion_de_un_administrador(client, base, workos, cola):
+def test_correo_y_reactivacion_de_un_administrador(
+    client, base, workos, cola, monkeypatch
+):
     _pedir_rol(client)
     _aprobar(cola)
 
@@ -250,9 +396,13 @@ def test_correo_y_reactivacion_de_un_administrador(client, base, workos, cola):
     r = client.patch(f"{BASE}/2", json={"estado": "Activo"})
     assert r.json()["code"] == "REACTIVACION_DE_ADMINISTRADOR", r.text
 
-    # El camino indicado funciona: quitar el rol y reactivar
+    # El camino indicado funciona: quitar el rol, con aprobación, y reactivar
+    _foto_de(monkeypatch, base)
     r = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO"]})
-    assert r.status_code == 200, r.text
+    assert r.status_code == 202, r.text
+    base.usuarios[2]["RolesWorkOS"] = "CAJERO"
+    workos.membresias["user_2"].role = {"slug": "org-cajero"}
+    workos.membresias["user_2"].roles = None
     r = client.patch(f"{BASE}/2", json={"estado": "Activo"})
     assert r.status_code == 200, r.text
 

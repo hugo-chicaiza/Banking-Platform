@@ -68,7 +68,7 @@ def laboratorio():
                         Nombres varchar(60), Apellidos varchar(60), Email varchar(60),
                         Estado varchar(10), FechaCreacion datetime2, UltimoAcceso datetime2,
                         Cedula varchar(20), AgenciaID int, KeyUsuario varchar(60),
-                        RolesWorkOS varchar(60)
+                        RolesWorkOS varchar(60), BajaPersonalUTC datetime2
                     )
                     """
                 )
@@ -369,6 +369,7 @@ def test_roles_e008_resoluciones_y_recuperacion(laboratorio, monkeypatch):
         raise httpx.ReadTimeout("respuesta sintética perdida")
 
     monkeypatch.setattr(aprobacion_roles, "get_organizacion_id", lambda: org)
+    monkeypatch.setattr(service, "get_organizacion_id", lambda: org)
     monkeypatch.setattr(
         aprobacion_roles.identidad, "vigente", lambda sujeto, _: actores[sujeto]
     )
@@ -464,6 +465,8 @@ def test_roles_e008_resoluciones_y_recuperacion(laboratorio, monkeypatch):
     assert len(escrituras) == 1
     opciones.e104_politica_roles_activa = True
     monkeypatch.setattr(seguridad_auth, "get_engine", lambda _: laboratorio)
+    monkeypatch.setattr(seguridad_auth, "organizacion_sin_configurar", lambda: False)
+    monkeypatch.setattr(seguridad_auth, "get_organizacion_id", lambda: org)
     monkeypatch.setattr(
         seguridad_auth,
         "get_settings",

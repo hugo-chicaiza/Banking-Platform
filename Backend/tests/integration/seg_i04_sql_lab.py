@@ -1122,3 +1122,177 @@ def test_reintentos_y_concurrencia_no_duplican_fallos(lab):
     # Releer la ventana con la cuenta bloqueada tampoco suma.
     assert not any(contar(e) for e in ("event_a", "event_b", "event_c"))
     assert estado() == (3, 1, 3)
+
+
+@pytest.mark.parametrize("caso", ["vinculado", "invitado", "bloqueado"])
+def test_cambio_de_roles_aprobado_por_entidad(lab, monkeypatch, caso):
+    """Solicitud, decisión y sincronización de un cambio que solo trae roles."""
+    from datetime import date, datetime
+
+    from fastapi import HTTPException
+
+    from app.core.security.auth import ROLES
+    from app.modules.aprobaciones.congelacion import congelar
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.auth import aprobacion_roles, directorio, service
+    from app.modules.auth.politica_roles import PoliticaRoles
+
+    desde, hasta = datetime(2026, 1, 2, 3, 4, 5, 123456), datetime(2099, 1, 1)
+    with lab.begin() as c:
+        for e in (1, 2):
+            c.execute(text("EXEC sys.sp_set_session_context N'IdEntidad',:e"), {"e": e})
+            if e == 1:
+                c.exec_driver_sql("""
+                    ALTER TABLE Organizacion.Usuarios ADD NombreUsuario varchar(60),
+                      Nombres varchar(60),Apellidos varchar(60);
+                    CREATE TABLE Seguridad.SolicitudAprobacion(
+                      IdEntidad smallint NOT NULL,IdSolicitud bigint NOT NULL,
+                      IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                      CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                      TipoObjetivo varchar(40),IdObjetivo varchar(60),HashContenido binary(32),
+                      Estado varchar(20),Contenido nvarchar(max),SolicitadoPor varchar(64),
+                      ResueltoPor varchar(64),IdInternoSolicitante int,IdInternoResolutor int,
+                      IdEncargo bigint,PRIMARY KEY(IdEntidad,IdSolicitud));
+                    CREATE TABLE Seguridad.AprobacionAplicada(
+                      IdEntidad smallint NOT NULL,IdSolicitud bigint NOT NULL,
+                      IdOrganizacion varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                      CodigoTransaccion varchar(20),HashContenido binary(32),
+                      PRIMARY KEY(IdEntidad,IdSolicitud));
+                """)
+                c.exec_driver_sql("""
+                    ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad
+                      ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.SolicitudAprobacion,
+                      ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.SolicitudAprobacion,
+                      ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Seguridad.AprobacionAplicada,
+                      ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Seguridad.AprobacionAplicada;
+                """)
+            c.execute(
+                text("""UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO',AgenciaID=1,
+                    Email='x@example.test',VigenteDesdeUTC=:d,VigenteHastaUTC=:h,
+                    Estado=:estado,KeyUsuario=:llave WHERE UsuarioID=7"""),
+                {
+                    "d": desde,
+                    "h": hasta,
+                    "estado": "Invitado" if caso == "invitado" else "Activo",
+                    "llave": None if caso == "invitado" else "user_1",
+                },
+            )
+
+    actores = {
+        s: Actor(
+            s,
+            "org_A",
+            None,
+            n,
+            ("ADMIN",),
+            frozenset({directorio.PERMISO, "seg:directorio:aprobar"}),
+            (),
+        )
+        for s, n in (("maker", 10), ("checker", 11))
+    }
+    aplicadas = []
+    for destino, nombre, valor in (
+        (directorio, "get_engine", lambda _: lab),
+        (directorio, "get_organizacion_id", lambda: "org_A"),
+        (service, "get_organizacion_id", lambda: "org_A"),
+        (directorio.identidad, "vigente", lambda s, _: actores[s]),
+        (directorio, "jornada_abierta_de_usuario", lambda *_, **__: False),
+        (directorio.segregacion, "validar_asignacion", lambda *_: None),
+        (directorio.agencias_repository, "asignaciones", lambda *_: ["001"]),
+        (directorio.audit, "registrar_en_transaccion", lambda *_: None),
+        (service, "bloquear_corte_caja", lambda _: None),
+        (service, "impedir_edicion_durante_recuperacion", lambda *_, **__: None),
+        (service, "_validar_ultimo_admin", lambda *_: None),
+        (service, "_resolver_sin_vinculo", lambda *_: None),
+        (service, "_aplicar_rol_en_workos", lambda *a: aplicadas.append(a[1:3])),
+        (
+            directorio.politica_roles,
+            "vigente",
+            lambda: PoliticaRoles(
+                niveles=dict.fromkeys(ROLES, 1), privilegiados=set(), incompatibles=[]
+            ),
+        ),
+    ):
+        monkeypatch.setattr(destino, nombre, valor)
+    cambio = {"accion": "Cambio", "usuario": 7, "roles": ["ASESOR"]}
+    objetivo = directorio.Movimiento.model_validate(cambio).objetivo()
+    manejador = directorio.Directorio()
+    insertar = text("""
+        INSERT Seguridad.SolicitudAprobacion VALUES(CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad')),
+          :id,'org_A',:codigo,:tipo,'7',:hash,:estado,:contenido,'maker','checker',10,11,NULL)
+    """)
+
+    def leer(e):
+        with entidad.en_entidad(entidad.Entidad(e)), lab.connect() as c:
+            return tuple(
+                c.execute(
+                    text("""SELECT RolesWorkOS,VigenteDesdeUTC,VigenteHastaUTC,
+                        IIF(CortePersonalUTC IS NULL,0,1) FROM Organizacion.Usuarios
+                        WHERE UsuarioID=7""")
+                ).one()
+            )
+
+    # Una solicitud pendiente de la entidad 2 no interfiere con la 1, y la propia sí
+    with entidad.en_entidad(entidad.Entidad(2)), lab.begin() as c:
+        c.execute(
+            insertar,
+            {
+                "id": 1,
+                "codigo": "SEG-ADMIN-ROL",
+                "tipo": aprobacion_roles.TIPO,
+                "hash": b"x",
+                "estado": "Pendiente",
+                "contenido": "{}",
+            },
+        )
+        with pytest.raises(HTTPException, match="SOLICITUD_YA_PENDIENTE"):
+            manejador.preparar(c, objetivo, cambio, date.today())
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            plan = manejador.preparar(c, objetivo, cambio, date.today())
+            congelado = congelar(
+                {
+                    "cambio": plan.contenido,
+                    "antes": plan.antes,
+                    "despues": plan.despues,
+                    "version": plan.version,
+                }
+            )
+            datos = {
+                "id": 20,
+                "codigo": directorio.CODIGO,
+                "tipo": "Directorio",
+                "hash": congelado.huella,
+                "estado": "Pendiente",
+                "contenido": congelado.texto,
+            }
+            c.execute(insertar, datos)
+        # Pendiente: la sincronización no aplica nada
+        assert not directorio._sincronizar(20)
+        assert leer(1) == ("CAJERO", desde, hasta, 0) and aplicadas == []
+        with lab.begin() as c:
+            manejador.aplicar(c, objetivo, plan.contenido, "maker", 20)
+            c.exec_driver_sql(
+                "UPDATE Seguridad.SolicitudAprobacion SET Estado='Ejecutada' WHERE IdSolicitud=20"
+            )
+            c.execute(
+                text("""INSERT Seguridad.AprobacionAplicada
+                    VALUES(1,20,'org_A','SEG-DIRECTORIO',:hash)"""),
+                {"hash": congelado.huella},
+            )
+        assert leer(1) == ("CAJERO", desde, hasta, 0) and aplicadas == []
+        if caso == "bloqueado":
+            # El corte urgente posterior a la decisión invalida el cambio aprobado
+            with lab.begin() as c:
+                c.exec_driver_sql(
+                    "UPDATE Organizacion.Usuarios SET Estado='Bloqueado' WHERE UsuarioID=7"
+                )
+            with pytest.raises(HTTPException, match="SOLICITUD_DESACTUALIZADA"):
+                directorio._sincronizar(20)
+            assert leer(1)[:3] == ("CAJERO", desde, hasta) and aplicadas == []
+            return
+        assert directorio._sincronizar(20)
+        assert not directorio._sincronizar(20)
+    assert aplicadas == [("user_1" if caso == "vinculado" else None, ("ASESOR",))]
+    assert leer(1) == ("ASESOR", desde, hasta, 1)
+    assert leer(2) == ("CAJERO", desde, hasta, 0)
