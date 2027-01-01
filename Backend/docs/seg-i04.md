@@ -53,6 +53,18 @@ FROM e GROUP BY Codigo ORDER BY MAX(Duracion) DESC;
 
 En la bitácora, cada fallo de ingreso lleva la persona en `IdObjetivo` y `bloqueo` en `Cambios`, que es `true` en el intento que bloqueó.
 
+### #1070 · Autoría en la bitácora del Directorio
+
+`SEG_DIRECTORIO` identifica a quien ejecuta. `Cambios` añade `solicitante` y `aprobador`, con su UsuarioID.
+
+| Ejecución | Actor |
+| --- | --- |
+| `SEG_DIRECTORIO_PERSONAL` | Usuario `sys` |
+| `POST /usuarios/directorio/sincronizar` | Quien la lanza |
+| Baja, dentro de la aprobación | Quien aprueba |
+
+Los fallos llevan el mismo actor y la referencia de la solicitud. Los registros anteriores no se modifican, porque la bitácora está encadenada: su autoría se consulta en `Seguridad.SolicitudAprobacion` con el número de solicitud.
+
 ## 1. Bloqueos y vigencias · #1069
 
 La línea base ya aplicada comienza con `Backend/migrations/seguridad/202612281002_seg_i04_acceso.up.sql` en SeguridadDB. Requiere el esquema multientidad vigente, contexto migration_database confirmado, RLS activo en producción, sesiones E1-07 y catálogo de tareas. Confirmar FILTER y BLOCK en las tablas propias y las organizaciones activas. No cambiar las identidades SQL. Respaldar antes del corte y conservar cortes, eventos y revocaciones en cualquier reversión.

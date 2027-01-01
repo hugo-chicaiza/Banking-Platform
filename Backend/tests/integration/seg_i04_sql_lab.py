@@ -374,6 +374,9 @@ def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
     from app.core.trazabilidad import en_traza
     from app.modules.auth import directorio
 
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
     _auditoria(lab)
     monkeypatch.setattr(auth, "get_engine", lambda _: lab)
     monkeypatch.setattr(auth, "_revocadas", {})
@@ -381,6 +384,7 @@ def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
     monkeypatch.setattr(directorio.audit, "_persistir", persistir_auditoria)
     persona = Usuario("user_1", "sid-expiracion", "org_1", "", "", ("CAJERO",), ())
     ayer = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
+    autoria = directorio._Autoria(8, 9, "sys")
     with entidad.en_entidad(entidad.Entidad(1, "org_1")), en_traza("expirar-1071"):
         with lab.begin() as c:
             c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
@@ -390,12 +394,12 @@ def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
         assert acceso.vigente(persona, int(time.time()))
         assert acceso.registrar_ingreso(persona)
         with lab.begin() as c:
-            directorio._expirar(c, 7, 20, ayer)
+            directorio._expirar(c, 7, 20, ayer, autoria)
         assert auth.sesion_invalidada(persona.id_sesion)
         assert not acceso.vigente(persona, int(time.time()))
         assert not acceso.registrar_ingreso(persona)
         with pytest.raises(HTTPException), lab.begin() as c:
-            directorio._expirar(c, 7, 21, ayer + timedelta(hours=1))
+            directorio._expirar(c, 7, 21, ayer + timedelta(hours=1), autoria)
         directorio._fallo("VIGENCIA_AGOTADA", 21)
         with lab.connect() as c:
             assert c.exec_driver_sql(
@@ -427,6 +431,9 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
     from app.core.trazabilidad import en_traza
     from app.modules.auth import directorio
 
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
     _auditoria(lab)
     monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
     monkeypatch.setattr(directorio.audit, "get_engine", lambda _: lab)
@@ -435,7 +442,8 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
     codigos = {30: "VIGENCIA_AGOTADA", 31: "PRINCIPAL_NO_ASIGNADA"}
     intentos = []
 
-    def rechazar(solicitud):
+    def rechazar(solicitud, ejecutor):
+        assert ejecutor == "sys"
         intentos.append((entidad.id_actual(), solicitud))
         raise problema(409, codigos[solicitud], "privado")
 
@@ -444,6 +452,9 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
         with entidad.en_entidad(entidad.Entidad(numero)), lab.begin() as c:
             c.exec_driver_sql(
                 "INSERT Seguridad.DirectorioPersonal(IdSolicitud,UsuarioID) VALUES(30,7),(31,7)"
+            )
+            c.exec_driver_sql(
+                f"INSERT Organizacion.Usuarios(IdEntidad,UsuarioID,KeyUsuario,Estado) VALUES({numero},{90 + numero},'sys','Activo')"
             )
     with entidad.en_entidad(entidad.Entidad(1)), en_traza("rechazo-1070"):
         assert directorio.sincronizar().errores == 2
@@ -465,13 +476,13 @@ def test_rechazo_definitivo_no_se_reintenta(lab, monkeypatch):
         assert [
             tuple(f)
             for f in c.exec_driver_sql("""
-            SELECT IdObjetivo,Descripcion FROM Auditoria.vw_Bitacora
+            SELECT IdObjetivo,Descripcion,UsuarioID FROM Auditoria.vw_Bitacora
             WHERE IdCorrelacion='rechazo-1070' AND Hash IS NOT NULL ORDER BY AuditoriaID
         """)
         ] == [
-            ("30", "VIGENCIA_AGOTADA"),
-            ("31", "PRINCIPAL_NO_ASIGNADA"),
-            ("31", "PRINCIPAL_NO_ASIGNADA"),
+            ("30", "VIGENCIA_AGOTADA", 91),
+            ("31", "PRINCIPAL_NO_ASIGNADA", 91),
+            ("31", "PRINCIPAL_NO_ASIGNADA", 91),
         ]
 
 
@@ -485,12 +496,22 @@ def test_baja_en_transaccion(lab, monkeypatch):
     monkeypatch.setattr(auth, "get_engine", lambda _: lab)
     monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
     monkeypatch.setattr(auth, "_revocadas", {})
+    monkeypatch.setattr(
+        "app.core.security.identidad_auditoria.codigo_matriz", lambda: "001"
+    )
     _auditoria(lab)
     persona = Usuario("user_1", "sesion", "org_1", "", "", ("ADMIN",), ())
     baja = directorio.Movimiento.model_validate({"accion": "Baja", "usuario": 7})
     with entidad.en_entidad(entidad.Entidad(1)):
         with lab.begin() as c:
             c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN'")
+            c.exec_driver_sql("""
+                CREATE TABLE Seguridad.SolicitudAprobacion(
+                    IdEntidad smallint NOT NULL, IdSolicitud bigint NOT NULL,
+                    IdInternoSolicitante int, IdInternoResolutor int,
+                    PRIMARY KEY(IdEntidad,IdSolicitud));
+                INSERT Seguridad.SolicitudAprobacion VALUES (1,100,8,9),(2,100,18,19);
+            """)
         assert acceso.vigente(persona, int(time.time()))
         assert acceso.registrar_ingreso(persona)
         from app.core.config.logs import trace_id_actual
@@ -534,11 +555,20 @@ def test_baja_en_transaccion(lab, monkeypatch):
         with lab.connect() as c:
             assert c.execute(
                 text("""
-                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion'), IdCorrelacion
+                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion'), IdCorrelacion,
+                  UsuarioID, JSON_VALUE(Cambios,'$.solicitante'), JSON_VALUE(Cambios,'$.aprobador')
                 FROM Auditoria.vw_Bitacora WHERE CodigoEvento='SEG_DIRECTORIO'
                   AND Resultado='Exitoso' AND Hash IS NOT NULL
             """)
-            ).one() == ("7", "100", "Baja", "directorio-baja-1070")
+            ).one() == (
+                "7",
+                "100",
+                "Baja",
+                "directorio-baja-1070",
+                9,
+                "8",
+                "9",
+            )
         with lab.connect() as c:
             assert (
                 c.scalar(text("SELECT COUNT(*) FROM Seguridad.SesionInvalidada")) == 1
@@ -648,6 +678,8 @@ def _auditoria(lab):
         DECLARE @db sysname = DB_NAME();
         EXEC sys.sp_set_session_context N'migration_database', @db;
         CREATE TABLE Seguridad.LogTransacciones(Id int PRIMARY KEY);
+        CREATE TABLE Seguridad.ContextoAgenciaSesion(
+            IdSesionHash binary(32) PRIMARY KEY, UsuarioID int, IdAgencia char(3), ExpiraUTC datetime2);
         CREATE TABLE Auditoria.Auditoria(
             AuditoriaID int IDENTITY PRIMARY KEY, UsuarioID int NULL, NombreAccion varchar(100),
             TablaAfectada varchar(100), IDRegistro varchar(100), FechaHora datetime,
