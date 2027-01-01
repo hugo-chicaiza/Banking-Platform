@@ -399,10 +399,14 @@ def cartera(pedir: Pedir, informe: Informe) -> None:
             informe.fallo(996, f"cartera PDF de {quien}: {_codigo(archivo)}")
             continue
         celdas = _columna_pdf(archivo.content, "Crédito", "Detalle", "Asesor")
-        if celdas - creditos_de[de]:
-            informe.fallo(996, f"la cartera PDF de {quien} trae créditos de la otra")
-        elif not listados <= celdas:
-            informe.fallo(996, f"la cartera PDF de {quien} no lista sus créditos")
+        # números de crédito de la copia de pruebas: se pueden imprimir
+        sobran, faltan = celdas - creditos_de[de], listados - celdas
+        if sobran or faltan:
+            informe.fallo(
+                996,
+                f"cartera PDF de {quien}: sobran {sorted(sobran)}, "
+                f"faltan {sorted(faltan)}",
+            )
         else:
             informe.ok(996, f"la cartera PDF de {quien} lista solo créditos propios")
 
@@ -543,8 +547,13 @@ def _columna_pdf(contenido: bytes, titulo: str, antes: str, despues: str) -> set
             ),
             len(trozos),
         )
+        # la tabla acaba en «Totales»: sus valores caen en el ancho de la columna
+        fin = next(
+            (i for i in range(cabecera, len(trozos)) if trozos[i][1] == "Totales"),
+            len(trozos),
+        )
         celda = ""
-        for x, texto in [*trozos[cabecera + 1 :], (0.0, "")]:
+        for x, texto in [*trozos[cabecera + 1 : fin], (0.0, "")]:
             if izquierda < x < derecha:
                 celda += texto
             elif celda:
