@@ -22,7 +22,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy import column, func, insert, select, table, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import entidad
 from app.core.database.db import get_engine
@@ -33,6 +35,7 @@ from app.modules.auditoria import integridad
 from app.modules.parametros.service import hoy
 from app.modules.transacciones.numeracion import bloquear_numeracion
 from scripts import conciliar_entidades, datos_sinteticos
+from scripts.datos_entidad import ErrorDatos, describir
 from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
 
 Pedir = Callable[..., httpx.Response]
@@ -241,6 +244,113 @@ def paralelo(informe: Informe) -> None:
         informe.ok(997, "B opera con la numeración de A retenida y repite su clave")
     else:
         informe.fallo(997, "la clave de A impide a B registrar la suya")
+
+
+def creditos(informe: Informe) -> None:
+    """#996: las dos tienen un crédito desembolsado."""
+    actor = datos_sinteticos.actor_sistema()
+    for de in (A, B):
+        quien = "A" if de == A else "B"
+        try:
+            with _en(de), get_engine("cooperativa").connect() as conn:
+                datos_sinteticos.asegurar_credito(conn, de, actor)
+        except ErrorDatos as exc:
+            informe.aviso(996, f"{quien} sin crédito sintético: {exc}")
+        except HTTPException as exc:
+            codigo = exc.detail["code"]  # pyright: ignore[reportArgumentType]
+            informe.aviso(996, f"{quien} sin crédito sintético: {codigo}")
+        except SQLAlchemyError as exc:
+            informe.fallo(996, f"crédito sintético de {quien}: {describir(exc)}")
+        else:
+            informe.ok(996, f"{quien} tiene un crédito desembolsado")
+
+
+_DEBITO_DE_CARTERA = text("""
+    SELECT TOP 1 m.IdCuentaContable,m.IdAsientoContable
+    FROM Credito.CreditoDesembolso d
+    JOIN Contabilidad.MovimientosContables m
+      ON m.IdTransaccion=d.IdTransaccionDesembolso AND m.IdEntidad=d.IdEntidad
+    WHERE d.IdEntidad=:e AND m.TipoMovimiento='DEBITO'
+    ORDER BY d.IdDesembolso DESC
+""")
+
+
+def mayor(pedir: Pedir, informe: Informe) -> None:
+    """#996: el mayor de la cartera de cada una; la otra no ve sus líneas."""
+    for de, otra in ((A, B), (B, A)):
+        quien = "A" if de == A else "B"
+        with _en(de), get_engine("cooperativa").connect() as conn:
+            linea = conn.execute(_DEBITO_DE_CARTERA, {"e": de}).first()
+        if linea is None:
+            informe.aviso(996, f"{quien} no tiene desembolso que ver en el mayor")
+            continue
+        cuenta, asiento = linea
+        with _en(de), get_engine("cooperativa").connect() as conn:
+            fecha = conn.execute(
+                select(_ASIENTO.c.FechaAsiento).where(
+                    _ASIENTO.c.IdAsientoContable == asiento
+                )
+            ).scalar_one()
+        camino = f"/contabilidad/cuentas-contables/{cuenta}/mayor"
+        rango = {"fechaDesde": str(fecha)[:10], "fechaHasta": str(fecha)[:10]}
+        suyo = pedir(de, "GET", camino, params={**rango, "pageSize": 100})
+        ajeno = pedir(otra, "GET", camino, params={**rango, "pageSize": 100})
+        if suyo.status_code != 200:
+            informe.aviso(996, f"mayor de {quien}: {_codigo(suyo)}")
+            continue
+        vistos = {m["idAsientoContable"] for m in suyo.json()["movimientos"]}
+        if asiento not in vistos:
+            informe.fallo(996, f"el mayor de {quien} no trae su desembolso")
+        elif ajeno.status_code == 200 and asiento in {
+            m["idAsientoContable"] for m in ajeno.json()["movimientos"]
+        }:
+            informe.fallo(996, f"el mayor de {quien} se ve desde la otra")
+        elif ajeno.status_code not in (200, 404):
+            informe.aviso(996, f"mayor de {quien} desde la otra: {_codigo(ajeno)}")
+        else:
+            informe.ok(996, f"el mayor de {quien} trae su desembolso y solo ella")
+
+
+def cartera(pedir: Pedir, informe: Informe) -> None:
+    """#996: el reporte de cartera lista los créditos propios y ninguno ajeno."""
+    creditos_de: dict[int, set[str]] = {}
+    for de in (A, B):
+        with _en(de), get_engine("cooperativa").connect() as conn:
+            creditos_de[de] = set(
+                conn.execute(
+                    text(
+                        "SELECT NumeroCredito FROM Credito.Credito WHERE IdEntidad=:e"
+                    ),
+                    {"e": de},
+                ).scalars()
+            )
+    for de, otra in ((A, B), (B, A)):
+        quien = "A" if de == A else "B"
+        pendiente = pedir(de, "GET", "/contabilidad/cierres-diarios/pendiente")
+        corte = (
+            pendiente.json().get("ultimoCerrado")
+            if pendiente.status_code == 200
+            else None
+        )
+        if not corte:
+            informe.aviso(996, f"cartera de {quien}: no tiene un día cerrado")
+            continue
+        vista = pedir(
+            de,
+            "POST",
+            "/reportes/CRE-01/vista",
+            json={"filtros": {"corte": corte}, "pageSize": 100},
+        )
+        if vista.status_code != 200:
+            informe.aviso(996, f"cartera de {quien}: {_codigo(vista)}")
+            continue
+        listados = {f["credito"] for f in vista.json()["items"] if f.get("credito")}
+        if listados & creditos_de[otra]:
+            informe.fallo(996, f"la cartera de {quien} trae créditos de la otra")
+        elif not listados & creditos_de[de]:
+            informe.aviso(996, f"la cartera de {quien} al corte no lista créditos")
+        else:
+            informe.ok(996, f"la cartera de {quien} lista solo créditos propios")
 
 
 def reportes(pedir: Pedir, informe: Informe) -> None:
@@ -508,13 +618,16 @@ def _correr() -> int:
         (985, lambda: conciliacion(informe)),
         (993, lambda: objetos_sql(informe)),
         (995, lambda: depositos(pedir, informe)),
+        (996, lambda: creditos(informe)),
         (996, lambda: reportes(pedir, informe)),
+        (996, lambda: mayor(pedir, informe)),
         (997, lambda: paralelo(informe)),
         (1000, lambda: tareas_de_a(informe, corridas)),
         (999, lambda: fallo_de_tarea(informe, corridas)),
         (1008, lambda: bitacora(informe)),
-        # El último: deja un día de B cerrado
+        # Deja un día de B cerrado, que la cartera necesita como corte
         (1001, lambda: cierre(pedir, informe)),
+        (996, lambda: cartera(pedir, informe)),
     )
     for issue, parte in partes:
         try:
