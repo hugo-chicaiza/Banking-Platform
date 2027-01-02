@@ -185,7 +185,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Conteo"
+                  "$ref": "#/components/schemas/ConteoDirectorio"
                 }
               }
             },
@@ -4660,7 +4660,7 @@
         "title": "Cancelacion",
         "type": "object"
       },
-      "Conteo": {
+      "ConteoDirectorio": {
         "properties": {
           "errores": {
             "default": 0,
@@ -4672,13 +4672,23 @@
             "title": "Modificados",
             "type": "integer"
           },
+          "pendientesReintento": {
+            "default": 0,
+            "title": "Pendientesreintento",
+            "type": "integer"
+          },
           "procesados": {
             "default": 0,
             "title": "Procesados",
             "type": "integer"
+          },
+          "yaAplicados": {
+            "default": 0,
+            "title": "Yaaplicados",
+            "type": "integer"
           }
         },
-        "title": "Conteo",
+        "title": "ConteoDirectorio",
         "type": "object"
       },
       "DesbloqueoPersonal": {

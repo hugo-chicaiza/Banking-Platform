@@ -61,7 +61,6 @@ from app.core.security.auth import (
 )
 from app.core.security.operador import agencia_de_consulta, exigir_id_interno
 from app.core.security.origen import resolver_origen_front
-from app.core.tareas.ejecutor import Conteo
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
@@ -76,7 +75,7 @@ from app.modules.auth.agencias_schemas import (
     TrasladoUsuario,
 )
 from app.modules.auth.atajos import AtajosInicio, AtajosInicioUpdate
-from app.modules.auth.directorio import Movimiento
+from app.modules.auth.directorio import ConteoDirectorio, Movimiento
 from app.modules.auth.excepcion_mfa import EstadoExcepcion, Excepcion
 from app.modules.auth.excepcion_mfa import consultar as consultar_excepcion
 from app.modules.auth.schemas import (
@@ -892,7 +891,7 @@ def movimiento_directorio(
 
 
 @router_usuarios.post("/directorio/sincronizar", operation_id="SEG008Sincronizar")
-def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
+def sincronizar_directorio(admin: EditorUsuarios) -> ConteoDirectorio:
     """Requiere ADMIN sin CAJERO ni ASESOR y seg:directorio:sincronizar.
     Procesa movimientos de la entidad autenticada. Revalida a ambas personas,
     sus permisos y el comprobante. Un 200 con errores no acredita la aplicación.

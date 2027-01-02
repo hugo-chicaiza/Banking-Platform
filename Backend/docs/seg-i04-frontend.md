@@ -149,8 +149,10 @@ Consultar `GET /api/v1/aprobaciones/{idSolicitud}`. Reutilizar la bandeja de apr
 `POST /api/v1/usuarios/directorio/sincronizar` no lleva cuerpo y devuelve HTTP 200 con un resumen de la entidad.
 
 ```json
-{"procesados":1,"modificados":1,"errores":0}
+{"procesados":3,"modificados":1,"errores":0,"yaAplicados":1,"pendientesReintento":1}
 ```
+
+`procesados` cuenta las solicitudes seleccionadas al inicio y `modificados` las aplicadas por esta ejecución. `yaAplicados` cuenta las que otra ejecución ya confirmó. `pendientesReintento` cuenta las que seguían pendientes por concurrencia al consultar de nuevo. Mostrar los dos últimos contadores por separado y usar cero si faltan en una versión anterior. Si hay pendientes, informar «Se reintentará en la próxima sincronización» y permitir copiar `X-Request-Id`. Mantener desactivado el reintento del cliente. El lote puede incluir también errores de revocación, por lo que no se deben deducir estados por resta.
 
 Si errores es positivo, informar del procesamiento parcial. No repetir la solicitud original. El conteo no identifica qué usuario cambió. Actualizar la ficha y la bandeja. Ante 401 volver al ingreso, 403 indicar falta de autorización, 404 informar que el usuario no está disponible y 409 refrescar antes de reintentar. Mostrar los errores de validación con el formato application/problem+json.
 
