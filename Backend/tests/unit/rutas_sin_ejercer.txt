@@ -90,6 +90,7 @@ POST /api/v1/clientes/alta-temporal/{tramite}/confirmacion
 POST /api/v1/clientes/reincorporaciones
 POST /api/v1/clientes/validaciones/documento
 POST /api/v1/clientes/{idCliente}/archivos
+POST /api/v1/clientes/{idCliente}/fusion
 POST /api/v1/clientes/{idCliente}/relaciones/firmantes
 POST /api/v1/clientes/{idCliente}/relaciones/personales
 POST /api/v1/clientes/{idCliente}/relaciones/representacion

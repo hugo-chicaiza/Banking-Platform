@@ -1840,7 +1840,7 @@ def test_consultas_contrato_openapi_sin_sockets():
     contrato = app.openapi()
     for metodo, sufijo, operacion, modelo, roles in [
         ("post", "/busqueda", "CLI03", "PageCliente", router._ROLES_CONSULTA),
-        ("get", "/{idCliente}", "CLI04", "Cliente", router._ROLES_CONSULTA),
+        ("get", "/{idCliente}", "CLI04", "ClienteDetalle", router._ROLES_CONSULTA),
         (
             "get",
             "/{idCliente}/perfil",

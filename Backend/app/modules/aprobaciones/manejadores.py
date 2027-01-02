@@ -160,6 +160,7 @@ def registro_inicial() -> Registro:
         OPERACION_DOCUMENTOS,
     )
     from app.modules.clientes.aprobacion_estado import OPERACION_ESTADO
+    from app.modules.clientes.aprobacion_fusion import OPERACION_FUSION
     from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
         OPERACION_REEVALUACION,
     )
@@ -254,6 +255,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_REEVALUACION)
     registro.agregar(OPERACION_ESTADO)
     registro.agregar(OPERACION_REINCORPORACION)
+    registro.agregar(OPERACION_FUSION)
     registro.agregar(solicitud_tarjeta)
     registro.agregar(OPERACION_REGLA_ALERTA)
     registro.agregar(OPERACION_REGLA_NEGOCIO)

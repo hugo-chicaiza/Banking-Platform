@@ -49,6 +49,11 @@ HOY = date(2026, 11, 26)
 OBJETIVO_10 = objetivo(10)
 
 
+@pytest.fixture(autouse=True)
+def _ficha_sin_unir(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(repository, "ficha_vigente", lambda _c, _id: None)
+
+
 def _assert_problema(
     exc: pytest.ExceptionInfo[HTTPException], status: int, code: str
 ) -> None:
@@ -409,6 +414,29 @@ def test_manejador_contenido_invalido_422(
     with pytest.raises(HTTPException) as exc:
         manejador.preparar(conn, OBJETIVO_10, contenido_invalido, hoy=HOY)
     _assert_problema(exc, 422, "CONTENIDO_INVALIDO")
+
+
+def test_una_ficha_unida_a_otra_no_se_reincorpora(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        repository,
+        "bloquear_datos_sensibles",
+        lambda _c, _id: {
+            "id_cliente": 10,
+            "estado": "Eliminado",
+            "tipo_cliente": "Natural",
+            "tipo_documento": "C",
+        },
+    )
+    monkeypatch.setattr(repository, "ficha_vigente", lambda _c, _id: 20)
+    contenido = ContenidoReincorporacion(
+        datos=_payload_reincorporacion(), modificado_por=15, direccion_ip="192.0.2.10"
+    ).model_dump(mode="json", by_alias=True)
+
+    with pytest.raises(HTTPException) as exc:
+        MANEJADOR_REINCORPORACION.preparar(MagicMock(), OBJETIVO_10, contenido, hoy=HOY)
+    _assert_problema(exc, 409, "FICHA_UNIDA")
 
 
 # ---------------------------------------------------------------------------

@@ -188,6 +188,18 @@ FUNCIONES = (
         ("clientes.consultar",),
     ),
     _f(
+        "clientes.unir",
+        "Unir fichas repetidas",
+        "Clientes",
+        GESTORES,
+        (
+            ("GET", C + "/{idCliente}/fusion/{idPrincipal}"),
+            ("POST", C + "/{idCliente}/fusion"),
+        ),
+        "/clientes-busqueda",
+        ("clientes.consultar",),
+    ),
+    _f(
         "clientes.verHistorial",
         "Ver historial del cliente",
         "Clientes",
