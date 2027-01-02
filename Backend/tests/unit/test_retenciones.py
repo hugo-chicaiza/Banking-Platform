@@ -119,6 +119,8 @@ def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambia
     )
     monkeypatch.setattr(cambio, "edad_mayoria", Mock(return_value=18))
     monkeypatch.setattr(cambio, "cliente_elegible", Mock(return_value=(True, [])))
+    exigir = Mock()
+    monkeypatch.setattr(cambio.requisitos_producto, "exigir", exigir)
     cuenta_contable = Mock(side_effect=[2001, 2002])
     monkeypatch.setattr(cambio, "cuenta_contable", cuenta_contable)
     dia_contable = date(2026, 11, 26)
@@ -160,6 +162,8 @@ def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambia
         manejador.aplicar(conn, objetivo, datos, "solicitante", 3)
 
     bloquear.assert_called_once_with(conn, 8)
+    exigir.assert_called_once()
+    assert exigir.call_args.args[2] == 5  # los requisitos del destino
     assert cuenta_contable.call_args_list == [
         ((conn, 4, "CAPITAL", dia_contable), {}),
         ((conn, 5, "CAPITAL", dia_contable), {}),

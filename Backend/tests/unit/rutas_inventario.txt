@@ -254,6 +254,7 @@ entidad GET /api/v1/clientes/{idCliente}/evaluaciones-riesgo
 entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo
 entidad GET /api/v1/clientes/{idCliente}/evaluaciones-riesgo/estado
 entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo/reevaluaciones
+entidad POST /api/v1/clientes/{idCliente}/excepciones-requisito
 entidad POST /api/v1/clientes/{idCliente}/fusion
 entidad GET /api/v1/clientes/{idCliente}/fusion/{idPrincipal}
 entidad GET /api/v1/clientes/{idCliente}/habilitacion
@@ -271,6 +272,7 @@ entidad GET /api/v1/clientes/{idCliente}/relaciones/tutor
 entidad POST /api/v1/clientes/{idCliente}/relaciones/tutor
 entidad GET /api/v1/clientes/{idCliente}/relaciones/tutor/candidatos/{idTutor}/correo
 entidad POST /api/v1/clientes/{idCliente}/relaciones/tutor/relevo
+entidad GET /api/v1/clientes/{idCliente}/requisitos-producto/{idSubProducto}
 entidad POST /api/v1/clientes/{idCliente}/revelacion
 entidad POST /api/v1/clientes/{idCliente}/revelacion/desafio
 entidad GET /api/v1/contabilidad/apertura
@@ -569,6 +571,8 @@ entidad PUT /api/v1/productos/subproductos/{id_sub}/numeracion
 entidad POST /api/v1/productos/subproductos/{id_sub}/numeracion/ejemplo
 entidad GET /api/v1/productos/subproductos/{id_sub}/regla-calendario
 entidad PUT /api/v1/productos/subproductos/{id_sub}/regla-calendario
+entidad GET /api/v1/productos/subproductos/{id_sub}/requisitos
+entidad PUT /api/v1/productos/subproductos/{id_sub}/requisitos
 entidad POST /api/v1/productos/subproductos/{id_sub}/restricciones
 entidad DELETE /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}
 entidad PATCH /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}

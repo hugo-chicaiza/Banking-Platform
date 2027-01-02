@@ -91,6 +91,7 @@ def test_primer_deposito_respeta_minimo_rollback_y_concurrencia(monkeypatch, mot
     monkeypatch.setattr(
         service, "cliente_habilitado", lambda *_: SimpleNamespace(habilitado=True)
     )
+    monkeypatch.setattr(service.requisitos_producto, "exigir", lambda *_: None)
     with pytest.raises(HTTPException) as rechazo, motor.begin() as conn:
         service.activar_si_corresponde(conn, 1, Decimal(10), 10)
     assert rechazo.value.status_code == 422

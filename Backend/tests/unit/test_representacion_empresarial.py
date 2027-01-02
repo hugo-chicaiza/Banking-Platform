@@ -222,6 +222,8 @@ def test_apertura_empresarial_vincula_evidencia_o_rechaza_antes_de_escribir(
         },
     )
     monkeypatch.setattr(cuentas, "cliente_habilitado", lambda *_: Mock(habilitado=True))
+    exigir = Mock()
+    monkeypatch.setattr(cuentas.requisitos_producto, "exigir", exigir)
     monkeypatch.setattr(
         cuentas.repository,
         "obtener_subproducto",
@@ -269,6 +271,7 @@ def test_apertura_empresarial_vincula_evidencia_o_rechaza_antes_de_escribir(
         )
         validar.assert_called_once_with(conn, 5, 7, HOY)
         crear.assert_called_once()
+        exigir.assert_called_once_with(conn, 42, 1, HOY)
         sql, parametros = conn.execute.call_args.args
         assert "INSERT Cuentas.CuentaAutorizado" in str(sql)
         assert parametros == {

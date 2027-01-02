@@ -466,6 +466,15 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/clientes/{idCliente}/fusion"): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    (
+        "GET",
+        "/api/v1/clientes/{idCliente}/requisitos-producto/{idSubProducto}",
+    ): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/excepciones-requisito"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
     ("GET", "/api/v1/clientes/{idCliente}/historial"): (
         "SUPERVISOR",
         "AUDITOR",
@@ -1208,6 +1217,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "/api/v1/productos/subproductos/{id_sub}/regla-calendario",
     ): CONSULTA_PRODUCTOS,
     ("PUT", "/api/v1/productos/subproductos/{id_sub}/regla-calendario"): ("ADMIN",),
+    ("GET", "/api/v1/productos/subproductos/{id_sub}/requisitos"): CONSULTA_PRODUCTOS,
+    ("PUT", "/api/v1/productos/subproductos/{id_sub}/requisitos"): ("ADMIN",),
     ("GET", "/api/v1/productos/subproductos/{id_sub}/condiciones"): CONSULTA_PRODUCTOS,
     ("POST", "/api/v1/productos/subproductos/{id_sub}/condiciones"): ("ADMIN",),
     ("DELETE", "/api/v1/productos/subproductos/{id_sub}/condiciones/{id_registro}"): (
