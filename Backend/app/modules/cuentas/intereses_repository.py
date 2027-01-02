@@ -2,8 +2,12 @@
 
 from datetime import date
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Connection, text
+
+if TYPE_CHECKING:
+    from app.modules.cuentas.intereses_ajuste import Ajuste
 
 
 def instalado(conn: Connection) -> bool:
@@ -32,11 +36,12 @@ def cuenta(conn: Connection, id_cuenta: int, agencia: str):
     ).one_or_none()
 
 
-def al_corte(conn: Connection, fecha: date):
+def al_corte(conn: Connection, fecha: date, id_cuenta: int | None = None):
     """Reconstruye saldo y subproducto con los movimientos y eventos fechados.
 
     La activación es UTC. El cierre registra la hora de Ecuador. Los movimientos
-    corresponden a su fecha contable, aunque se hayan confirmado otro día.
+    corresponden a su fecha contable, aunque se hayan confirmado otro día. Un reverso
+    con fecha valor (PAR-I05) cuenta desde ese día, aunque se contabilice después.
     """
     return conn.execute(
         text("""
@@ -45,7 +50,8 @@ def al_corte(conn: Connection, fecha: date):
                         WHEN CHARINDEX(' a ',cambio.Detalle)>13 THEN
                              TRY_CONVERT(int,SUBSTRING(cambio.Detalle,13,CHARINDEX(' a ',cambio.Detalle)-13))
                    END AS Subproducto,
-                   COALESCE(anterior.SaldoPosterior, posterior.SaldoAnterior, c.Saldo) AS Saldo
+                   COALESCE(anterior.SaldoPosterior, posterior.SaldoAnterior, c.Saldo)
+                       + COALESCE(valor.Efecto, 0) AS Saldo
             FROM Cuentas.Cuenta c WITH (HOLDLOCK)
             JOIN ProductosFinancieros.Producto p ON p.IdProducto=c.IdProducto
             OUTER APPLY (
@@ -69,13 +75,20 @@ def al_corte(conn: Connection, fecha: date):
                   AND e.FechaEvento>=DATEADD(hour,5,DATEADD(day,1,CAST(:fecha AS datetime2)))
                 ORDER BY e.FechaEvento,e.IdCuentaEvento
             ) cambio
-            WHERE p.TipoCuenta='Ahorro'
+            OUTER APPLY (
+                SELECT SUM(CASE m.TipoMovimiento WHEN 'C' THEN m.Monto ELSE -m.Monto END) AS Efecto
+                FROM Transacciones.ReversoFechaValor v
+                JOIN Cuentas.MovimientoTransaccion m ON m.IdTransaccion=v.IdTransaccion
+                JOIN Contabilidad.FechaContable f ON f.IdFechaContable=m.IdFechaContable
+                WHERE v.FechaValor<=:fecha AND f.Fecha>:fecha AND m.IdCuenta=c.IdCuenta
+            ) valor
+            WHERE p.TipoCuenta='Ahorro' AND (:cuenta IS NULL OR c.IdCuenta=:cuenta)
               AND c.FechaActivacion<DATEADD(hour,5,DATEADD(day,1,CAST(:fecha AS datetime2)))
               AND (c.Estado IN ('Activa','Inactiva','Bloqueada')
                    OR (c.Estado='Cerrada' AND CONVERT(date,c.FechaCierre)>:fecha))
             ORDER BY c.IdCuenta
         """),
-        {"fecha": fecha},
+        {"fecha": fecha, "cuenta": id_cuenta},
     ).all()
 
 
@@ -92,6 +105,10 @@ def pendientes(conn: Connection, fecha: date, id_cuenta: int | None = None):
                 FROM Cuentas.InteresCapitalizacion p
                 JOIN Cuentas.InteresCapitalizacionDetalle d ON d.IdCapitalizacion=p.IdCapitalizacion
                 WHERE p.FechaCorte<=:fecha AND (:cuenta IS NULL OR p.IdCuenta=:cuenta)
+                UNION ALL
+                SELECT IdCuenta,IdPasivo,Interes,Contabilizado
+                FROM Cuentas.InteresAjuste
+                WHERE Fecha<=:fecha AND (:cuenta IS NULL OR IdCuenta=:cuenta)
             )
             SELECT IdCuenta,IdPasivo,SUM(Exacto) AS Exacto,SUM(Contabilizado) AS Contabilizado
             FROM saldos
@@ -99,6 +116,81 @@ def pendientes(conn: Connection, fecha: date, id_cuenta: int | None = None):
         """),
         {"fecha": fecha, "cuenta": id_cuenta},
     ).all()
+
+
+def pagado_desde(conn: Connection, id_cuenta: int, fecha: date) -> bool:
+    return bool(
+        conn.scalar(
+            text("""
+                SELECT CASE WHEN EXISTS (
+                    SELECT 1 FROM Cuentas.InteresCapitalizacion
+                    WHERE IdCuenta=:cuenta AND FechaCorte>=:fecha
+                ) THEN 1 ELSE 0 END
+            """),
+            {"cuenta": id_cuenta, "fecha": fecha},
+        )
+    )
+
+
+def devengado_por_dia(conn: Connection, id_cuenta: int, desde: date, hasta: date):
+    """Interés vigente de cada día: el devengado más las correcciones ya registradas."""
+    return conn.execute(
+        text("""
+            SELECT Fecha,MAX(IdPasivo) AS IdPasivo,MAX(Tasa) AS Tasa,SUM(Interes) AS Interes
+            FROM (
+                SELECT Fecha,IdPasivo,Tasa,Interes FROM Cuentas.InteresDevengado
+                WHERE IdCuenta=:cuenta AND Fecha BETWEEN :desde AND :hasta
+                UNION ALL
+                SELECT Fecha,IdPasivo,Tasa,InteresCorregido-InteresAnterior
+                FROM Cuentas.InteresAjusteDia
+                WHERE IdCuenta=:cuenta AND Fecha BETWEEN :desde AND :hasta
+            ) d
+            GROUP BY Fecha
+        """),
+        {"cuenta": id_cuenta, "desde": desde, "hasta": hasta},
+    ).all()
+
+
+def guardar_ajuste(
+    conn: Connection, id_transaccion: int, ajuste: "Ajuste", asiento: int | None
+) -> None:
+    clave = {
+        "transaccion": id_transaccion,
+        "cuenta": ajuste.id_cuenta,
+        "pasivo": ajuste.id_pasivo,
+    }
+    conn.execute(
+        text("""
+            INSERT Cuentas.InteresAjuste
+                (IdTransaccion,IdCuenta,IdPasivo,Fecha,Interes,Contabilizado,IdAsiento)
+            VALUES (:transaccion,:cuenta,:pasivo,:fecha,:interes,:contabilizado,:asiento)
+        """),
+        {
+            **clave,
+            "fecha": ajuste.hasta,
+            "interes": ajuste.interes,
+            "contabilizado": ajuste.contabilizado,
+            "asiento": asiento,
+        },
+    )
+    conn.execute(
+        text("""
+            INSERT Cuentas.InteresAjusteDia
+                (IdTransaccion,IdCuenta,IdPasivo,Fecha,SaldoBase,Tasa,InteresAnterior,InteresCorregido)
+            VALUES (:transaccion,:cuenta,:pasivo,:fecha,:saldo,:tasa,:anterior,:corregido)
+        """),
+        [
+            {
+                **clave,
+                "fecha": dia.fecha,
+                "saldo": dia.saldo,
+                "tasa": dia.tasa,
+                "anterior": dia.anterior,
+                "corregido": dia.corregido,
+            }
+            for dia in ajuste.dias
+        ],
+    )
 
 
 def guardar_dia(conn: Connection, fecha: date, id_contable: int) -> None:
@@ -170,6 +262,9 @@ def periodos(conn: Connection, cuenta_id: int):
                        Interes AS Devengado,CAST(0 AS decimal(18,2)) AS Bruto,
                        CAST(0 AS decimal(18,2)) AS Retencion
                 FROM Cuentas.InteresDevengado WHERE IdCuenta=:cuenta
+                UNION ALL
+                SELECT DATEFROMPARTS(YEAR(Fecha),MONTH(Fecha),1),InteresCorregido-InteresAnterior,0,0
+                FROM Cuentas.InteresAjusteDia WHERE IdCuenta=:cuenta
                 UNION ALL
                 SELECT DATEFROMPARTS(YEAR(FechaCorte),MONTH(FechaCorte),1),0,Bruto,Retencion
                 FROM Cuentas.InteresCapitalizacion WHERE IdCuenta=:cuenta

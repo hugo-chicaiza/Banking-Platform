@@ -83,6 +83,24 @@ def contabilidad(monkeypatch):
     return lineas, escrituras
 
 
+def test_operacion_invertida_cambia_los_lados_y_la_huella(operacion, contabilidad):
+    """PAR-I05: corrige con la misma plantilla y no se confunde con la original."""
+    _, escrituras = contabilidad
+    with create_engine("sqlite://").begin() as conn:
+        generar_asiento(conn, operacion)
+        generar_asiento(conn, replace(operacion, invertida=True))
+    normal, invertida = (
+        llamada.args for llamada in escrituras["insertar_lineas_asiento"].call_args_list
+    )
+    assert [linea["lado"] for linea in normal[-1]] == ["DEBITO", "CREDITO"]
+    assert [linea["lado"] for linea in invertida[-1]] == ["CREDITO", "DEBITO"]
+    huellas = {
+        llamada.args[1]["huella"]
+        for llamada in escrituras["insertar_asiento_automatico"].call_args_list
+    }
+    assert len(huellas) == 2
+
+
 def test_generar_y_reintentar_evento(operacion, contabilidad, monkeypatch):
     _, escrituras = contabilidad
     with create_engine("sqlite://").begin() as conn:

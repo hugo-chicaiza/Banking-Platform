@@ -592,7 +592,8 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         "Cuentas": (
             "AsignacionRedencion CertificadoAportacion CertificadoMovimiento "
             "Cuenta CuentaAutorizado CuentaEvento "
-            "InteresCapitalizacion InteresCapitalizacionDetalle InteresDevengado "
+            "InteresAjuste InteresAjusteDia InteresCapitalizacion "
+            "InteresCapitalizacionDetalle InteresDevengado "
             "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
             "RedencionAportes Retencion"
         ),
@@ -614,7 +615,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InterbancariaResolucion InterbancariaResultado InterbancariaTrabajo "
             "InterbancariaTransitoAuxiliar InterbancariaTransitoConciliacion "
             "InterbancariaTransitoDiferencia LoteInterbancario OperacionInusual OrdenInterbancaria "
-            "RechazoVentanillaSinCuenta ReintentoVentanilla SecuenciaDiaria "
+            "RechazoVentanillaSinCuenta ReintentoVentanilla ReversoFechaValor SecuenciaDiaria "
             "Transaccion TransaccionComision TransaccionPersona "
             "TransaccionTipoEntidad TransferenciaRecibida"
         ),
