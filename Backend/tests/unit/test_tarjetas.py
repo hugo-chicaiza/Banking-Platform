@@ -127,6 +127,9 @@ def seg(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def dependencias_e610(monkeypatch):
+    monkeypatch.setattr(
+        service.requisitos_producto, "exigir", lambda *_a: None
+    )  # Sus reglas se prueban en test_requisitos_producto.py
     monkeypatch.setattr(repository, "obtener_envio", lambda *_a: None)
     monkeypatch.setattr(repository, "agencia_solicitud", lambda *_a: None)
     monkeypatch.setattr(
@@ -534,6 +537,19 @@ def test_emitir_usa_el_subproducto_elegido(client, emision, monkeypatch):
     assert recibido == {"producto": 4, "sub": 6}
     assert emision["tarjeta"]["id_sub_producto"] == 6
     assert emision["tarjeta"]["id_bin"] == 1
+
+
+def test_emitir_sin_lo_que_exige_el_producto_409(client, emision, monkeypatch):
+    def exigir(_conn, _cliente, sub_producto, _fecha):
+        assert sub_producto == PAYLOAD["idSubProducto"]
+        raise HTTPException(409, {"code": "REQUISITOS_PRODUCTO_PENDIENTES"})
+
+    monkeypatch.setattr(service.requisitos_producto, "exigir", exigir)
+
+    r = client.post(BASE, json=PAYLOAD)
+
+    assert r.status_code == 409 and _code(r) == "REQUISITOS_PRODUCTO_PENDIENTES"
+    assert "tarjeta" not in emision
 
 
 def test_emitir_subproducto_inexistente_o_de_otro_producto_422(

@@ -327,6 +327,7 @@ def test_admin_abre_cuenta_y_conserva_acceso_global(client, base, monkeypatch):
     monkeypatch.setattr(
         cuentas, "cliente_habilitado", lambda *_: SimpleNamespace(habilitado=True)
     )
+    monkeypatch.setattr(cuentas.requisitos_producto, "exigir", lambda *_: None)
     monkeypatch.setattr(
         cuentas.repository,
         "obtener_subproducto",

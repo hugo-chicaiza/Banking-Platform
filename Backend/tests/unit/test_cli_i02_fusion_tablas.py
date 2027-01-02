@@ -14,6 +14,7 @@ BACKEND = Path(__file__).resolve().parents[2]
 SE_QUEDAN = {
     "Clientes.ConsentimientoFinalidad": "evidencia de lo que se aceptó en esa ficha",
     "Clientes.ConsultaExterna": "constancia atada al consentimiento de esa ficha",
+    "Clientes.ExcepcionRequisito": "autorización dada para esa ficha y con fecha de fin",
     "Clientes.PersonaFusion": "es el vínculo entre las dos fichas",
     "Clientes.RiesgoEvaluacionIntento": "evaluación hecha con los datos de esa ficha",
     "Clientes.RiesgoReevaluacion": "turno de esa evaluación; la principal abre el suyo",

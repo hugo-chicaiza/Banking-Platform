@@ -261,6 +261,14 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
             "THEN 0 ELSE 1 END"
         ),
     ),
+    (
+        "cooperativa",
+        "202701021400_cli_i05_requisitos_producto",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Clientes.ExcepcionRequisito') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
+    ),
 )
 
 # Retira el esquema E201 (borra datos): se ensaya sobre las bases guardadas y se devuelven

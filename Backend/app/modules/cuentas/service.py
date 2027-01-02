@@ -14,6 +14,7 @@ from app.core.security.auth import Usuario
 from app.core.security.operador import RegistroAuditado, encolar_evento
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.clientes import repository as clientes_repository
+from app.modules.clientes import requisitos_producto
 from app.modules.clientes import service as clientes_service
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.clientes.relaciones import (
@@ -441,6 +442,9 @@ def activar_si_corresponde(
             "El titular perdió la habilitación para activar la cuenta.",
             bloqueos=habilitacion.motivos,
         )
+    requisitos_producto.exigir(
+        conn, cuenta["IdCliente"], cuenta["IdSubProducto"], hoy()
+    )
     if conn.execute(_EN_ABSORCION, {"id": id_cuenta}).scalar() is not None:
         raise problema(
             409,
@@ -536,6 +540,9 @@ def abrir_cuenta_pendiente(
                 "El subproducto no es elegible para este cliente.",
                 bloqueos=motivos,
             )
+        requisitos_producto.exigir(
+            conn, payload.id_cliente, payload.id_sub_producto, fecha
+        )
         rol = rol_para_apertura(
             conn, cliente["tipo_cliente"], cliente["fecha_nacimiento"], fecha
         )

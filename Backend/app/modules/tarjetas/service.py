@@ -27,6 +27,7 @@ from app.core.security.hsm import (
 from app.core.security.pin_version import PinVersionNoDisponible
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
+from app.modules.clientes import requisitos_producto
 from app.modules.cuentas.certificados import es_cuenta_certificado
 from app.modules.notificaciones import eventos
 from app.modules.productos.service import cliente_elegible
@@ -416,6 +417,11 @@ def _emitir(
                 bloqueos=bloqueos,
             )
         reemision = ciclo.validar_reemision(conn, payload, cuenta["id_cliente"])
+        # Reponer o renovar no es un producto nuevo: el cliente ya lo tiene
+        if not reemision:
+            requisitos_producto.exigir(
+                conn, cuenta["id_cliente"], payload.id_sub_producto, ciclo.hoy()
+            )
         anteriores = (payload.id_tarjeta_reemplazada,) if reemision else ()
         if not payload.es_extension and repository.principal_viva(
             conn, payload.id_cuenta, *anteriores

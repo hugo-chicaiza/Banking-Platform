@@ -168,6 +168,7 @@ def registro_inicial() -> Registro:
         OPERACION_REINCORPORACION,
     )
     from app.modules.clientes.aprobacion_riesgo import OPERACION_RIESGO
+    from app.modules.clientes.excepcion_requisito import OPERACION_EXCEPCION
     from app.modules.contabilidad.asientos_manuales import (
         OPERACION_ASIENTO_MANUAL,
         OPERACION_REVERSO,
@@ -256,6 +257,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_ESTADO)
     registro.agregar(OPERACION_REINCORPORACION)
     registro.agregar(OPERACION_FUSION)
+    registro.agregar(OPERACION_EXCEPCION)
     registro.agregar(solicitud_tarjeta)
     registro.agregar(OPERACION_REGLA_ALERTA)
     registro.agregar(OPERACION_REGLA_NEGOCIO)

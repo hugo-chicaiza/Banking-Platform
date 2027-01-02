@@ -1309,6 +1309,7 @@ def test_la_cuenta_destino_se_activa_solo_al_mover_dinero(motor, monkeypatch):
         "cliente_habilitado",
         lambda *_: SimpleNamespace(habilitado=True, motivos=[]),
     )
+    monkeypatch.setattr(cuentas_service.requisitos_producto, "exigir", lambda *_: None)
     socio = _socio(motor)
     destino = _cuenta(motor, _TERCERO, 0, "PendienteDeposito")
     numero = _uno(

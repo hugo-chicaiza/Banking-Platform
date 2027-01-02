@@ -20,6 +20,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
         (
             "Cliente",
             "ClienteEstado",
+            "ClienteExcepcion",
             "ClienteFusion",
             "ClienteReincorporacion",
             "Clientes.Cliente",
@@ -27,6 +28,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Clientes.ClientesHis",
             "Clientes.ContactoTutor",
             "Clientes.Direcciones",
+            "Clientes.ExcepcionRequisito",
             "Clientes.PersonaFusion",
         ),
     ),
@@ -299,6 +301,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "ProductosFinancieros.SubProducto",
             "ProductosFinancieros.SubProductoCalendario",
             "ProductosFinancieros.SubProductoCondicion",
+            "ProductosFinancieros.SubProductoRequisito",
             "ProductosFinancieros.TipoProducto",
             "ProductosFinancieros.TipoRestriccion",
         ),

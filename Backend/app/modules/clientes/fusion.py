@@ -274,7 +274,8 @@ def _aprobaciones_en_curso(
             FROM Seguridad.SolicitudAprobacion AS s
             JOIN @objetivo AS o
               ON o.Clase = 'cliente' AND s.IdObjetivo = o.Id AND s.TipoObjetivo IN (
-                    'Cliente', 'ClienteDocumento', 'ClienteEstado', 'ClienteFusion',
+                    'Cliente', 'ClienteDocumento', 'ClienteEstado', 'ClienteExcepcion',
+                    'ClienteFusion',
                     'ClienteReevaluacionRiesgo', 'ClienteReincorporacion', 'ClienteRiesgo')
               OR o.Clase = 'cuenta' AND s.IdObjetivo = o.Id
                     AND s.TipoObjetivo IN ('Cuenta', 'CuentaRetencion')

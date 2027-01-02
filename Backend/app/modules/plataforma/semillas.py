@@ -523,6 +523,7 @@ EXCLUIDAS = {
     "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
     "Organizacion.AutorizacionOperacion": "depende de la autorización de cada entidad",
     "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
+    "ProductosFinancieros.SubProductoRequisito": "cada cooperativa decide qué exige",
     "Notificaciones.Plantilla": "cada entidad escribe y aprueba sus textos",
     "Notificaciones.PlantillaVersion": "cada entidad escribe y aprueba sus textos",
     "Notificaciones.PlantillaAdjunto": "archivos de las plantillas de cada entidad",
@@ -562,7 +563,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "AdjuntoAlta Cliente ClienteArchivo ClienteDocumento ClienteEmail "
             "ClienteRelacion ClientesHis ConsentimientoEmpresarial ConsentimientoFinalidad "
             "ConsultaExterna ContactoTutor "
-            "Direcciones PersonaFusion RepresentacionEmpresarial "
+            "Direcciones ExcepcionRequisito PersonaFusion RepresentacionEmpresarial "
             "RepresentanteEmpresarial RiesgoCliente RiesgoClienteAntecedente "
             "RiesgoEvaluacionIntento RiesgoReevaluacion SeguimientoTarea TramiteAlta"
         ),

@@ -11,6 +11,7 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.core.database.db import get_engine
 from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
+from app.modules.clientes import requisitos_producto
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.creditos import (
@@ -207,6 +208,7 @@ def registrar(
             "SUBPRODUCTO_NO_ELEGIBLE",
             "Seleccione un subproducto de crédito activo.",
         )
+    requisitos_producto.exigir(conn, cliente, id_subproducto, fecha)
     if conn.execute(
         _ABIERTA, {"cliente": cliente, "subproducto": id_subproducto}
     ).first():
