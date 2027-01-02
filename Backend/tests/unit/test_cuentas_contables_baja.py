@@ -479,7 +479,6 @@ def test_repositorio_usos_consulta_cada_fk_de_la_cuenta():
         ("Credito.Seguro", "IdCuentaContable"),
         ("Credito.Impuesto", "IdCuentaContable"),
         ("Transacciones.CategoriaServicio", "IdCuentaContable"),
-        ("E201.LineaReclasificacion", "IdCuentaContable"),
     ]:
         assert f"FROM {tabla}" in sql
         assert f"{columna} = :id" in sql

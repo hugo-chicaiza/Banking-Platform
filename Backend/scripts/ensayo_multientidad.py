@@ -247,6 +247,20 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
     ),
 )
 
+# Retira el esquema E201 (borra datos): se ensaya sobre las bases guardadas y se devuelven
+# En orden de subida: la guarda de SeguridadDB corta antes de borrar nada
+RETIRO_E201: tuple[tuple[DbName, str], ...] = (
+    ("seguridad", "202701011010_retirar_corte_e201"),
+    ("cooperativa", "202701011000_retirar_corte_e201"),
+)
+# Saldos y líneas de la cooperativa 1: los mismos antes y después del retiro
+_SALDOS = (
+    "SELECT (SELECT COUNT_BIG(*) FROM Contabilidad.CuentasContables), "
+    "(SELECT SUM(Saldo) FROM Contabilidad.CuentasContables), "
+    "(SELECT COUNT_BIG(*) FROM Contabilidad.MovimientosContables), "
+    "(SELECT SUM(Monto) FROM Contabilidad.MovimientosContables)"
+)
+
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles
 MIGRACIONES_DATOS: tuple[tuple[DbName, str], ...] = (
     ("cooperativa", "202612281000_multientidad_entidad_varias_filas"),
@@ -509,6 +523,24 @@ def diferencias(antes: dict[str, set], despues: dict[str, set]) -> list[str]:
         ):
             salida += sorted(f"{parte} {signo}: {v[0]}" for v in cambios)
     return salida
+
+
+def sin_nombres_al_azar(esquema: dict[str, set]) -> dict[str, set]:
+    """Para comparar una estructura recreada: sin los sufijos que el motor inventa ni los
+    espacios de los módulos, y sin la evidencia del corte, que se conserva."""
+
+    def limpio(valor: object) -> str:
+        texto = " ".join(str(valor).replace("\\n", " ").split())
+        return re.sub(r"__[0-9A-F]{8,16}(?![0-9A-F])", "", texto)
+
+    return {
+        parte: {
+            (limpio(v[0]), limpio(v[1]))
+            for v in valores
+            if "EvidenciaCorteE201" not in v[0]
+        }
+        for parte, valores in esquema.items()
+    }
 
 
 def trae_migraciones(propias: int, con_contexto: int) -> bool:
@@ -1374,18 +1406,12 @@ class Ensayo:
             self.fallo(
                 f"datos sintéticos repetidos: cambian {', '.join(distintas[:20])}"
             )
-        # Solo los del generador: la copia puede traer otros «SINT…» cargados a mano.
-        # Las dos usan los mismos documentos, así que ver los de la otra daría el doble.
-        documentos = ", ".join(
-            f"'{datos_sinteticos.identificacion(i)}'"
-            for i in range(1, datos_sinteticos.SOCIOS + 1)
-        )
         for entidad in (1, self.entidad_b):
             socios = self.contar(
                 "cooperativa",
                 ["Clientes.Cliente"],
                 entidad,
-                donde=f" WHERE Identificacion IN ({documentos})",
+                donde=" WHERE Identificacion LIKE 'SINT[0-9][0-9][0-9][0-9][0-9][0-9]'",
             )["Clientes.Cliente"]
             print(f"   entidad {entidad}: {socios} socios sintéticos visibles")
             if socios != datos_sinteticos.SOCIOS:
@@ -1642,6 +1668,108 @@ class Ensayo:
             entidades.reiniciar_registro()
         return intacta
 
+    # --- retiro del corte E2-01 -------------------------------------------------------
+
+    def saldos(self) -> list:
+        with self.conexion("cooperativa") as cursor:
+            cursor.execute(
+                "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = 1"
+            )
+            return list(cursor.execute(_SALDOS).fetchone())
+
+    def retiro_e201(self) -> bool:
+        """False: la copia no volvió a su estado previo y no se puede revertir."""
+        try:
+            with self.paso("retiro E201: guardar la copia"):
+                for base in BASES:
+                    self.guardar(base)
+        except Exception as exc:  # noqa: BLE001 - sin copia guardada no se escribe
+            self.fallo(f"retiro E201: no se pudo guardar la copia: {describir(exc)}")
+            return True
+        intacta = True
+        try:
+            with self.paso("retiro E201: aplicar, comprobar y revertir"):
+                self.probar_retiro_e201()
+        except Exception as exc:  # noqa: BLE001 - la copia se devuelve igual
+            self.fallo(f"retiro E201: {describir(exc)}")
+        finally:
+            with self.paso("retiro E201: devolver la copia"):
+                for base in BASES:
+                    try:
+                        self.devolver(base)
+                    except Exception as exc:  # noqa: BLE001 - se intenta la otra
+                        intacta = False
+                        self.fallo(f"retiro E201, devolver {base}: {describir(exc)}")
+        return intacta
+
+    def probar_retiro_e201(self) -> None:
+        def guiones(sentido: str) -> None:
+            orden = RETIRO_E201 if sentido == "up" else RETIRO_E201[::-1]
+            for base, nombre in orden:
+                carpeta = _BACKEND / "migrations" / base
+                self.aplicar(base, carpeta / f"{nombre}.{sentido}.sql")
+
+        # Una copia de una base que ya lo aplicó no trae el esquema
+        con_esquema = (
+            self.filas("cooperativa", "SELECT SCHEMA_ID(N'E201')")[0][0] is not None
+        )
+        antes = self.esquema("cooperativa")
+        filas = self.particiones("cooperativa")
+        con_datos = {t: n for t, n in filas.items() if t.startswith("E201.") and n}
+        if con_esquema and not con_datos:
+            self.aviso("retiro E201: la copia no trae filas del corte")
+        saldos = self.saldos()
+        # Dos veces: repetible
+        guiones("up")
+        guiones("up")
+        if self.filas("cooperativa", "SELECT SCHEMA_ID(N'E201')")[0][0] is not None:
+            self.fallo("retiro E201: el esquema sigue")
+        quedan = self.filas(
+            "cooperativa",
+            "SELECT type FROM sys.database_principals WHERE name LIKE N'E201[_]%'",
+        )
+        if any(f[0] == "R" for f in quedan):
+            self.fallo("retiro E201: quedan roles")
+        elif quedan:
+            # La migración no borra un usuario que es dueño de algo o tiene otro acceso
+            self.aviso("retiro E201: queda un usuario E201_ con otros accesos")
+        if self.saldos() != saldos:
+            self.fallo("retiro E201: cambiaron los saldos o las líneas")
+        despues = self.particiones("cooperativa")
+        for tabla, n in filas.items():
+            if not tabla.startswith("E201.") and despues.get(tabla) != n:
+                self.fallo(f"retiro E201: {tabla} pasó de {n} a {despues.get(tabla)}")
+        if con_datos:
+            with self.conexion("cooperativa") as cursor:
+                cursor.execute(
+                    "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = 1"
+                )
+                archivadas = {
+                    f"E201.{f[0]}": f[1]
+                    for f in cursor.execute(
+                        "SELECT Tabla, Filas FROM Contabilidad.EvidenciaCorteE201"
+                    ).fetchall()
+                }
+            if archivadas != con_datos:
+                self.fallo(
+                    "retiro E201: la evidencia no cuadra con las filas del corte"
+                )
+        self.verificar("verificar --claves", verificar_multientidad.main, ["--claves"])
+        self.verificar("verificar_aislamiento", verificar_aislamiento.main)
+        if not con_esquema:
+            self.aviso(
+                "retiro E201: la copia ya lo trae aplicado; solo se ensaya la subida"
+            )
+            return
+        guiones("down")
+        guiones("down")
+        for cambio in diferencias(
+            sin_nombres_al_azar(antes),
+            sin_nombres_al_azar(self.esquema("cooperativa")),
+        ):
+            self.fallo(f"retiro E201 down: {cambio}")
+        guiones("up")
+
     def correr(self) -> None:
         """La prueba de fuga corre siempre; las reversiones finales, solo si lo previo
         terminó."""
@@ -1655,7 +1783,7 @@ class Ensayo:
             return
         intacta = self.datos_en_b()
         self.fugas()
-        if intacta:
+        if intacta and self.retiro_e201():
             revertir()
 
     def ensayar(self) -> Callable[[], None]:

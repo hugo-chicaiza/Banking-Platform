@@ -39,11 +39,7 @@ class Cancelacion(CamelModel):
 
 
 class Aprobacion(Cancelacion):
-    hash_plan: str | None = Field(
-        default=None,
-        pattern=r"^[0-9a-fA-F]{64}$",
-        description="Obligatorio solo para CON-CORTE-E201. SHA-256 del manifiesto revisado.",
-    )
+    pass
 
 
 class SolicitudAceptada(CamelModel):

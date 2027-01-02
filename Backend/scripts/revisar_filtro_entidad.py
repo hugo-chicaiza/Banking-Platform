@@ -38,13 +38,10 @@ EXCEPCIONES: dict[tuple[str, str], str] = {
     ("core/migraciones/__main__.py", "ConexionSql.__init__"): (
         "comando de migraciones, con su conexión propia; el ejecutor fija la entidad"
     ),
-    ("modules/contabilidad/corte_workos.py", "motor_corte"): (
-        "principal propio del corte contable; instala el contexto de entidad"
-    ),
     ("smoke_test.py", "_db_ok"): "solo ejecuta SELECT 1, sin leer tablas",
 }
 # Excepciones cuyo motor también debe fijar la entidad
-CON_CONTEXTO = {("modules/contabilidad/corte_workos.py", "motor_corte")}
+CON_CONTEXTO: set[tuple[str, str]] = set()
 
 
 def _nombre(nodo: ast.expr, alias: Mapping[str, str]) -> str:

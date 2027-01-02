@@ -54,6 +54,7 @@ MOTIVOS = {
 }
 _POR_ESQUEMA = {
     "catalogo": "Catálogo de referencia",
+    # Retirado (202701011000); una copia que aún no lo aplicó todavía lo trae
     "e201": "Herramienta de un corte contable de una sola vez",
 }
 _TABLAS = (

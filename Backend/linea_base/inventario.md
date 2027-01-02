@@ -2,7 +2,12 @@
 
 Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 
-## cooperativa (286 tablas)
+> Actualizado el 01/01/2027 sin copia restaurada: se quitaron las 13 tablas `E201` y se
+> agregaron las creadas por migraciones posteriores a la última generación, con el grupo
+> que declara cada migración. No está contrastado con un catálogo real; la próxima
+> generación de `scripts/linea_base.py` lo reemplaza.
+
+## cooperativa (289 tablas)
 
 | Tabla | Grupo | Motivo |
 |---|---|---|
@@ -107,6 +112,7 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Contabilidad.CuentaProducto` | Propia | Datos de cada cooperativa |
 | `Contabilidad.CuentasContables` | Propia | Datos de cada cooperativa |
 | `Contabilidad.ElementoCUC` | Común | Elementos del catálogo único, iguales para todas |
+| `Contabilidad.EvidenciaCorteE201` | Propia | Datos de cada cooperativa |
 | `Contabilidad.FechaContable` | Propia | Datos de cada cooperativa |
 | `Contabilidad.Feriado` | Propia | Datos de cada cooperativa |
 | `Contabilidad.FeriadoNacional` | Común | feriados nacionales comunes: los registra plataforma |
@@ -175,6 +181,8 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Credito.TipoCreditoImpuesto` | Propia | Datos de cada cooperativa |
 | `Credito.TipoCreditoSeguro` | Propia | Datos de cada cooperativa |
 | `Cuentas.AsignacionRedencion` | Propia | Datos de cada cooperativa |
+| `Cuentas.CertificadoAportacion` | Propia | Datos de cada cooperativa |
+| `Cuentas.CertificadoMovimiento` | Propia | Datos de cada cooperativa |
 | `Cuentas.Cuenta` | Propia | Datos de cada cooperativa |
 | `Cuentas.CuentaAutorizado` | Propia | Datos de cada cooperativa |
 | `Cuentas.CuentaEvento` | Propia | Datos de cada cooperativa |
@@ -187,19 +195,6 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Cuentas.PagoRedencion` | Propia | Datos de cada cooperativa |
 | `Cuentas.RedencionAportes` | Propia | Datos de cada cooperativa |
 | `Cuentas.Retencion` | Propia | Datos de cada cooperativa |
-| `E201.AutorizacionSSMS` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.AutorizacionWorkOS` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.ConsumoE008` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.ControlCorte` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.IdentidadCorte` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.LineaReclasificacion` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.PermisoWorkOS` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.PlanCorte` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.PlanWorkOS` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.ReciboReal` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.Reclasificacion` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.RevocacionSSMS` | Decidir | Herramienta de un corte contable de una sola vez |
-| `E201.ValidacionCorte` | Decidir | Herramienta de un corte contable de una sola vez |
 | `Notificaciones.AlertaNegocio` | Propia | Datos de cada cooperativa |
 | `Notificaciones.AlertaNegocioHistorial` | Propia | Datos de cada cooperativa |
 | `Notificaciones.Aplazamiento` | Propia | Datos de cada cooperativa |
@@ -218,8 +213,11 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Organizacion.ActividadOficina` | Propia | Datos de cada cooperativa |
 | `Organizacion.Agencia` | Propia | Datos de cada cooperativa |
 | `Organizacion.AutorizacionOperacion` | Propia | Datos de cada cooperativa |
+| `Organizacion.DignidadGobierno` | Propia | Datos de cada cooperativa |
 | `Organizacion.Entidad` | Registro de entidades | registro de entidades: se lee para resolverla |
 | `Organizacion.LimiteSegmento` | Común | límites que fija la norma para todo el sector |
+| `Organizacion.MiembroGobierno` | Propia | Datos de cada cooperativa |
+| `Organizacion.OrganoGobierno` | Propia | Datos de cada cooperativa |
 | `Organizacion.SegmentoEntidad` | Propia | Datos de cada cooperativa |
 | `Parametros.Ayuda` | Propia | Datos de cada cooperativa |
 | `Parametros.CampoAdicional` | Propia | Datos de cada cooperativa |
@@ -253,6 +251,16 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Reportes.Definicion` | Común | Definiciones en código |
 | `Reportes.Ejecucion` | Propia | Datos de cada cooperativa |
 | `Seguridad.AprobacionAplicada` | Propia | Datos de cada cooperativa |
+| `Seguridad.CodigoVerificacion` | Propia | Datos de cada cooperativa |
+| `Sistema.Absorcion` | Propia | Datos de cada cooperativa |
+| `Sistema.AbsorcionCarga` | Propia | Datos de cada cooperativa |
+| `Sistema.AbsorcionCuadre` | Propia | Datos de cada cooperativa |
+| `Sistema.AbsorcionEquivalencia` | Propia | Datos de cada cooperativa |
+| `Sistema.AbsorcionNumero` | Propia | Datos de cada cooperativa |
+| `Sistema.ArchivoDefinicion` | Propia | Datos de cada cooperativa |
+| `Sistema.ArchivoProgramacion` | Propia | Datos de cada cooperativa |
+| `Sistema.Lote` | Propia | Datos de cada cooperativa |
+| `Sistema.LoteFila` | Propia | Datos de cada cooperativa |
 | `Tarjeta.BIN` | Propia | Datos de cada cooperativa |
 | `Tarjeta.CambioPINATMAplicado` | Propia | Datos de cada cooperativa |
 | `Tarjeta.EnviosTarjeta` | Propia | Datos de cada cooperativa |
@@ -293,7 +301,7 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Transacciones.TransaccionPersona` | Propia | Datos de cada cooperativa |
 | `Transacciones.TransferenciaRecibida` | Propia | Datos de cada cooperativa |
 
-## seguridad (56 tablas)
+## seguridad (58 tablas)
 
 | Tabla | Grupo | Motivo |
 |---|---|---|
@@ -328,6 +336,7 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Seguridad.ContextoAgenciaSesion` | Propia | Datos de cada cooperativa |
 | `Seguridad.DirectorioPersonal` | Propia | Datos de cada cooperativa |
 | `Seguridad.E607CatalogoPropiedad` | Común | Catálogo de la base |
+| `Seguridad.EntregaSiem` | Propia | Datos de cada cooperativa |
 | `Seguridad.EventoPersonal` | Propia | Datos de cada cooperativa |
 | `Seguridad.HorarioRolPermiso` | Propia | Datos de cada cooperativa |
 | `Seguridad.InterbancariaCorrelacion` | Propia | Datos de cada cooperativa |
@@ -335,6 +344,7 @@ Generado por `scripts/linea_base.py` desde el catálogo de la copia restaurada.
 | `Seguridad.PermisoCampoRol` | Propia | Datos de cada cooperativa |
 | `Seguridad.PermisoIncompatible` | Propia | Datos de cada cooperativa |
 | `Seguridad.PestanaRol` | Propia | Datos de cada cooperativa |
+| `Seguridad.RevisionCritica` | Propia | Datos de cada cooperativa |
 | `Seguridad.RolCritico` | Propia | Datos de cada cooperativa |
 | `Seguridad.SesionActividad` | Técnica | Clave: huella de sesión |
 | `Seguridad.Sesiones` | Propia | Datos de cada cooperativa |
