@@ -116,6 +116,8 @@ class Operacion:
 
     requiere_permiso_y_rol_aprobacion: bool = False
     comparacion_completa: Callable[[dict[str, Any]], bool] | None = None
+    # Impide decidir si la cuenta ya no representa a quien originó la propuesta.
+    exigir_vinculo_original: bool = False
 
     def permite_intervenir(self, actor: Actor, objetivo: str | None) -> bool:
         """En Directorio el afectado no propone, aprueba ni rechaza su movimiento."""

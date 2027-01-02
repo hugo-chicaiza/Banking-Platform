@@ -466,9 +466,8 @@ class Servicio:
             )
             self.puede_solicitar(solicitante, operacion, self._objetivo(fila))
             if (
-                operacion.codigo in ACCESO_PERSONAL
-                and solicitante.id_interno != fila["IdInternoSolicitante"]
-            ):
+                operacion.codigo in ACCESO_PERSONAL or operacion.exigir_vinculo_original
+            ) and solicitante.id_interno != fila["IdInternoSolicitante"]:
                 raise problema(
                     409, "VINCULO_CAMBIO", "Cambió el vínculo del solicitante."
                 )
