@@ -59,6 +59,36 @@ lectura. **Prueba:** `tests/integration/test_e405_calendario_2027_sql.py`, en un
 
 Los feriados locales de 2027 se registran desde la pantalla ([E1-11](E1-11-feriados.md)).
 
+## Generar el año siguiente (E4-05, #2357)
+
+| Ruta | Respuesta | Para qué |
+|---|---|---|
+| `GET /api/v1/contabilidad/calendario` | 200 | Última fecha cargada, año que sigue, cuántos feriados nacionales tiene y qué impide generarlo |
+| `POST /api/v1/contabilidad/calendario/{anio}` | 201 | Agrega los días del año y sus 12 períodos `ABIERTO` |
+
+Roles CONTADOR, ADMIN y SUPERVISOR, desde la matriz (función `contabilidad.calendario.generar`). Cada cooperativa genera el suyo, en una
+transacción con el applock de contabilización, el mismo de los feriados. La hora de corte es la del
+último día cargado. Deja el evento `CON_CALENDARIO_GENERADO`.
+
+| 409 | Cuándo |
+|---|---|
+| `CALENDARIO_EXISTENTE` | El año ya está cargado; no cambia nada |
+| `CALENDARIO_NO_CONSECUTIVO` | Falta generar antes otro año |
+| `FERIADOS_SIN_REGISTRAR` | El año no tiene ningún feriado nacional: quedarían como días contables |
+| `CALENDARIO_INCOMPLETO` | El último año cargado no llega al 31 de diciembre |
+| `CALENDARIO_SIN_BASE` | La cooperativa aún no tiene calendario; lo recibe con la siembra |
+
+Un feriado que se registre o cambie después se marca en el calendario como siempre
+([E1-11](E1-11-feriados.md)).
+
+**Aviso:** la regla `CALENDARIO_POR_VENCER` de las alertas de gestión avisa cuando faltan 60 días o
+menos, y deja de estar vigente al generar el año. Como las demás, nace inactiva: hay que nombrar a
+su responsable y activarla en cada cooperativa.
+
+**Migraciones:** `cooperativa/202701012100_e405_aviso_calendario` (la regla) y
+`seguridad/202701012101_e405_evento_calendario` (el evento). **Pruebas:**
+`tests/integration/test_e405_calendario_anual_sql.py` y `test_alertas_negocio_sql.py`.
+
 ## Scripts SQL versionados
 
 En `Backend/scripts/sql/ac02/`:

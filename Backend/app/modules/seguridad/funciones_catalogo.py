@@ -1080,6 +1080,19 @@ FUNCIONES = (
         ),
         "/contabilidad/fecha-contable",
     ),
+    # E4-05 (#2357): sin segunda persona, como los feriados
+    _f(
+        "contabilidad.calendario.generar",
+        "Generar el calendario contable del año",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (
+            ("GET", B + "/calendario"),
+            ("POST", B + "/calendario/{anio}"),
+        ),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.fecha.consultar",),
+    ),
     # E4-06 (#384): cierre diario. Sin segunda persona: lo bloquean las verificaciones
     _f(
         "contabilidad.cierre.consultar",

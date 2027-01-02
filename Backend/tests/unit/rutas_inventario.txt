@@ -281,6 +281,8 @@ entidad POST /api/v1/contabilidad/asientos/{idAsiento}/anulacion
 entidad POST /api/v1/contabilidad/asientos/{idAsiento}/envio
 entidad POST /api/v1/contabilidad/asientos/{idAsiento}/reverso
 entidad GET /api/v1/contabilidad/balance-comprobacion
+entidad GET /api/v1/contabilidad/calendario
+entidad POST /api/v1/contabilidad/calendario/{anio}
 entidad POST /api/v1/contabilidad/cierres-diarios
 entidad GET /api/v1/contabilidad/cierres-diarios/pendiente
 entidad GET /api/v1/contabilidad/conceptos
