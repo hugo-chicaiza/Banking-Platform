@@ -515,6 +515,11 @@ EXCLUIDAS = {
     "Parametros.CampoValor": "son valores de los registros de cada entidad",
     "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
     "Canal.HorarioAtencion": "cada entidad define su horario de atención",
+    "Transacciones.TipoTransaccionEntidad": "cada entidad crea sus tipos propios",
+    "Transacciones.TipoTransaccionEntidadCanal": "depende de los tipos de cada entidad",
+    "Transacciones.TipoTransaccionEntidadSubProducto": (
+        "depende de los tipos y productos de cada entidad"
+    ),
     "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
     "Organizacion.AutorizacionOperacion": "depende de la autorización de cada entidad",
     "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
@@ -611,7 +616,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InterbancariaTransitoDiferencia LoteInterbancario OperacionInusual OrdenInterbancaria "
             "RechazoVentanillaSinCuenta ReintentoVentanilla SecuenciaDiaria "
             "Transaccion TransaccionComision TransaccionPersona "
-            "TransferenciaRecibida"
+            "TransaccionTipoEntidad TransferenciaRecibida"
         ),
     },
     "seguridad": {

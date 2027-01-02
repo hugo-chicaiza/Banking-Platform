@@ -87,6 +87,7 @@ from app.modules.caja.schemas import (
     SolicitarDotacion,
     SolicitudDevolucion,
     SolicitudDotacion,
+    TipoPropioVentanilla,
     TransferenciaVentanilla,
 )
 from app.modules.creditos.pagos_api import (
@@ -98,6 +99,7 @@ from app.modules.creditos.pagos_api import (
 from app.modules.parametros.funciones import funcion_pendiente
 from app.modules.parametros.service import hoy
 from app.modules.seguridad import funciones
+from app.modules.transacciones import tipos_propios
 from app.modules.transacciones.contabilidad_ventanilla import (
     dependencias_aporte,
     dependencias_deposito,
@@ -1160,6 +1162,27 @@ def consultar_certificados(
     """E7-10: tope disponible del aporte y redención aprobada por pagar en efectivo."""
     response.headers["Cache-Control"] = "no-store"
     return aportes.certificados_ventanilla(conn, usuario, id_cuenta)
+
+
+@router.get(
+    "/cuentas/{idCuenta}/tipos-propios",
+    response_model=list[TipoPropioVentanilla],
+    operation_id="CAJTiposPropios",
+    dependencies=[Depends(require_roles("CAJERO")), Depends(solo_parametros())],
+)
+def consultar_tipos_propios(
+    response: Response,
+    id_cuenta: Annotated[int, Path(alias="idCuenta", gt=0, le=INT32_MAX)],
+    conn: Conexion,
+) -> list[dict[str, str]]:
+    """PAR-I04: tipos de transacción propios que esta cuenta admite en ventanilla.
+
+    Una cuenta que no existe o es de otra entidad no tiene ninguno.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return tipos_propios.utilizables(
+        conn, id_cuenta, service.AdaptadorVentanilla.codigo_canal
+    )
 
 
 class PagoCuotaVentanilla(DatosPagoEfectivo):

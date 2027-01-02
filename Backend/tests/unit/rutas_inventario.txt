@@ -108,6 +108,7 @@ entidad PATCH /api/v1/caja/cajas-fisicas/{idCajaFisica}/estado
 entidad PUT /api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo
 entidad POST /api/v1/caja/cuentas-destino/consulta
 entidad GET /api/v1/caja/cuentas/{idCuenta}/certificados
+entidad GET /api/v1/caja/cuentas/{idCuenta}/tipos-propios
 entidad POST /api/v1/caja/depositos/{idTransaccion}/series
 entidad POST /api/v1/caja/ficha-socio/consulta
 entidad POST /api/v1/caja/ficha-socio/finalizar
@@ -201,6 +202,9 @@ plataforma PATCH /api/v1/catalogos/tipos-documento/{codigo}
 entidad GET /api/v1/catalogos/tipos-relacion-cliente
 entidad GET /api/v1/catalogos/tipos-movimiento-caja
 entidad GET /api/v1/catalogos/tipos-retencion
+entidad GET /api/v1/catalogos/tipos-transaccion-propios
+entidad POST /api/v1/catalogos/tipos-transaccion-propios
+entidad PUT /api/v1/catalogos/tipos-transaccion-propios/{codigo}
 entidad POST /api/v1/clientes
 entidad POST /api/v1/clientes/alta-temporal
 entidad GET /api/v1/clientes/alta-temporal/clases

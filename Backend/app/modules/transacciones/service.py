@@ -55,6 +55,7 @@ def _transaccion(fila: Fila) -> Transaccion:
         rrn=fila["RRN"],
         tipo_operacion=fila["TipoOperacion"],
         tipo_transaccion=fila["TipoTransaccion"],
+        nombre_tipo_propio=fila.get("NombreTipoPropio"),
         id_cuenta=fila["IdCuenta"],
         id_cuenta_destino=fila["IdCuentaDestino"],
         id_tarjeta=fila["IdTarjeta"],
