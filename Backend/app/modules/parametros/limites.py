@@ -392,4 +392,5 @@ OPERACION = Operacion(
     tabla_auditada="Parametros.LimiteOperacion",
     evento_ejecucion="PAR_LIMITE_REGISTRADO",
     solicitud_directa=False,
+    exigir_vinculo_original=True,
 )
