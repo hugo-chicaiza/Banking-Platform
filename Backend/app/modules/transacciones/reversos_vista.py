@@ -10,6 +10,7 @@ from typing import Literal
 
 from sqlalchemy import Connection, bindparam, text
 
+from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, Money
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
@@ -77,7 +78,12 @@ def consultar(
         reversos.exigir_fecha_valor(conn, original, valor, hoy)
         ajustes = intereses_ajuste.calcular(conn, efectos, valor)
     dia = contabilidad.obtener_por_id(conn, int(original["IdFechaContable"]))
-    assert dia is not None
+    if dia is None:
+        raise problema(
+            409,
+            "TRANSACCION_INCONSISTENTE",
+            "La transacción no tiene una fecha contable válida.",
+        )
     return VistaPreviaReverso(
         id_transaccion=id_transaccion,
         fecha_operacion=dia["fecha"],

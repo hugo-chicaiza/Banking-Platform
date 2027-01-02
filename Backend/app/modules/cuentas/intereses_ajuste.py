@@ -187,8 +187,7 @@ def registrar(
     for ajuste in ajustes:
         esperado = lineas(ajuste)
         asiento = None
-        if esperado:
-            assert ajuste.id_gasto is not None
+        if esperado and ajuste.id_gasto is not None:
             asiento = pago.asiento_verificado(
                 conn,
                 OperacionContable(
