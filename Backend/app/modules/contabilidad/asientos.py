@@ -32,6 +32,8 @@ class OperacionContable:
     id_transaccion: int | None = None
     cuentas_por_rol: Mapping[tuple[str, str | None], int] = field(default_factory=dict)
     distribuciones: DistribucionContable = field(default_factory=dict)
+    # PAR-I05: la misma plantilla con los lados contrarios, para corregir lo ya registrado.
+    invertida: bool = False
 
 
 class ErrorContable(ValueError):
@@ -236,6 +238,8 @@ def generar_asiento(conn: Connection, operacion: OperacionContable) -> int:
                 ), reparto in operacion.distribuciones.items()
             )
         )
+    if operacion.invertida:
+        datos_huella.append("invertida")
     huella = hashlib.sha256(
         json.dumps(datos_huella, separators=(",", ":")).encode()
     ).hexdigest()
@@ -286,6 +290,9 @@ def generar_asiento(conn: Connection, operacion: OperacionContable) -> int:
             operacion.id_usuario, operacion.id_agencia, operacion.id_transaccion
         )
         raise
+    if operacion.invertida:
+        contrario = {"DEBITO": "CREDITO", "CREDITO": "DEBITO"}
+        lineas = [{**linea, "lado": contrario[linea["lado"]]} for linea in lineas]
     id_asiento = repository.insertar_asiento_automatico(
         conn,
         {

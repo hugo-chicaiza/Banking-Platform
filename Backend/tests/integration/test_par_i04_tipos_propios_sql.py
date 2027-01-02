@@ -6,119 +6,61 @@ SQL Server local; datos ficticios. PAR_I04_SQL_LOCAL=1 y PAR_I04_SQL_PASSWORD la
 """
 
 import json
-import os
-import re
 from collections.abc import Iterator
 from contextlib import closing
-from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 import pyodbc
 import pytest
-from fastapi import FastAPI, HTTPException
-from fastapi.testclient import TestClient
-from sqlalchemy import Connection, Engine, create_engine, text
+from fastapi import HTTPException
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.pool import NullPool
 
 from app.core.database import entidad
-from app.core.database.db import cooperativa
-from app.core.migraciones.archivos import lotes
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.caja import aprobacion_monetaria
 from app.modules.caja import repository as repositorio_caja
-from app.modules.caja.router import router as rutas_caja
-from app.modules.catalogos.tipos_transaccion import router as rutas_tipos
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.transacciones import comprobantes, nucleo, reversos, tipos_propios
 from app.modules.transacciones.reversos import Reverso
-from app.modules.transacciones.router import router as rutas_transacciones
-from tests.caja_contexto import usuario
-from tests.sesion import simular_sesion
-
-pytestmark = pytest.mark.skipif(
-    os.environ.get("PAR_I04_SQL_LOCAL") != "1",
-    reason="Requiere SQL Server aislado en 127.0.0.1:11435.",
+from tests.integration.ventanilla_sql_lab import (
+    CAJERO,
+    Ventanilla,
+    abrir,
+    base_desechable,
+    cliente,
+    cuerpo_operacion,
+    migrar,
+    motor,
+    operar,
+    requiere_sql,
+    sembrar,
 )
-BACKEND = Path(__file__).resolve().parents[2]
+
+pytestmark = requiere_sql
 MIGRACION = "202701020900_par_i04_tipos_propios"
-CAJERO = 7
-
-
-def _abrir(base: str, *, autocommit: bool = False) -> pyodbc.Connection:
-    clave = os.environ["PAR_I04_SQL_PASSWORD"].replace("}", "}}")
-    return pyodbc.connect(
-        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,11435;"
-        f"UID=sa;PWD={{{clave}}};Encrypt=yes;TrustServerCertificate=yes;DATABASE={base}",
-        autocommit=autocommit,
-        timeout=8,
-    )
-
-
-def _migrar(conn: pyodbc.Connection, sentido: str) -> None:
-    conn.execute(
-        "DECLARE @b sysname=DB_NAME();"
-        "EXEC sys.sp_set_session_context N'migration_database',@b"
-    )
-    ruta = BACKEND / "migrations/cooperativa" / f"{MIGRACION}.{sentido}.sql"
-    conn.execute(ruta.read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
 def base() -> Iterator[str]:
-    nombre = f"CooperativaDB_ParI04_{uuid4().hex[:10]}"
-    with closing(_abrir("master", autocommit=True)) as master:
-        master.execute(f"CREATE DATABASE {nombre}")
-        try:
-            guion = (BACKEND / "linea_base/cooperativa.sql").read_text("utf-8-sig")
-            with closing(_abrir(nombre, autocommit=True)) as conn:
-                for lote in lotes(guion):
-                    # Directivas de sqlcmd y cambio de base: ya se está en ella.
-                    if not re.search(r"\AUSE |^:|\$\(__IsSqlCmd", lote, re.MULTILINE):
-                        conn.execute(lote)
-            yield nombre
-        finally:
-            master.execute(
-                f"ALTER DATABASE {nombre} SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
-            )
-            master.execute(f"DROP DATABASE {nombre}")
+    with base_desechable() as nombre:
+        with closing(abrir(nombre, autocommit=True)) as conn:
+            migrar(conn, "202701021000_par_i05_fecha_valor", "up")
+        yield nombre
+
+
+@pytest.fixture(scope="module")
+def ventanilla(base: str) -> Ventanilla:
+    return sembrar(base)
 
 
 def test_migracion_repetible_y_reversible(base: str) -> None:
-    with closing(_abrir(base, autocommit=True)) as conn:
+    with closing(abrir(base, autocommit=True)) as conn:
         for sentido in ("up", "up", "down", "down", "up"):
-            _migrar(conn, sentido)
-
-
-def _motor(base: str, entidad: int) -> Engine:
-    def crear() -> pyodbc.Connection:
-        conn = _abrir(base)
-        conn.execute(
-            "DECLARE @e smallint=?;EXEC sys.sp_set_session_context N'IdEntidad',@e",
-            entidad,
-        )
-        conn.commit()
-        return conn
-
-    return create_engine(
-        "mssql+pyodbc://", creator=crear, poolclass=NullPool, hide_parameters=True
-    )
-
-
-@dataclass(frozen=True)
-class Ventanilla:
-    motor: Engine
-    cuenta: int
-    canal: int
-    jornada: int
-    titular: int
-    subproducto: int
-    denominacion: int
+            migrar(conn, MIGRACION, sentido)
 
 
 def _a_las(hora: int) -> datetime:
@@ -143,38 +85,6 @@ def _entorno(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.fixture(scope="module")
-def ventanilla(base: str) -> Ventanilla:
-    semilla = (BACKEND / "tests/sql/par_i04_ventanilla_semilla.sql").read_text("utf-8")
-    motor = _motor(base, 1)
-    with closing(motor.raw_connection()) as conn:
-        cursor = conn.cursor()
-        cursor.execute(semilla)
-        while cursor.description is None:
-            assert cursor.nextset()
-        ids = cursor.fetchone()
-        assert ids is not None
-        conn.commit()
-    return Ventanilla(motor, *ids)
-
-
-def _cliente(motor: Engine, rol: str) -> TestClient:
-    app = FastAPI()
-    for router in (rutas_caja, rutas_transacciones):
-        app.include_router(router)
-    app.include_router(rutas_tipos, prefix="/catalogos")
-
-    def conexion() -> Iterator[Connection]:
-        with motor.connect() as conn:
-            yield conn
-
-    app.dependency_overrides[cooperativa] = conexion
-    simular_sesion(
-        app, replace(usuario(rol), id_interno=CAJERO, id_organizacion="org_lab")
-    )
-    return TestClient(app)
-
-
 def _tipo(codigo: str, nombre: str, base: str, v: Ventanilla) -> dict[str, Any]:
     return {
         "codigo": codigo,
@@ -183,33 +93,6 @@ def _tipo(codigo: str, nombre: str, base: str, v: Ventanilla) -> dict[str, Any]:
         "idCanales": [v.canal],
         "idSubProductos": [],
     }
-
-
-def _cuerpo(v: Ventanilla, base: str, monto: int, tipo: str | None) -> dict[str, Any]:
-    cuerpo: dict[str, Any] = {
-        "idCuenta": v.cuenta,
-        "monto": f"{monto}.00",
-        "desglose": [{"idDenominacion": v.denominacion, "cantidad": monto // 10}],
-        "registroUnico": uuid4().hex[:12].upper(),
-    }
-    if base == "Retiro":
-        cuerpo |= {
-            "idClientePresentante": v.titular,
-            "tipoDocumentoVerificado": "P",
-            "numeroDocumentoVerificado": "E7FICTICIO",
-        }
-    return cuerpo | ({"codigoTipoPropio": tipo} if tipo else {})
-
-
-def _operar(
-    v: Ventanilla, base: str, monto: int, tipo: str | None = None
-) -> dict[str, Any]:
-    ruta = "depositos" if base == "Deposito" else "retiros"
-    r = _cliente(v.motor, "CAJERO").post(
-        f"/caja/jornadas/{v.jornada}/{ruta}", json=_cuerpo(v, base, monto, tipo)
-    )
-    assert r.status_code == 201, r.text
-    return r.json()
 
 
 def _asiento(v: Ventanilla, id_transaccion: int) -> dict[str, Any]:
@@ -252,7 +135,7 @@ def test_crear_usar_contabilizar_y_reversar(
 ) -> None:
     v = ventanilla
     entidad.fijar(entidad.Entidad(1))
-    admin, cajero = _cliente(v.motor, "ADMIN"), _cliente(v.motor, "CAJERO")
+    admin, cajero = cliente(v.motor, "ADMIN"), cliente(v.motor, "CAJERO")
     rutas = "/catalogos/tipos-transaccion-propios"
     for cuerpo in (
         _tipo("DEP_REMESA", "Depósito de remesas", "Deposito", v),
@@ -265,7 +148,7 @@ def test_crear_usar_contabilizar_y_reversar(
     assert [t["codigo"] for t in ofrecidos] == ["DEP_REMESA", "RET_AYUDA"]
 
     # Las cuentas correctas: 11010510 es el efectivo y 21013505 el capital del producto.
-    _operar(v, "Deposito", 200)  # activa la cuenta ficticia
+    operar(v, "Deposito", 200)  # activa la cuenta ficticia
     cien, treinta = Decimal(100), Decimal(30)
     esperadas = {
         "Deposito": [("11010510", "DEBITO", cien), ("21013505", "CREDITO", cien)],
@@ -276,8 +159,8 @@ def test_crear_usar_contabilizar_y_reversar(
         ("Deposito", 100, "DEP_REMESA"),
         ("Retiro", 30, "RET_AYUDA"),
     ):
-        normal = _operar(v, tipo_base, monto)
-        propia = _operar(v, tipo_base, monto, codigo)
+        normal = operar(v, tipo_base, monto)
+        propia = operar(v, tipo_base, monto, codigo)
         propias[tipo_base] = propia
         asiento = _asiento(v, propia["idTransaccion"])
         assert asiento["lineas"] == esperadas[tipo_base]
@@ -289,7 +172,7 @@ def test_crear_usar_contabilizar_y_reversar(
     assert deposito["nombreTipoPropio"] == "Depósito de remesas"
 
     # Un reintento devuelve la misma operación, sin otro asiento.
-    repetida = _cuerpo(v, "Retiro", 10, "RET_AYUDA")
+    repetida = cuerpo_operacion(v, "Retiro", 10, "RET_AYUDA")
     ruta = f"/caja/jornadas/{v.jornada}/retiros"
     primera, segunda = (cajero.post(ruta, json=repetida) for _ in range(2))
     assert (primera.status_code, segunda.status_code) == (201, 200), segunda.text
@@ -324,7 +207,7 @@ def test_crear_usar_contabilizar_y_reversar(
     with v.motor.connect() as conn:
         anotado = tipos_propios.de_transaccion(conn, deposito["idTransaccion"])
     assert anotado == tipos_propios.TipoPropio("DEP_REMESA", "Depósito de remesas")
-    supervisor = _cliente(v.motor, "SUPERVISOR")
+    supervisor = cliente(v.motor, "SUPERVISOR")
     id_deposito = deposito["idTransaccion"]
     detalle = supervisor.get(f"/transacciones/{id_deposito}")
     assert detalle.status_code == 200, detalle.text
@@ -387,7 +270,7 @@ def test_fuera_de_horario_y_reglas_del_tipo(
 ) -> None:
     v = ventanilla
     entidad.fijar(entidad.Entidad(1))
-    admin, cajero = _cliente(v.motor, "ADMIN"), _cliente(v.motor, "CAJERO")
+    admin, cajero = cliente(v.motor, "ADMIN"), cliente(v.motor, "CAJERO")
     rutas = "/catalogos/tipos-transaccion-propios"
     datos = _tipo("DEP_FERIA", "Depósito de feria", "Deposito", v)
     assert admin.post(rutas, json=datos).status_code == 201
@@ -400,7 +283,7 @@ def test_fuera_de_horario_y_reglas_del_tipo(
             {"canal": v.canal, "dia": _a_las(10).isoweekday()},
         )
     ruta = f"/caja/jornadas/{v.jornada}/operaciones/prevalidacion"
-    cuerpo = _cuerpo(v, "Deposito", 20, "DEP_FERIA") | {"tipo": "Deposito"}
+    cuerpo = cuerpo_operacion(v, "Deposito", 20, "DEP_FERIA") | {"tipo": "Deposito"}
     cuerpo.pop("registroUnico")
 
     def prevalidar(hora: int) -> tuple[int, str]:
@@ -423,7 +306,7 @@ def test_fuera_de_horario_y_reglas_del_tipo(
 
 
 def test_cada_cooperativa_ve_solo_lo_suyo(base: str, ventanilla: Ventanilla) -> None:
-    otra = _motor(base, 2)
+    otra = motor(base, 2)
     with otra.begin() as conn:
         for tabla in (
             "TipoTransaccionEntidad",
@@ -458,7 +341,7 @@ def test_reversion_se_niega_con_tipos_registrados(
     base: str, ventanilla: Ventanilla
 ) -> None:
     with (
-        closing(_abrir(base, autocommit=True)) as conn,
+        closing(abrir(base, autocommit=True)) as conn,
         pytest.raises(pyodbc.Error, match="5872"),
     ):
-        _migrar(conn, "down")
+        migrar(conn, MIGRACION, "down")

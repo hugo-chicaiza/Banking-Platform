@@ -109,7 +109,7 @@ def preparar_reverso(ctx: Contexto, original: dict[str, Any] | None = None) -> M
     cola = Mock()
     cola.solicitar.side_effect = solicitar
     ctx.monkeypatch.setattr(aprobaciones, "servicio", lambda: cola)
-    ctx.monkeypatch.setattr(reversos, "_cobros", Mock(return_value=[]))
+    ctx.monkeypatch.setattr(reversos, "cobros_de", Mock(return_value=[]))
     ctx.fake(
         "obtener_transaccion", crear_fila_original() if original is None else original
     )
@@ -461,7 +461,7 @@ def test_cobros_trazables_se_devuelven_con_su_impuesto(ctx: Contexto) -> None:
     preparar_cobros(
         ctx, [{"IdTransaccionCobro": 3001, "MontoAplicado": Decimal("2.20")}], COBRO
     )
-    assert reversos._cobros(ctx.conn, crear_fila_original()) == [COBRO]
+    assert reversos.cobros_de(ctx.conn, crear_fila_original()) == [COBRO]
 
 
 @pytest.mark.parametrize(
@@ -491,7 +491,7 @@ def test_cobros_sin_trazabilidad_no_se_reversan(
 ) -> None:
     preparar_cobros(ctx, [fila], cobro, movimientos)
     with pytest.raises(HTTPException, match="COMISION_SIN_TRAZABILIDAD"):
-        reversos._cobros(ctx.conn, crear_fila_original())
+        reversos.cobros_de(ctx.conn, crear_fila_original())
 
 
 def test_main_tiene_las_operaciones_de_transacciones() -> None:
@@ -510,6 +510,7 @@ def test_main_tiene_las_operaciones_de_transacciones() -> None:
         "TRX02",
         "TRX03",
         "TRXCOMPROBANTE",
+        "TRXREVERSOVISTAPREVIA",
         "TRXCOMPROBANTEENVIOSIMULADO",
         "TRXCOMPROBANTEVERIFICAR",
         "TRXMOTIVOSREVERSO",

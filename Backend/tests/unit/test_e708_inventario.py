@@ -181,8 +181,8 @@ def test_comision_sin_trazabilidad_impide_el_reverso(monkeypatch, cambio):
         ),
     )
     if cambio is None:
-        assert reversos._cobros(conn, original) == [cobro]
+        assert reversos.cobros_de(conn, original) == [cobro]
         return
     with pytest.raises(HTTPException) as error:
-        reversos._cobros(conn, original)
+        reversos.cobros_de(conn, original)
     assert codigo(error) == "COMISION_SIN_TRAZABILIDAD"

@@ -32,6 +32,7 @@ from app.modules.transacciones import (
     comprobante_verificacion,
     comprobantes,
     reversos,
+    reversos_vista,
     service,
 )
 from app.modules.transacciones.schemas import (
@@ -316,6 +317,30 @@ def reversar(
     return _solicitar_reverso(request, usuario, id_transaccion, datos, conn)
 
 
+@router.get(
+    "/{idTransaccion}/reverso/vista-previa",
+    operation_id="TRXREVERSOVISTAPREVIA",
+    responses={
+        409: {
+            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, PERIODO_CONTABLE_NO_ABIERTO, INTERES_YA_PAGADO, SALDO_HISTORICO_INSUFICIENTE o reverso no soportado."
+        },
+        422: {"description": "FECHA_VALOR_INVALIDA."},
+    },
+)
+def previsualizar_reverso(
+    usuario: Annotated[Usuario, Depends(require_roles("CAJERO", "SUPERVISOR"))],
+    _parametros: Annotated[None, Depends(solo_parametros("fechaValor"))],
+    id_transaccion: IdTransaccion,
+    conn: Conexion,
+    fecha_valor: Annotated[date | None, Query(alias="fechaValor")] = None,
+) -> reversos_vista.VistaPreviaReverso:
+    """Saldo, interés y asiento que dejaría el reverso. No registra nada."""
+    requiere_funcion("FUNCION_TRANSACCION_REVERSO")(conn, usuario)
+    return reversos_vista.consultar(
+        conn, id_transaccion, exigir_agencia(usuario), fecha_valor
+    )
+
+
 def _reversar_pago_credito(
     request: Request,
     usuario: Usuario,
@@ -342,6 +367,12 @@ def _reversar_pago_credito(
             400,
             "DATOS_INVALIDOS",
             "El código del motivo aplica al reverso de ventanilla.",
+        )
+    if datos.fecha_valor is not None:
+        raise problema(
+            400,
+            "DATOS_INVALIDOS",
+            "La fecha valor aplica al reverso de ventanilla.",
         )
     with (
         funcion_pendiente("FUNCION_TRANSACCION_REVERSO", conn, usuario),
@@ -392,13 +423,15 @@ def _solicitar_reverso(
         motivo=motivo.motivo,
         codigo_motivo=motivo.codigo_motivo,
         desglose=motivo.desglose,
+        fecha_valor=motivo.fecha_valor,
         id_solicitante=actor.id_interno,
         organizacion=actor.organizacion,
         ip=ip_cliente(request.scope) or "",
     )
     contenido = propuesta.model_dump(mode="json", by_alias=True)
-    if propuesta.codigo_motivo is None:
-        contenido.pop("codigoMotivo")
+    for opcional in ("codigoMotivo", "fechaValor", "ajustesInteres"):
+        if contenido[opcional] is None:
+            del contenido[opcional]
     id_solicitud = aprobaciones.servicio().solicitar(
         actor,
         reversos.CODIGO,

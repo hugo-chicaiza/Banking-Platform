@@ -110,13 +110,13 @@ def _conexion(respuestas: dict[str, list[dict[str, Any]]], tabla: bool) -> Magic
     return conn
 
 
-PROPIA = "SELECT IdSolicitud, MotivoReverso"
+PROPIA = "SELECT t.IdSolicitud, t.MotivoReverso"
 
 
 def test_detalle_completo_no_expone_documento_ni_saldos() -> None:
     conn = _conexion(
         {
-            PROPIA: [{"IdSolicitud": None, "MotivoReverso": None}],
+            PROPIA: [{"IdSolicitud": None, "MotivoReverso": None, "FechaValor": None}],
             "Cuentas.MovimientoTransaccion": [
                 {
                     "IdMovimiento": 1,
@@ -152,6 +152,7 @@ def test_detalle_completo_no_expone_documento_ni_saldos() -> None:
                     "Estado": "Completada",
                     "FechaHoraSistema": datetime(2026, 11, 4, 11),
                     "MotivoReverso": "Error de digitación",
+                    "FechaValor": date(2026, 11, 20),
                 }
             ],
         },
@@ -172,7 +173,8 @@ def test_detalle_completo_no_expone_documento_ni_saldos() -> None:
 
 def test_detalle_sin_tabla_de_impresiones() -> None:
     conn = _conexion(
-        {PROPIA: [{"IdSolicitud": None, "MotivoReverso": None}]}, tabla=False
+        {PROPIA: [{"IdSolicitud": None, "MotivoReverso": None, "FechaValor": None}]},
+        tabla=False,
     )
     datos = detalle.consultar(conn, 2001, None)
     assert datos["impresiones"] is None
@@ -192,7 +194,10 @@ def test_detalle_aprobacion(monkeypatch: pytest.MonkeyPatch, encontrada: bool) -
     monkeypatch.setattr(
         aprobaciones, "servicio", lambda: SimpleNamespace(seguridad=seguridad)
     )
-    conn = _conexion({PROPIA: [{"IdSolicitud": 5, "MotivoReverso": None}]}, tabla=False)
+    conn = _conexion(
+        {PROPIA: [{"IdSolicitud": 5, "MotivoReverso": None, "FechaValor": None}]},
+        tabla=False,
+    )
 
     aprobacion = detalle.consultar(conn, 2001, "org_1")["aprobacion"]
 

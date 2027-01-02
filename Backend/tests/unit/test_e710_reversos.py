@@ -50,13 +50,13 @@ def test_aporte_es_reversable_y_cuenta_como_ingreso() -> None:
 def test_operacion_original_admite_el_aporte(monkeypatch: pytest.MonkeyPatch) -> None:
     original = _original("Aporte_Certificado")
     conn = _preparar(monkeypatch, original)
-    assert reversos._operacion_original(conn, 10, "001") is original
+    assert reversos.operacion_original(conn, 10, "001") is original
 
 
 def test_redencion_pagada_no_es_reversable(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _preparar(monkeypatch, _original("Redencion_Certificado"))
     with pytest.raises(HTTPException) as error:
-        reversos._operacion_original(conn, 10, "001")
+        reversos.operacion_original(conn, 10, "001")
     assert _codigo(error) == "REVERSO_NO_SOPORTADO"
     conn.scalar.assert_not_called()
 
@@ -67,7 +67,7 @@ def test_catalogo_puede_prohibir_el_reverso_del_aporte(
     conn = _preparar(monkeypatch, _original("Aporte_Certificado"))
     conn.scalar.return_value = 1
     with pytest.raises(HTTPException) as error:
-        reversos._operacion_original(conn, 10, "001")
+        reversos.operacion_original(conn, 10, "001")
     assert _codigo(error) == "REVERSO_NO_SOPORTADO"
 
 
@@ -87,7 +87,7 @@ def test_aporte_con_liquidacion_aprobada_no_se_reversa(
     original = _original("Aporte_Certificado")
     _preparar(monkeypatch, original)
     monkeypatch.setattr(reversos, "_jornada_solicitante", Mock(return_value=5))
-    monkeypatch.setattr(reversos, "_operacion_original", Mock(return_value=original))
+    monkeypatch.setattr(reversos, "operacion_original", Mock(return_value=original))
     monkeypatch.setattr(reversos, "_redencion_aprobada", Mock(return_value=liquidada))
     efectivo = Mock(return_value=None)
     monkeypatch.setattr(repo, "movimiento_caja_de_transaccion", efectivo)

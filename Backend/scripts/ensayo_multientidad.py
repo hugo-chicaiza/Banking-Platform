@@ -253,6 +253,14 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
             "THEN 0 ELSE 1 END"
         ),
     ),
+    (
+        "cooperativa",
+        "202701021000_par_i05_fecha_valor",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Transacciones.ReversoFechaValor') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
+    ),
 )
 
 # Retira el esquema E201 (borra datos): se ensaya sobre las bases guardadas y se devuelven

@@ -24,9 +24,15 @@ from app.modules.caja.service import (
 )
 from app.modules.caja.transferencias import ENVIO as TRANSFERENCIA
 from app.modules.catalogos.motivos_reverso import nombre_vigente
+from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.asientos import reversar_asientos_transaccion
-from app.modules.contabilidad.service import ahora_ecuador, fijar_fecha_contable
+from app.modules.contabilidad.service import (
+    ahora_ecuador,
+    fijar_fecha_contable,
+    obtener_fecha_contable_actual,
+)
 from app.modules.cuentas import certificados_libro as libro
+from app.modules.cuentas import intereses_ajuste
 from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones import service
@@ -74,22 +80,26 @@ class MotivoReverso(CamelModel):
         default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
     )
     desglose: DesgloseLista | None = None
+    # PAR-I05: desde qué día deja de contar la operación. Sin ella, desde hoy.
+    fecha_valor: date | None = None
 
 
 class PropuestaReverso(MotivoReverso):
     id_solicitante: int = Field(gt=0)
     organizacion: str
     ip: str = Field(max_length=45)
+    # Lo que vio quien pidió el reverso; si cambia antes de aplicarlo, se pide otro.
+    ajustes_interes: dict[str, str] | None = None
 
 
 def _ya_reversada() -> HTTPException:
     return problema(409, "YA_REVERSADA", "La transacción ya tiene un reverso.")
 
 
-def _operacion_original(
-    conn: Connection, id_original: int, agencia: str | None
+def operacion_original(
+    conn: Connection, id_original: int, agencia: str | None, *, bloquear: bool = True
 ) -> repo.Fila:
-    original = repo.obtener_transaccion(conn, id_original, bloquear=True)
+    original = repo.obtener_transaccion(conn, id_original, bloquear=bloquear)
     if original is None or str(original["AgenciaOperacion"]).strip() != agencia:
         raise service.transaccion_no_encontrada()
     if original["Estado"] == "Reversada" or repo.existe_reverso(conn, id_original):
@@ -166,7 +176,7 @@ def _movimientos(conn: Connection, id_original: int) -> list[repo.Fila]:
     return filas
 
 
-def _cobros(conn: Connection, original: repo.Fila) -> list[repo.Fila]:
+def cobros_de(conn: Connection, original: repo.Fila) -> list[repo.Fila]:
     filas = (
         conn.execute(
             text("""
@@ -300,7 +310,7 @@ def _validar_reverso(
     if vista["Estado"] == "Reversada":
         raise _ya_reversada()
     jornada = _jornada_solicitante(conn, datos.id_solicitante, objetivo.agencia)
-    original = _operacion_original(conn, id_original, objetivo.agencia)
+    original = operacion_original(conn, id_original, objetivo.agencia)
     if (
         original["TipoTransaccion"] == "Deposito"
         and conn.execute(
@@ -374,7 +384,14 @@ def _validar_reverso(
             "TRANSACCION_INCONSISTENTE",
             "El movimiento de cuenta no coincide con la operación.",
         )
-    cobros = _cobros(conn, original)
+    cobros = cobros_de(conn, original)
+    exigir_saldo(conn, movimientos, cobros)
+    return original, jornada, movimiento_caja, cobros
+
+
+def exigir_saldo(
+    conn: Connection, movimientos: list[repo.Fila], cobros: list[repo.Fila]
+) -> None:
     abonos: dict[int, Decimal] = {}
     for cobro in cobros:
         cuenta = int(cobro["IdCuenta"])
@@ -396,7 +413,102 @@ def _validar_reverso(
                 "El saldo disponible no cubre el reverso.",
             ) from None
         raise
-    return original, jornada, movimiento_caja, cobros
+
+
+def exigir_fecha_valor(
+    conn: Connection, original: repo.Fila, valor: date, hoy: date
+) -> None:
+    """Entre el día contable de la operación y el vigente, y en un mes abierto."""
+    dia = contabilidad.obtener_por_id(conn, int(original["IdFechaContable"]))
+    if dia is None or not dia["fecha"] <= valor <= hoy:
+        raise problema(
+            422,
+            "FECHA_VALOR_INVALIDA",
+            "La fecha valor va desde el día de la operación hasta la fecha contable vigente.",
+        )
+    if not contabilidad.periodo_abierto(conn, valor):
+        raise problema(
+            409,
+            "PERIODO_CONTABLE_NO_ABIERTO",
+            "El mes de la fecha valor está cerrado. Use una fecha de un mes abierto.",
+        )
+
+
+def efectos_en_cuentas(
+    conn: Connection, original: repo.Fila, cobros: list[repo.Fila]
+) -> dict[int, Decimal]:
+    """Lo que el reverso suma o resta al saldo de cada cuenta, con sus comisiones."""
+    efectos: dict[int, Decimal] = {}
+    for transaccion in (original, *cobros):
+        for m in _movimientos(conn, transaccion["IdTransaccion"]):
+            monto = decimal(m["Monto"])
+            if str(m["TipoMovimiento"]).strip() == "C":
+                monto = -monto
+            cuenta = int(m["IdCuenta"])
+            efectos[cuenta] = efectos.get(cuenta, Decimal(0)) + monto
+    return efectos
+
+
+def _ajustes_solicitados(
+    conn: Connection, original: repo.Fila, cobros: list[repo.Fila], valor: date
+) -> dict[str, str]:
+    hoy = obtener_fecha_contable_actual(conn)["fecha"]
+    exigir_fecha_valor(conn, original, valor, hoy)
+    return _totales(
+        intereses_ajuste.calcular(
+            conn, efectos_en_cuentas(conn, original, cobros), valor
+        )
+    )
+
+
+def _totales(ajustes: list[intereses_ajuste.Ajuste]) -> dict[str, str]:
+    totales: dict[str, Decimal] = {}
+    for a in ajustes:
+        cuenta = str(a.id_cuenta)
+        totales[cuenta] = totales.get(cuenta, Decimal(0)) + a.contabilizado
+    return {cuenta: f"{total:.2f}" for cuenta, total in totales.items()}
+
+
+def _corregir_intereses(
+    conn: Connection,
+    datos: PropuestaReverso,
+    original: repo.Fila,
+    cobros: list[repo.Fila],
+    espejos: list[int],
+    fecha: int,
+    actor: int,
+    instante: datetime,
+) -> None:
+    """Registra la fecha valor y la diferencia de interés de los días ya devengados."""
+    if datos.fecha_valor is None:
+        return
+    dia = contabilidad.obtener_por_id(conn, fecha)
+    if dia is None:
+        raise service.transaccion_no_encontrada()
+    exigir_fecha_valor(conn, original, datos.fecha_valor, dia["fecha"])
+    ajustes = []
+    if datos.fecha_valor < dia["fecha"]:
+        repo.registrar_fecha_valor(conn, espejos, datos.fecha_valor)
+        # El saldo de cada día ya sale corregido: no hay efecto por sumar.
+        ajustes = intereses_ajuste.calcular(
+            conn,
+            dict.fromkeys(efectos_en_cuentas(conn, original, cobros), Decimal(0)),
+            datos.fecha_valor,
+        )
+    if _totales(ajustes) != (datos.ajustes_interes or {}):
+        raise problema(
+            409,
+            "SOLICITUD_DESACTUALIZADA",
+            "Cambió el ajuste de interés; solicite de nuevo el reverso.",
+        )
+    intereses_ajuste.registrar(
+        conn,
+        ajustes,
+        id_transaccion=espejos[0],
+        id_fecha_contable=fecha,
+        actor=actor,
+        instante=instante,
+    )
 
 
 def _validar_efectivo_fisico(
@@ -540,6 +652,14 @@ def _detalle_aprobador(
         "numeroComprobante": str(original["NumeroComprobante"] or "").strip() or None,
         "monto": f"{decimal(original['Monto']):.2f}",
         "desglose": piezas,
+        **(
+            {
+                "fechaValor": datos.fecha_valor.isoformat(),
+                "ajusteInteres": f"{sum(map(Decimal, (datos.ajustes_interes or {}).values()), Decimal(0)):.2f}",
+            }
+            if datos.fecha_valor
+            else {}
+        ),
     }
 
 
@@ -552,7 +672,12 @@ class Reverso:
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         datos = PropuestaReverso.model_validate(contenido)
-        original, jornada, _, _ = _validar_reverso(conn, objetivo, datos)
+        original, jornada, _, cobros = _validar_reverso(conn, objetivo, datos)
+        if datos.fecha_valor is not None:
+            datos.ajustes_interes = _ajustes_solicitados(
+                conn, original, cobros, datos.fecha_valor
+            )
+            contenido = {**contenido, "ajustesInteres": datos.ajustes_interes}
         if datos.codigo_motivo is not None:
             datos.motivo = nombre_vigente(conn, hoy, datos.codigo_motivo)
             contenido = {**contenido, "motivo": datos.motivo}
@@ -608,6 +733,7 @@ class Reverso:
         )
         repo.vincular_solicitud(conn, espejo, id_solicitud)
         repo.registrar_motivo_reverso(conn, espejo, datos.motivo)
+        espejos = [espejo]
         for cobro in cobros:
             devolucion = _insertar_espejo(
                 conn,
@@ -619,6 +745,7 @@ class Reverso:
                 datos.ip,
                 jornada=None,
             )
+            espejos.append(devolucion)
             _invertir_partidas(
                 conn, cobro["IdTransaccion"], devolucion, fecha, actor.id_interno
             )
@@ -652,6 +779,10 @@ class Reverso:
                 desglose_json(datos.desglose) if datos.desglose else None,
             )
         _confirmar_estado_original(conn, original["IdTransaccion"])
+        # Antes de restaurar la apertura: después la cuenta ya no figura activa.
+        _corregir_intereses(
+            conn, datos, original, cobros, espejos, fecha, actor.id_interno, ahora
+        )
         if cuenta_activada is not None:
             _restaurar_apertura(conn, cuenta_activada, actor.id_interno)
         if original["TipoTransaccion"] == APORTE:
@@ -667,6 +798,12 @@ class Reverso:
             ContextoAuditoria(
                 origen=datos.ip, canal="VENT", agencia_actor=objetivo.agencia
             ),
+            {
+                "fechaValor": datos.fecha_valor.isoformat(),
+                "ajustesInteres": datos.ajustes_interes,
+            }
+            if datos.fecha_valor
+            else None,
             tabla="Transacciones.Transaccion",
             objetivo=objetivo.id,
         )
