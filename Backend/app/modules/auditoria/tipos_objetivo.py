@@ -238,6 +238,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Transacciones.SecuenciaDiaria",
             "Transacciones.TipoTransaccion",
             "Transacciones.TipoTransaccionCanal",
+            "Transacciones.TipoTransaccionEntidad",
             "Transacciones.Transaccion",
             "Transacciones.TransaccionComision",
             "Transacciones.TransaccionPersona",

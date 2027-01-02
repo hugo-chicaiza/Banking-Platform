@@ -37,6 +37,7 @@ from app.modules.catalogos import (
     service,
     tipos_direccion,
     tipos_retencion,
+    tipos_transaccion,
 )
 from app.modules.catalogos.schemas import (
     ActividadEconomica,
@@ -550,4 +551,5 @@ def listar_ciudades(
 
 router.include_router(homologacion_ciiu.router)
 router.include_router(horario_canal.router)
+router.include_router(tipos_transaccion.router)
 router.include_router(campos_canal.router)
