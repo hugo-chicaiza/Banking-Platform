@@ -1555,7 +1555,7 @@
     },
     "/api/v1/aprobaciones/{idSolicitud}/aprobar": {
       "post": {
-        "description": "Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.\nSEG-DIRECTORIO devuelve 409 COMPARACION_INCOMPLETA si faltan evidencias.\nConservar la solicitud y usar solo las acciones autorizadas del detalle.",
+        "description": "Aprueba una solicitud ajena.\nSEG-DIRECTORIO devuelve 409 COMPARACION_INCOMPLETA si faltan evidencias.\nConservar la solicitud y usar solo las acciones autorizadas del detalle.",
         "operationId": "aprobar_api_v1_aprobaciones__idSolicitud__aprobar_post",
         "parameters": [
           {

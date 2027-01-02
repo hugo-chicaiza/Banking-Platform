@@ -193,6 +193,17 @@ def buscar(
                 estado if estado in {"POR_CORREGIR", "ANULADO"} else "POR_COMPLETAR"
             ),
         )
+    id_cliente, estado_cliente = fila["id_cliente"], fila["estado_cliente"]
+    if estado_cliente == "Eliminado":
+        # Una ficha unida a otra lleva a la que quedó, que es la que se puede usar.
+        vigente = repository.ficha_vigente(conn, id_cliente)
+        tipos = (
+            repository.obtener_cliente_tipos(conn, vigente)
+            if vigente is not None
+            else None
+        )
+        if tipos is not None:
+            id_cliente, estado_cliente = vigente, tipos["estado"]
     vencimiento = fila["vencimiento"]
     estado_documento = None
     if exacta:
@@ -210,10 +221,10 @@ def buscar(
     return ValidacionIdentificacion(
         valida=True,
         existe=True,
-        id_cliente=fila["id_cliente"],
+        id_cliente=id_cliente,
         mensaje="Se encontró una ficha con esta identificación.",
-        reincorporable=fila["estado_cliente"] == "Eliminado",
-        estado=fila["estado_cliente"],
+        reincorporable=estado_cliente == "Eliminado",
+        estado=estado_cliente,
         tipo_coincidencia="EXACTA" if exacta else "EQUIVALENCIA",
         estado_documento=estado_documento,
     )

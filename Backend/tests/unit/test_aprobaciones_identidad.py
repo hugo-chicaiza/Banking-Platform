@@ -129,7 +129,6 @@ def test_admin_respeta_permisos_sensibles():
         "CTA-LIBERACION",
         "RET-EJECUTAR",
         "CON-PLANTILLA",
-        "CON-CORTE-E201",
         "SEG-USUARIO-ROLES",
         "SEG-USUARIO-ALTA",
         "SEG-MFA-EXCEPCION",
@@ -146,7 +145,7 @@ def test_admin_respeta_permisos_sensibles():
         assert op.permite_aprobar(admin) == esperado
         if op.codigo in sensibles:
             autorizado = _actor(["ADMIN"], [op.permiso_aprobacion])
-            assert op.permite_aprobar(autorizado) == (op.codigo != "CON-CORTE-E201")
+            assert op.permite_aprobar(autorizado)
     # Quien no es ADMIN sigue sujeto a su rol o permiso.
     cajero = _actor(["CAJERO"])
     assert not any(op.permite_aprobar(cajero) for op in operaciones)

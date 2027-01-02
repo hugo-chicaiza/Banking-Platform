@@ -124,18 +124,6 @@ def test_fallo_de_bandeja_revierte_y_audita_con_la_misma_traza(
     } == {TRACE}
 
 
-def test_corte_desactiva_aprobacion_anterior_sin_filtrar_datos(cliente, caplog):
-    http, _ = cliente
-    respuesta = http.post(
-        f"{BASE}/cortes-e201/e92154e2-cd62-49a6-8fbd-c707dd06386b/aprobaciones",
-        json={"hashPlan": "a" * 64, "comentario": MARCADOR},
-        headers={"X-Request-Id": TRACE},
-    )
-    assert respuesta.status_code == 404
-    assert MARCADOR not in caplog.text and "a" * 64 not in caplog.text
-    assert respuesta.headers["X-Request-Id"] == TRACE
-
-
 @pytest.mark.parametrize("cabecera", [None, "id con espacios", "sk_test_000000000000"])
 def test_fecha_valor_invalido_no_aparece_en_log(cliente, caplog, cabecera):
     http, _ = cliente

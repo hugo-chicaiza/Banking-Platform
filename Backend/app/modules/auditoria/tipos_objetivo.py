@@ -20,12 +20,14 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
         (
             "Cliente",
             "ClienteEstado",
+            "ClienteFusion",
             "ClienteReincorporacion",
             "Clientes.Cliente",
             "Clientes.ClienteEmail",
             "Clientes.ClientesHis",
             "Clientes.ContactoTutor",
             "Clientes.Direcciones",
+            "Clientes.PersonaFusion",
         ),
     ),
     "riesgo_cliente": (

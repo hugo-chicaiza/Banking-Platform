@@ -84,8 +84,7 @@ WHILE @@ROWCOUNT > 0
       AND NOT EXISTS (SELECT 1 FROM #A x WHERE x.IdAsientoContable = a.IdAsientoContable);
 
 IF EXISTS (SELECT 1 FROM Boveda.NovedadCajero WHERE IdAsientoContable IN (SELECT IdAsientoContable FROM #A))
-   OR EXISTS (SELECT 1 FROM E201.Reclasificacion WHERE IdAsientoContable IN (SELECT IdAsientoContable FROM #A))
-    THROW 57531, 'Un asiento de cuentas o créditos está ligado a una novedad de cajero o a una reclasificación: revisar a mano.', 1;
+    THROW 57531, 'Un asiento de cuentas o créditos está ligado a una novedad de cajero: revisar a mano.', 1;
 
 /* Los disparadores de inmutabilidad impiden borrar historia; se apagan solo dentro de esta
    transacción (si algo falla, el ROLLBACK los deja encendidos). */
@@ -112,7 +111,6 @@ UPDATE Boveda.NovedadCajero SET IdAsientoResolucion = NULL WHERE IdAsientoResolu
 UPDATE Boveda.SolicitudMovimientoBoveda SET IdAsientoDespacho = NULL WHERE IdAsientoDespacho IN (SELECT IdAsientoContable FROM #A);
 UPDATE Boveda.SolicitudMovimientoBoveda SET IdAsientoConfirmacion = NULL WHERE IdAsientoConfirmacion IN (SELECT IdAsientoContable FROM #A);
 UPDATE Boveda.SolicitudMovimientoBoveda SET IdAsientoNovedad = NULL WHERE IdAsientoNovedad IN (SELECT IdAsientoContable FROM #A);
-UPDATE E201.ReciboReal SET IdAsientoContable = NULL WHERE IdAsientoContable IN (SELECT IdAsientoContable FROM #A);
 UPDATE Cuentas.Retencion SET IdAsiento = NULL, IdAsientoLiberacion = NULL WHERE IdCuenta IN (SELECT IdCuenta FROM #C);
 UPDATE Contabilidad.AsientoContable SET IdAsientoReversion = NULL WHERE IdAsientoReversion IN (SELECT IdAsientoContable FROM #A);
 DELETE FROM Contabilidad.AsientoContable WHERE IdAsientoContable IN (SELECT IdAsientoContable FROM #A);
@@ -232,7 +230,6 @@ SELECT c.IdCuentaContable, c.CodigoCuenta,
        CASE WHEN c.EsCatalogoRegulador = 1 THEN 'Catálogo regulador'
             WHEN EXISTS (SELECT 1 FROM Contabilidad.CuentasContables h WHERE h.IdCuentaSuperior = c.IdCuentaContable) THEN 'Tiene subcuentas'
             WHEN EXISTS (SELECT 1 FROM Contabilidad.MovimientosContables m WHERE m.IdCuentaContable = c.IdCuentaContable) THEN 'Tiene movimientos de otros asientos'
-            WHEN EXISTS (SELECT 1 FROM E201.LineaReclasificacion r WHERE r.IdCuentaContable = c.IdCuentaContable) THEN 'Está en una reclasificación (corte E201)'
             WHEN EXISTS (SELECT 1 FROM Contabilidad.CuentaProducto v WHERE v.IdCuentaContable = c.IdCuentaContable) THEN 'Asignada a otro rol'
             WHEN EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsientoDetalle d WHERE d.IdCuentaContable = c.IdCuentaContable)
               OR EXISTS (SELECT 1 FROM Contabilidad.PlantillaBoveda b WHERE c.IdCuentaContable IN (b.IdCuentaDebito, b.IdCuentaCredito)) THEN 'Usada en una plantilla'

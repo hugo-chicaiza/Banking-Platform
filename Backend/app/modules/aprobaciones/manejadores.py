@@ -160,6 +160,7 @@ def registro_inicial() -> Registro:
         OPERACION_DOCUMENTOS,
     )
     from app.modules.clientes.aprobacion_estado import OPERACION_ESTADO
+    from app.modules.clientes.aprobacion_fusion import OPERACION_FUSION
     from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
         OPERACION_REEVALUACION,
     )
@@ -172,7 +173,6 @@ def registro_inicial() -> Registro:
         OPERACION_REVERSO,
     )
     from app.modules.contabilidad.cierre_mensual import OPERACION_CIERRE_MENSUAL
-    from app.modules.contabilidad.corte_workos import OPERACION_CORTE
     from app.modules.contabilidad.plantillas import OPERACION_PLANTILLA
     from app.modules.creditos.desembolso_reverso import OPERACION as reverso_desembolso
     from app.modules.cuentas.aportes import OPERACION as liquidacion_aportes
@@ -234,7 +234,6 @@ def registro_inicial() -> Registro:
     registro.agregar(operacion_regla_calendario())
     registro.agregar(operacion_numeracion())
     registro.agregar(credito.OPERACION)
-    registro.agregar(OPERACION_CORTE)
     registro.agregar(OPERACION_PLANTILLA)
     registro.agregar(OPERACION_ASIENTO_MANUAL)
     registro.agregar(OPERACION_REVERSO)
@@ -256,6 +255,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_REEVALUACION)
     registro.agregar(OPERACION_ESTADO)
     registro.agregar(OPERACION_REINCORPORACION)
+    registro.agregar(OPERACION_FUSION)
     registro.agregar(solicitud_tarjeta)
     registro.agregar(OPERACION_REGLA_ALERTA)
     registro.agregar(OPERACION_REGLA_NEGOCIO)

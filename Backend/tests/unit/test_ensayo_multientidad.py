@@ -379,6 +379,10 @@ class Falso(e.Ensayo):
     def devolver(self, base):
         self.anotar(f"devolver {base}")
 
+    def retiro_e201(self):
+        self.anotar("retiro E201")
+        return True
+
     def preparar_datos(self):
         self.anotar("preparar datos")
 
@@ -631,6 +635,7 @@ def test_los_datos_van_antes_de_revertir_y_la_copia_vuelve(tmp_path):
     esperado += ["devolver cooperativa", "devolver seguridad"]
     # Devuelta la copia, la prueba de fuga de siempre y las reversiones
     esperado += ["fuga cooperativa", "fuga seguridad"]
+    esperado += ["retiro E201"]
     # Las posteriores a la fase 4 bajan antes que sus políticas
     esperado += [f"{base} {n}.down.sql" for base, n, _ in e.POSTERIORES[::-1]]
     esperado += ["cooperativa desactivar_A.sql"]
@@ -966,3 +971,42 @@ def test_los_documentos_del_ensayo_solo_van_a_un_mongo_local(
     monkeypatch.setenv("ENSAYO_MONGO_URI", uri)
     with pytest.raises(e.FalloEnsayo):
         e.Ensayo.documentos(Falso(tmp_path, {}))
+
+
+def test_el_retiro_del_corte_devuelve_la_copia_aunque_falle(tmp_path):
+    class Roto(Falso):
+        def probar_retiro_e201(self):
+            raise e.FalloEnsayo("roto")
+
+    falso = Roto(tmp_path, dict.fromkeys(e.BASES, APLICADA))
+    assert e.Ensayo.retiro_e201(falso)
+    assert falso.registro == [
+        f"{a} {b}" for a in ("guardar", "devolver") for b in e.BASES
+    ]
+    assert falso.fallos == ["retiro E201: FalloEnsayo: roto"]
+
+
+@pytest.mark.parametrize("esquema", [None, 7])
+def test_el_retiro_solo_revierte_si_la_copia_traia_el_corte(tmp_path, esquema):
+    class Copia(Falso):
+        def filas(self, base, sql, *params, nombre="") -> list:
+            if "SCHEMA_ID" in sql:
+                # Aplicada la subida, el esquema ya no está
+                subio = any(x.endswith(".up.sql") for x in self.registro)
+                return [(None if subio else esquema,)]
+            return []
+
+        def saldos(self):
+            return [1]
+
+    falso = Copia(tmp_path, dict.fromkeys(e.BASES, APLICADA))
+    falso.probar_retiro_e201()
+    assert not falso.fallos
+    sentidos = [x.split(".")[-2] for x in falso.registro]
+    if esquema is None:
+        assert sentidos == ["up"] * 4
+    else:
+        assert sentidos == ["up"] * 4 + ["down"] * 4 + ["up"] * 2
+    # Seguridad sube antes que Cooperativa y baja después
+    assert falso.registro[0].startswith("seguridad ")
+    assert esquema is None or falso.registro[4].startswith("cooperativa ")

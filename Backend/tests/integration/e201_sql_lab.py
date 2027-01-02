@@ -3,9 +3,12 @@
 import json
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import pyodbc
+from sqlalchemy import create_engine
 
 ROOT = Path(__file__).resolve().parents[3]
 SERVER = "DESKTOP-OR5GE4R"
@@ -188,22 +191,6 @@ def expect_error(conn, sql, code=None):
     raise AssertionError("Expected SQL rejection: " + sql)
 
 
-def capture_savings(conn):
-    cur = conn.execute(
-        (
-            ROOT / "Backend/scripts/sql/e201/003_captura_ahorro_solo_lectura.sql"
-        ).read_text(encoding="utf-8")
-    )
-    sets = []
-    while True:
-        if cur.description:
-            sets.append(
-                [dict(zip([c[0] for c in cur.description], r)) for r in cur.fetchall()]
-            )
-        if not cur.nextset():
-            return sets
-
-
 def new_entry(conn, number, manual=True):
     return conn.execute(
         """SET NOCOUNT ON; INSERT Contabilidad.AsientoContable
@@ -214,3 +201,30 @@ def new_entry(conn, number, manual=True):
         number,
         999 if manual else 1000,
     ).fetchval()
+
+
+@contextmanager
+def base_local():
+    nombre = "CooperativaDB_E201_Lab_" + uuid4().hex
+    with connect("master") as master:
+        master.execute(
+            "CREATE DATABASE " + quote(nombre) + " COLLATE SQL_Latin1_General_CP1_CI_AS"
+        )
+        try:
+            yield nombre
+        finally:
+            master.execute(
+                "ALTER DATABASE "
+                + quote(nombre)
+                + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
+            )
+            master.execute("DROP DATABASE " + quote(nombre))
+
+
+def motor(nombre):
+    def crear():
+        db = connect(nombre)
+        db.autocommit = False
+        return db
+
+    return create_engine("mssql+pyodbc://", creator=crear, hide_parameters=True)

@@ -225,7 +225,7 @@ def _cliente_editable(conn: Connection, id_cliente: int) -> None:
     service.validar_estado_editable(cliente["estado"])
 
 
-def _maximo_secundarios(conn: Connection) -> int:
+def maximo_secundarios(conn: Connection) -> int:
     maximo = general.valor(conn, _PARAMETRO_MAXIMO, datetime.now(_ZONA).date())
     if type(maximo) is not int or maximo < 0:
         raise problema(
@@ -307,7 +307,7 @@ def agregar_email(
 ) -> ClienteEmail:
     def operacion() -> ClienteEmail:
         _cliente_editable(conn, id_cliente)
-        maximo = _maximo_secundarios(conn)
+        maximo = maximo_secundarios(conn)
         activos = listar_activos(conn, id_cliente)
         if len(activos) >= maximo:
             raise problema(

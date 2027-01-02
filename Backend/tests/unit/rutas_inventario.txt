@@ -22,7 +22,6 @@ entidad POST /api/v1/aprobaciones/{idSolicitud}/aprobar
 entidad POST /api/v1/aprobaciones/{idSolicitud}/cancelar
 entidad POST /api/v1/aprobaciones/{idSolicitud}/cerrar-fallida
 entidad POST /api/v1/aprobaciones/{idSolicitud}/rechazar
-entidad POST /api/v1/aprobaciones/{idSolicitud}/revocar
 entidad POST /api/v1/atm/auth
 entidad POST /api/v1/atm/cambio-pin
 entidad POST /api/v1/atm/consulta-saldo
@@ -251,6 +250,8 @@ entidad GET /api/v1/clientes/{idCliente}/evaluaciones-riesgo
 entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo
 entidad GET /api/v1/clientes/{idCliente}/evaluaciones-riesgo/estado
 entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo/reevaluaciones
+entidad POST /api/v1/clientes/{idCliente}/fusion
+entidad GET /api/v1/clientes/{idCliente}/fusion/{idPrincipal}
 entidad GET /api/v1/clientes/{idCliente}/habilitacion
 entidad GET /api/v1/clientes/{idCliente}/historial
 entidad GET /api/v1/clientes/{idCliente}/perfil
@@ -285,9 +286,6 @@ entidad GET /api/v1/contabilidad/cierres-diarios/pendiente
 entidad GET /api/v1/contabilidad/conceptos
 entidad POST /api/v1/contabilidad/conceptos
 entidad PATCH /api/v1/contabilidad/conceptos/{idConceptoContable}
-entidad POST /api/v1/contabilidad/cortes-e201
-entidad GET /api/v1/contabilidad/cortes-e201/contexto
-entidad GET /api/v1/contabilidad/cortes-e201/{id_plan}
 entidad GET /api/v1/contabilidad/cuentas-contables
 entidad POST /api/v1/contabilidad/cuentas-contables
 entidad DELETE /api/v1/contabilidad/cuentas-contables/{idCuentaContable}

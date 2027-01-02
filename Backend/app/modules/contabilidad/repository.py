@@ -306,8 +306,8 @@ def bloquear_cuenta_baja(conn: Connection, id_cuenta: int) -> dict[str, Any] | N
 #   En uso: MovimientosContables, AsientoManualLinea (borradores de asientos
 #   manuales) y Boveda.SolicitudMovimientoBoveda (cuenta de tránsito).
 #   Parametrizada: PlantillaAsientoDetalle, PlantillaBoveda (débito y crédito),
-#   CuentaProducto, Credito.Seguro, Credito.Impuesto, Transacciones.CategoriaServicio
-#   y E201.LineaReclasificacion.
+#   CuentaProducto, Credito.Seguro, Credito.Impuesto y
+#   Transacciones.CategoriaServicio.
 _USOS_CUENTA = """
     SET NOCOUNT ON;
     DECLARE @EnUso bit = 0, @Parametrizada bit = 0;
@@ -360,12 +360,6 @@ _USOS_CUENTA = """
        AND OBJECT_ID(N'Transacciones.CategoriaServicio', N'U') IS NOT NULL
     BEGIN
         IF EXISTS (SELECT 1 FROM Transacciones.CategoriaServicio
-                   WHERE IdCuentaContable = :id)
-            SET @Parametrizada = 1;
-    END
-    IF @Parametrizada = 0 AND OBJECT_ID(N'E201.LineaReclasificacion', N'U') IS NOT NULL
-    BEGIN
-        IF EXISTS (SELECT 1 FROM E201.LineaReclasificacion
                    WHERE IdCuentaContable = :id)
             SET @Parametrizada = 1;
     END

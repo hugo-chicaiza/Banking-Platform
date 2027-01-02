@@ -86,6 +86,12 @@ def _reincorporable(
             "CLIENTE_NO_ELIMINADO",
             "El cliente no está en estado Eliminado.",
         )
+    if repository.ficha_vigente(conn, int(objetivo.id)) is not None:
+        raise problema(
+            409,
+            "FICHA_UNIDA",
+            "Esta ficha se unió a otra. Usa la ficha principal.",
+        )
     if (
         datos.datos.tipo_cliente != fila["tipo_cliente"]
         or datos.datos.tipo_documento != fila["tipo_documento"]

@@ -90,6 +90,7 @@ POST /api/v1/clientes/alta-temporal/{tramite}/confirmacion
 POST /api/v1/clientes/reincorporaciones
 POST /api/v1/clientes/validaciones/documento
 POST /api/v1/clientes/{idCliente}/archivos
+POST /api/v1/clientes/{idCliente}/fusion
 POST /api/v1/clientes/{idCliente}/relaciones/firmantes
 POST /api/v1/clientes/{idCliente}/relaciones/personales
 POST /api/v1/clientes/{idCliente}/relaciones/representacion
@@ -132,7 +133,6 @@ PUT /api/v1/usuarios/{idUsuario}/roles
 
 # La petición genérica no pasa la validación
 GET /api/v1/clientes/registro/tutores/{idTutor}/correo
-GET /api/v1/contabilidad/cortes-e201/{id_plan}
 POST /api/v1/atm/terminales/{idATM}/abastecimientos
 POST /api/v1/atm/terminales/{idATM}/descargas
 POST /api/v1/cuentas/{idCuenta}/cierre
@@ -167,7 +167,6 @@ DELETE /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}
 DELETE /api/v1/seguridad/permisos/{slug}
 GET /api/v1/clientes/alta-temporal/clases
 GET /api/v1/contabilidad/apertura
-GET /api/v1/contabilidad/cortes-e201/contexto
 GET /api/v1/contabilidad/fechas-contables/actual
 GET /api/v1/contabilidad/redenciones-aportes/control-anual
 GET /api/v1/creditos/niveles-aprobacion
