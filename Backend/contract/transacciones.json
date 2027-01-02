@@ -704,6 +704,18 @@
             ],
             "title": "Mti"
           },
+          "nombreTipoPropio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tipo propio de la cooperativa con el que se registró (PAR-I04).",
+            "title": "Nombretipopropio"
+          },
           "numeroComprobante": {
             "anyOf": [
               {
@@ -1008,6 +1020,18 @@
               }
             ],
             "title": "Mti"
+          },
+          "nombreTipoPropio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tipo propio de la cooperativa con el que se registró (PAR-I04).",
+            "title": "Nombretipopropio"
           },
           "numeroComprobante": {
             "anyOf": [
