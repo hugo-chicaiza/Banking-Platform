@@ -47,6 +47,31 @@
         "title": "AprobacionTransaccion",
         "type": "object"
       },
+      "AsientoReverso": {
+        "properties": {
+          "lineas": {
+            "items": {
+              "$ref": "#/components/schemas/LineaReverso"
+            },
+            "title": "Lineas",
+            "type": "array"
+          },
+          "origen": {
+            "enum": [
+              "Reverso",
+              "AjusteInteres"
+            ],
+            "title": "Origen",
+            "type": "string"
+          }
+        },
+        "required": [
+          "origen",
+          "lineas"
+        ],
+        "title": "AsientoReverso",
+        "type": "object"
+      },
       "AsientoTransaccion": {
         "properties": {
           "estado": {
@@ -137,6 +162,81 @@
         "title": "ComisionTransaccion",
         "type": "object"
       },
+      "CuentaReverso": {
+        "properties": {
+          "ajusteInteres": {
+            "title": "Ajusteinteres",
+            "type": "number"
+          },
+          "dias": {
+            "items": {
+              "$ref": "#/components/schemas/DiaInteres"
+            },
+            "title": "Dias",
+            "type": "array"
+          },
+          "idCuenta": {
+            "title": "Idcuenta",
+            "type": "integer"
+          },
+          "numeroCuenta": {
+            "title": "Numerocuenta",
+            "type": "string"
+          },
+          "saldoActual": {
+            "title": "Saldoactual",
+            "type": "number"
+          },
+          "saldoResultante": {
+            "title": "Saldoresultante",
+            "type": "number"
+          }
+        },
+        "required": [
+          "idCuenta",
+          "numeroCuenta",
+          "saldoActual",
+          "saldoResultante",
+          "ajusteInteres",
+          "dias"
+        ],
+        "title": "CuentaReverso",
+        "type": "object"
+      },
+      "DiaInteres": {
+        "properties": {
+          "fecha": {
+            "format": "date",
+            "title": "Fecha",
+            "type": "string"
+          },
+          "interesAnterior": {
+            "title": "Interesanterior",
+            "type": "string"
+          },
+          "interesCorregido": {
+            "title": "Interescorregido",
+            "type": "string"
+          },
+          "saldo": {
+            "title": "Saldo",
+            "type": "number"
+          },
+          "tasa": {
+            "title": "Tasa",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fecha",
+          "saldo",
+          "tasa",
+          "interesAnterior",
+          "interesCorregido"
+        ],
+        "title": "DiaInteres",
+        "type": "object"
+      },
       "ImpresionesTransaccion": {
         "properties": {
           "reimpresiones": {
@@ -187,6 +287,38 @@
           "monto"
         ],
         "title": "ImpuestoTransaccion",
+        "type": "object"
+      },
+      "LineaReverso": {
+        "properties": {
+          "codigoCuenta": {
+            "title": "Codigocuenta",
+            "type": "string"
+          },
+          "monto": {
+            "title": "Monto",
+            "type": "number"
+          },
+          "nombreCuenta": {
+            "title": "Nombrecuenta",
+            "type": "string"
+          },
+          "tipoMovimiento": {
+            "enum": [
+              "DEBITO",
+              "CREDITO"
+            ],
+            "title": "Tipomovimiento",
+            "type": "string"
+          }
+        },
+        "required": [
+          "codigoCuenta",
+          "nombreCuenta",
+          "tipoMovimiento",
+          "monto"
+        ],
+        "title": "LineaReverso",
         "type": "object"
       },
       "MovimientoCajaTransaccion": {
@@ -436,6 +568,18 @@
             "title": "Fechahorasistema",
             "type": "string"
           },
+          "fechaValor": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechavalor"
+          },
           "idTransaccion": {
             "title": "Idtransaccion",
             "type": "integer"
@@ -502,6 +646,18 @@
         "additionalProperties": false,
         "description": "El pago de crédito (E9) conserva su motivo de 500 caracteres; ventanilla, 300.",
         "properties": {
+          "codigoMotivo": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigomotivo"
+          },
           "desglose": {
             "anyOf": [
               {
@@ -517,6 +673,18 @@
               }
             ],
             "title": "Desglose"
+          },
+          "fechaValor": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechavalor"
           },
           "motivo": {
             "maxLength": 500,
@@ -790,7 +958,7 @@
         "type": "object"
       },
       "TransaccionDetalle": {
-        "description": "TRX-02 (E7-12). `reverso` es la transacción que reversó a esta; `motivoReverso`\nsolo tiene valor si esta transacción es un reverso.",
+        "description": "TRX-02 (E7-12). `reverso` es la transacción que reversó a esta; `motivoReverso`\ny `fechaValor` solo tienen valor si esta transacción es un reverso.",
         "properties": {
           "aprobacion": {
             "anyOf": [
@@ -860,6 +1028,18 @@
               }
             ],
             "title": "Fechahorasistema"
+          },
+          "fechaValor": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechavalor"
           },
           "idAgencia": {
             "anyOf": [
@@ -1128,6 +1308,53 @@
           "asientos"
         ],
         "title": "TransaccionDetalle",
+        "type": "object"
+      },
+      "VistaPreviaReverso": {
+        "properties": {
+          "asientos": {
+            "items": {
+              "$ref": "#/components/schemas/AsientoReverso"
+            },
+            "title": "Asientos",
+            "type": "array"
+          },
+          "cuentas": {
+            "items": {
+              "$ref": "#/components/schemas/CuentaReverso"
+            },
+            "title": "Cuentas",
+            "type": "array"
+          },
+          "fechaContable": {
+            "format": "date",
+            "title": "Fechacontable",
+            "type": "string"
+          },
+          "fechaOperacion": {
+            "format": "date",
+            "title": "Fechaoperacion",
+            "type": "string"
+          },
+          "fechaValor": {
+            "format": "date",
+            "title": "Fechavalor",
+            "type": "string"
+          },
+          "idTransaccion": {
+            "title": "Idtransaccion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "idTransaccion",
+          "fechaOperacion",
+          "fechaContable",
+          "fechaValor",
+          "cuentas",
+          "asientos"
+        ],
+        "title": "VistaPreviaReverso",
         "type": "object"
       },
       "app__modules__caja__schemas__Desglose": {
@@ -3504,6 +3731,475 @@
           }
         ],
         "summary": "Reversar",
+        "tags": [
+          "Transacciones"
+        ]
+      }
+    },
+    "/api/v1/transacciones/{idTransaccion}/reverso/vista-previa": {
+      "get": {
+        "description": "Saldo, interés y asiento que dejaría el reverso. No registra nada.",
+        "operationId": "TRXREVERSOVISTAPREVIA",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idTransaccion",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Idtransaccion",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fechaValor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fechavalor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VistaPreviaReverso"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, PERIODO_CONTABLE_NO_ABIERTO, INTERES_YA_PAGADO, SALDO_HISTORICO_INSUFICIENTE o reverso no soportado."
+          },
+          "422": {
+            "description": "FECHA_VALOR_INVALIDA."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Previsualizar Reverso",
         "tags": [
           "Transacciones"
         ]
