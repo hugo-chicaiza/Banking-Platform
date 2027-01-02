@@ -104,6 +104,12 @@ class _Conn:
         self.rollbacks += 1
 
 
+def _sin_uuid(texto: str) -> str:
+    """El traceId es un UUID al azar: puede contener las cifras buscadas sin que el
+    valor se filtre."""
+    return re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "<uuid>", texto)
+
+
 @pytest.fixture()
 def conns():
     return SimpleNamespace(coop=_Conn(), seg=_Conn(), inscripciones=[])
@@ -1312,7 +1318,7 @@ def test_regenerar_pin_con_body_400_nunca_repite_el_valor(
     )
 
     assert r.status_code == 400 and _code(r) == "DATOS_INVALIDOS"
-    assert "7392" not in r.text and "0011223344" not in r.text
+    assert "7392" not in _sin_uuid(r.text) and "0011223344" not in r.text
     assert seg.pines == {}
 
 
@@ -1507,7 +1513,7 @@ def test_pin_block_prueba_body_invalido_400_sin_repetir_el_pin(client, seg, body
     r = client.post(PIN_BLOCK, json=body)
 
     assert r.status_code == 400 and _code(r) == "PIN_INVALIDO"
-    assert "7392" not in r.text
+    assert "7392" not in _sin_uuid(r.text)
 
 
 def test_pin_block_prueba_no_existe_en_produccion(client, monkeypatch, seg):
@@ -1517,7 +1523,7 @@ def test_pin_block_prueba_no_existe_en_produccion(client, monkeypatch, seg):
 
     r = client.post(PIN_BLOCK, json={"idTarjeta": 301, "pin": "7392"})
 
-    assert r.status_code == 404 and "7392" not in r.text
+    assert r.status_code == 404 and "7392" not in _sin_uuid(r.text)
 
 
 def test_pin_block_prueba_solo_admin(conns, seg):

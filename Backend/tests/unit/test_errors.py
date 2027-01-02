@@ -1,6 +1,7 @@
 """Formato de errores de F-04, traceId y traducción de errores de BD."""
 
 import logging
+import re
 
 import pytest
 from fastapi import APIRouter, FastAPI, HTTPException
@@ -19,6 +20,12 @@ from tests.sesion import simular_sesion
 class _Cuerpo(BaseModel):
     nombre: str
     edad: int
+
+
+def _sin_uuid(texto: str) -> str:
+    """El traceId es un UUID al azar: puede contener las cifras buscadas sin que el
+    valor se filtre."""
+    return re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "<uuid>", texto)
 
 
 def _error_bd(mensaje: str) -> DBAPIError:
@@ -145,7 +152,7 @@ def test_validacion_es_400_con_campos_y_sin_el_valor_recibido():
     cuerpo = _es_problema(r, 400, "DATOS_INVALIDOS")
     assert {e["field"] for e in cuerpo["errors"]} == {"nombre", "edad"}
     assert "VALOR_SECRETO" not in r.text
-    assert "1234" not in r.text
+    assert "1234" not in _sin_uuid(r.text)
     assert "input" not in r.text
 
 
@@ -193,7 +200,7 @@ def test_unique_violado_es_409_sin_mostrar_ni_registrar_el_valor(numero, caplog)
 
     _es_problema(r, 409, "REGISTRO_DUPLICADO")
     for texto in (r.text, caplog.text):
-        assert "51234" not in texto and "Clientes.Cliente" not in texto
+        assert "51234" not in _sin_uuid(texto) and "Clientes.Cliente" not in texto
 
 
 def test_valor_entre_parentesis_no_se_confunde_con_un_throw():
