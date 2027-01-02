@@ -987,6 +987,7 @@ _PERIODO = {"anio": 2026, "mes": 11}
 _CANTIDAD = {"cantidad": 1}
 # Lo que la petición genérica no sabe formar: valores por nombre, y cuerpo o consulta
 _ENTRADAS: dict[str, dict[str, Any]] = {
+    "POST /api/v1/contabilidad/calendario/{anio}": {"valores": {"anio": 2028}},
     "GET /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
     "POST /api/v1/contabilidad/periodos/{anio}/{mes}/cierre": {"valores": _PERIODO},
     "GET /api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos": {

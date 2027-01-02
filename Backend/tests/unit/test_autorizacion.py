@@ -342,6 +342,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # E4-06 (#384): cierre diario
     ("GET", "/api/v1/contabilidad/cierres-diarios/pendiente"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/cierres-diarios"): ESCRITURA_CONTABLE,
+    ("GET", "/api/v1/contabilidad/calendario"): ESCRITURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/calendario/{anio}"): ESCRITURA_CONTABLE,
     ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/aprobacion-estados"): ("CONTADOR",),

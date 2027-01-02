@@ -38,6 +38,7 @@ from app.core.database.db import get_engine
 from app.core.database.entidad import id_actual
 from app.core.tareas.ejecutor import Conteo
 from app.core.trazabilidad import trace_id
+from app.modules.contabilidad.calendario_anual_repository import ultima_fecha
 from app.modules.contabilidad.service import ZONA_ECUADOR
 from app.modules.notificaciones import eventos
 from app.modules.notificaciones.reglas_negocio import (
@@ -237,11 +238,26 @@ def polizas_por_caducar(
     ]
 
 
+def _calendario_por_vencer(
+    conn: Connection, umbral: Decimal, ahora: datetime
+) -> list[Hallazgo]:
+    """Faltan `umbral` días o menos para que termine el calendario contable. Al generar el
+    año siguiente (E4-05) deja de cumplirse. Sin calendario no hay nada que avisar."""
+    ultima = ultima_fecha(conn)
+    if ultima is None:
+        return []
+    faltan = (ultima - ahora.astimezone(ZONA_ECUADOR).date()).days
+    if faltan > umbral:
+        return []
+    return [Hallazgo(f"CALENDARIO:{ultima.year + 1}", Decimal(max(faltan, 0)), umbral)]
+
+
 _CONDICIONES: dict[str, Callable[[Connection, Decimal, datetime], list[Hallazgo]]] = {
     "SALDO_NEGATIVO": _saldos_negativos,
     "SALDO_BOVEDA_BAJO": _bovedas_bajas,
     "LIMITE_SUPERADO": _limites_superados,
     "EXCEPCION_VENCIDA": _novedades_vencidas,
+    "CALENDARIO_POR_VENCER": _calendario_por_vencer,
 }
 
 
@@ -534,6 +550,7 @@ _GENERICAS = {
     "CAJA": "Caja",
     "NOVEDAD": "Diferencia de cajero n.º {}",
     "POLIZA": "Póliza n.º {}",
+    "CALENDARIO": "Falta generar el calendario contable de {}",
 }
 
 

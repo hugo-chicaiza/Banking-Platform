@@ -92,7 +92,7 @@ diario.
    `PERIODO_CERRADO` o `FECHA_CON_MOVIMIENTOS`.
    - **`FECHA_NO_ENCONTRADA` solo deja pasar los días posteriores a la fecha contable
      vigente:** si un año futuro aún no está en el calendario, el feriado se guarda y lo
-     aplicará la generación anual (E4-05). Un día igual o anterior al vigente sin
+     aplica la generación anual ([E4-05](AC-02-fecha-contable.md)). Un día igual o anterior al vigente sin
      calendario responde `FECHA_EN_CURSO`, igual que si no hay fecha vigente. La fecha
      vigente se lee con la misma expresión que usa `fn_FechaModificable`.
    - Las fechas deben estar entre los años 1900 y 9999, los mismos que acepta el `GET`

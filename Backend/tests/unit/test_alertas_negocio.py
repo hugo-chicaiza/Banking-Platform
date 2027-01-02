@@ -160,6 +160,7 @@ def motor(monkeypatch) -> Iterator[Any]:
             ("LIMITE_SUPERADO", 100),
             ("EXCEPCION_VENCIDA", 0),
             ("POLIZA_POR_CADUCAR", 30),
+            ("CALENDARIO_POR_VENCER", 60),
         ):
             conn.exec_driver_sql(
                 "INSERT INTO Notificaciones.ReglaNegocio (Codigo, Umbral) VALUES (?, ?)",
@@ -354,6 +355,33 @@ def test_una_novedad_vence_en_hora_de_ecuador(motor):
     assert _filas(
         motor, "SELECT Referencia, ValorObservado FROM Notificaciones.AlertaNegocio"
     ) == [("NOVEDAD:9", 2)]
+
+
+def test_avisa_que_falta_el_calendario_del_anio_siguiente(motor, monkeypatch):
+    _activar(motor, "CALENDARIO_POR_VENCER")
+    ultima: date | None = date(2027, 2, 28)
+    monkeypatch.setattr(alertas, "ultima_fecha", lambda _c: ultima)
+
+    def evaluar(dias: int) -> list[tuple]:
+        alertas.ejecutar(AHORA + timedelta(days=dias))
+        return _filas(
+            motor,
+            "SELECT Referencia, ValorObservado, Vigente FROM Notificaciones.AlertaNegocio",
+        )
+
+    # El 29 de diciembre faltan 61 días; al siguiente, 60
+    assert evaluar(0) == []
+    assert evaluar(1) == [("CALENDARIO:2028", 60, 1)]
+    with motor.connect() as conn:
+        assert alertas._descripciones(conn, {"CALENDARIO:2028"}) == {
+            "CALENDARIO:2028": "Falta generar el calendario contable de 2028"
+        }
+    # Se generó el año: la alerta deja de estar vigente
+    ultima = date(2028, 12, 31)
+    assert evaluar(2) == [("CALENDARIO:2028", 60, 0)]
+    # Una cooperativa sin calendario todavía no avisa
+    ultima = None
+    assert len(evaluar(3)) == 1
 
 
 def test_poliza_por_caducar_dentro_de_los_dias_de_anticipacion():
