@@ -1483,7 +1483,8 @@
               "SALDO_BOVEDA_BAJO",
               "LIMITE_SUPERADO",
               "EXCEPCION_VENCIDA",
-              "POLIZA_POR_CADUCAR"
+              "POLIZA_POR_CADUCAR",
+              "CALENDARIO_POR_VENCER"
             ],
             "title": "Codigo",
             "type": "string"
@@ -2376,7 +2377,8 @@
                     "SALDO_BOVEDA_BAJO",
                     "LIMITE_SUPERADO",
                     "EXCEPCION_VENCIDA",
-                    "POLIZA_POR_CADUCAR"
+                    "POLIZA_POR_CADUCAR",
+                    "CALENDARIO_POR_VENCER"
                   ],
                   "type": "string"
                 },
@@ -16835,7 +16837,8 @@
                 "SALDO_BOVEDA_BAJO",
                 "LIMITE_SUPERADO",
                 "EXCEPCION_VENCIDA",
-                "POLIZA_POR_CADUCAR"
+                "POLIZA_POR_CADUCAR",
+                "CALENDARIO_POR_VENCER"
               ],
               "title": "Codigo",
               "type": "string"

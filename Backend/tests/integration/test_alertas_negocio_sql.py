@@ -41,6 +41,8 @@ from tests.sesion import USUARIO
 __all__ = ["_EN_CI", "pytestmark"]
 
 _ALERTAS = "cooperativa/202612292100_not_i04_alertas_negocio"
+_AVISO = "cooperativa/202701012100_e405_aviso_calendario"
+_EVENTO = "seguridad/202701012101_e405_evento_calendario"
 _CATALOGOS = "seguridad/202612292101_not_i04_alertas_negocio"
 _ENT = (
     "IdEntidad smallint NOT NULL DEFAULT "
@@ -111,6 +113,7 @@ _VACIAR = """
     UPDATE Notificaciones.ReglaNegocio SET Activa = 0, IdUsuarioResponsable = NULL,
         IdCargoResponsable = NULL, UltimaEvaluacionUtc = NULL, Version = 1;
     DELETE Cuentas.Cuenta; DELETE Boveda.Boveda; DELETE Boveda.NovedadCajero;
+    DELETE Contabilidad.FechaContable;
     DELETE Caja.CajaFisica; DELETE Caja.JornadasCaja; DELETE Caja.DotacionesCaja;
 """
 
@@ -168,6 +171,12 @@ def motor():
                         "SELECT name FROM sys.tables WHERE name IN "
                         "('ReglaNegocio', 'AlertaNegocio', 'AlertaNegocioHistorial')",
                     )
+            # La regla del calendario se agrega por entidad, también repetible y reversible
+            for numero in (1, 2):
+                with entidad.en_entidad(entidad.Entidad(numero)):
+                    for paso in ("up", "up", "down", "down", "up"):
+                        _migrar(motor, _AVISO, paso)
+                        _migrar(motor, _EVENTO, paso)
             yield motor
         finally:
             admin.exec_driver_sql(
@@ -669,6 +678,30 @@ def test_si_el_aviso_falla_la_reasignacion_se_revierte(motor, monkeypatch):
     ) == [(RESPONSABLE, 1)]
     assert _contar(motor, "Notificaciones.AlertaNegocioHistorial") == 0
     assert _contar(motor, "Auditoria.EventoPendiente") == 0
+
+
+def test_la_regla_del_calendario_nace_apagada_y_avisa_a_60_dias(motor):
+    regla = "SELECT Umbral, Activa FROM Notificaciones.ReglaNegocio WHERE Codigo = 'CALENDARIO_POR_VENCER'"
+    assert _filas(motor, regla) == _filas(motor, regla, 2) == [(60, False)]
+    assert _filas(
+        motor,
+        "SELECT Modulo, Severidad, EnTransaccion, Estado FROM Auditoria.TipoEvento "
+        "WHERE CodigoEvento = 'CON_CALENDARIO_GENERADO'",
+    ) == [("contabilidad", "Sensible", True, "A")]
+    _activar(motor, "CALENDARIO_POR_VENCER")
+    hoy = datetime.now(UTC).astimezone(alertas.ZONA_ECUADOR).date()
+    _sql(
+        motor,
+        f"INSERT Contabilidad.FechaContable (Fecha) VALUES ('{hoy + timedelta(days=90)}')",
+    )
+    assert _evaluar().modificados == 0
+    _sql(
+        motor,
+        f"UPDATE Contabilidad.FechaContable SET Fecha = '{hoy + timedelta(days=10)}'",
+    )
+    assert _evaluar(2).modificados == 1
+    with pytest.raises(DBAPIError, match="ya se uso"):
+        _migrar(motor, _AVISO, "down")
 
 
 def test_buscar_responsables_y_comodines(motor):

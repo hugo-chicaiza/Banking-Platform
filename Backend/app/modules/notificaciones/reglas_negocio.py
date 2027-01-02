@@ -43,6 +43,7 @@ CodigoRegla = Literal[
     "LIMITE_SUPERADO",
     "EXCEPCION_VENCIDA",
     "POLIZA_POR_CADUCAR",
+    "CALENDARIO_POR_VENCER",
 ]
 Unidad = Literal["USD", "PORCENTAJE", "DIAS"]
 
@@ -81,6 +82,9 @@ CATALOGO: dict[str, ReglaCatalogo] = {
     # Sin fuente: todavía no hay tabla de pólizas, por eso no se puede activar
     "POLIZA_POR_CADUCAR": ReglaCatalogo(
         "Póliza por caducar", "DIAS", Decimal(0), Decimal(365), "DIAS", con_fuente=False
+    ),
+    "CALENDARIO_POR_VENCER": ReglaCatalogo(
+        "Calendario contable por terminar", "DIAS", Decimal(1), Decimal(365), "DIAS"
     ),
 }
 assert set(CATALOGO) == set(get_args(CodigoRegla))  # nosec B101 - error de programación
