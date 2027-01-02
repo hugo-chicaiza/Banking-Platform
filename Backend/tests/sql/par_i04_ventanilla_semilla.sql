@@ -1,5 +1,5 @@
 /* PAR-I04 (#872): cooperativa ficticia con una ventanilla que deposita y retira.
-   La ejecuta test_par_i04_tipos_propios_sql.py sobre su base desechable, con la entidad
+   La ejecuta ventanilla_sql_lab.py sobre su base desechable, con la entidad
    ya fijada en la sesión. Parte de e7_caj09_semilla_local.sql. */
 SET XACT_ABORT ON;
 SET NOCOUNT ON;
