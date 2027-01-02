@@ -392,6 +392,24 @@ def test_contrato_directorio_y_baja_no_pierde_traza():
     contrato = json.loads(
         (raiz / "docs/seg-i04.openapi.json").read_text(encoding="utf8")
     )
+    ruta_sync = "/api/v1/usuarios/directorio/sincronizar"
+    for documento in (
+        contrato,
+        json.loads((raiz / "contract/usuarios.json").read_text(encoding="utf8")),
+    ):
+        respuesta = documento["paths"][ruta_sync]["post"]["responses"]["200"]
+        esquema = respuesta["content"]["application/json"]["schema"]
+        assert (
+            esquema
+            == api[ruta_sync]["post"]["responses"]["200"]["content"][
+                "application/json"
+            ]["schema"]
+        )
+        nombre = esquema["$ref"].split("/")[-1]
+        assert (
+            documento["components"]["schemas"][nombre]
+            == app.openapi()["components"]["schemas"][nombre]
+        )
     for ruta, metodos in contrato["paths"].items():
         for metodo, operacion in metodos.items():
             publicada = api[ruta][metodo]
@@ -1153,3 +1171,65 @@ def test_conservar_administrador_no_lo_restaura_en_el_proveedor(entorno, monkeyp
         d._sincronizar(20)
     assert d._motivo(error.value) == "ROLES_DESINCRONIZADOS"
     cast(Mock, d.service._aplicar_rol_en_workos).assert_not_called()
+
+
+@pytest.mark.parametrize("retorno", [-2, -3, -999, None])
+def test_error_tecnico_corte_no_es_contencion(entorno, monkeypatch, retorno):
+    from app.modules.organizacion.repository import bloquear_corte_asignaciones
+
+    motor, _ = entorno
+    motor.connect.return_value.__enter__.return_value.scalar.return_value = retorno
+    monkeypatch.setattr(d.service, "bloquear_corte_caja", bloquear_corte_asignaciones)
+    monkeypatch.setattr(d, "_pendientes", lambda: [165])
+    registro = Mock()
+    monkeypatch.setattr(d.audit, "registrar", registro)
+    assert d.sincronizar() == d.ConteoDirectorio(procesados=1, errores=1)
+    assert registro.call_args.args[0].descripcion == "ERROR_BLOQUEO_CAJA"
+
+
+def test_lote_directorio_concurrente(entorno, monkeypatch):
+    from dataclasses import asdict
+
+    from app.core.trazabilidad import en_traza
+
+    motor, _ = entorno
+    lectura = motor.connect.return_value.__enter__.return_value.scalar
+    lectura.side_effect = [
+        "Aplicado",
+        "Aplicado",
+        "Pendiente",
+        None,
+        d.SQLAlchemyError(),
+        "Rechazado",
+    ]
+    monkeypatch.setattr(d, "_pendientes", lambda: list(range(7)))
+    bloqueo = d.CorteOcupado(409)
+    sincronizar = Mock(
+        side_effect=[True, False, bloqueo, bloqueo, bloqueo, bloqueo, bloqueo]
+    )
+    monkeypatch.setattr(d, "_sincronizar", sincronizar)
+    espera = Mock()
+    monkeypatch.setattr(d, "sleep", espera)
+    registro = Mock()
+    monkeypatch.setattr(d.audit, "registrar", registro)
+    with en_traza("traza-1070"):
+        resultado = d.sincronizar("manual")
+    assert asdict(resultado) == {
+        "procesados": 7,
+        "modificados": 1,
+        "errores": 3,
+        "yaAplicados": 2,
+        "pendientesReintento": 1,
+    }
+    assert set(asdict(d.Conteo())) == {"procesados", "modificados", "errores"}
+    assert sincronizar.call_count == 7
+    espera.assert_called_once()
+    evento = registro.call_args_list[0].args[0]
+    assert (evento.correlacion, evento.sujeto, evento.id_registro) == (
+        "traza-1070",
+        "manual",
+        "3",
+    )
+    assert evento.cambios["definitivo"] is False
+    assert evento.cambios["entidad"] == 1
+    assert registro.call_count == 4

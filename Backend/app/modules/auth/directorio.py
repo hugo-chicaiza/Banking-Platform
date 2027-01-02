@@ -4,6 +4,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
+from time import sleep
 from typing import Any, Literal, Self
 
 from fastapi import HTTPException
@@ -50,6 +51,7 @@ from app.modules.auth import (
 )
 from app.modules.auth.schemas import UsuarioCreate
 from app.modules.caja.repository import jornada_abierta_de_usuario
+from app.modules.organizacion.repository import CorteOcupado
 from app.modules.seguridad import segregacion
 
 CODIGO = DIRECTORIO
@@ -614,7 +616,6 @@ _MOTIVOS = _DEFINITIVOS | {
     "WORKOS_RECHAZO",
     "ORGANIZACION_NO_AUTORIZADA",
     "SOLICITUD_NO_ENCONTRADA",
-    "ASIGNACIONES_CAJA_OCUPADAS",
     "USUARIOS_OCUPADOS",
     "POLITICA_ROLES_NO_CONFIGURADA",
     "ROLES_DESINCRONIZADOS",
@@ -643,6 +644,8 @@ _MOTIVOS = _DEFINITIVOS | {
 def _motivo(exc: Exception) -> str:
     if isinstance(exc, HTTPException):
         codigo = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+        if codigo == "ASIGNACIONES_CAJA_OCUPADAS":
+            return "ERROR_BLOQUEO_CAJA"
         if isinstance(codigo, str) and codigo in _MOTIVOS:
             return codigo
         return "OPERACION_RECHAZADA"
@@ -663,12 +666,13 @@ def _fallo(
         "cantidad": cantidad,
         "definitivo": motivo in _DEFINITIVOS,
     }
+    pendiente = motivo == "ASIGNACIONES_CAJA_OCUPADAS"
     log_evento(
         _logger,
         "SEG_DIRECTORIO",
-        nivel=logging.ERROR,
+        nivel=logging.WARNING if pendiente else logging.ERROR,
         entidad=id_actual(),
-        resultado="Fallido",
+        resultado="PendienteReintento" if pendiente else "Fallido",
         **campos,
     )
     # La transacción del movimiento ya terminó. El fallo debe sobrevivir al rollback.
@@ -715,18 +719,72 @@ def _pendientes() -> list[int]:
         )
 
 
+@dataclass
+class ConteoDirectorio(Conteo):
+    yaAplicados: int = 0
+    pendientesReintento: int = 0
+
+
+def _reconciliar(
+    solicitud: int, ocupado: bool, conteo: ConteoDirectorio, ejecutor: str
+) -> None:
+    # Otra transacción, tras cerrar ambos contextos de _sincronizar.
+    try:
+        with get_engine("seguridad").connect() as conn:
+            estado = conn.scalar(
+                text("""
+                SELECT CASE WHEN d.AplicadoUTC IS NOT NULL THEN 'Aplicado'
+                            WHEN NOT EXISTS (
+                                SELECT 1 FROM Auditoria.vw_Bitacora a
+                                WHERE a.TipoObjetivo='Seguridad.DirectorioPersonal'
+                                  AND a.IdObjetivo=CONVERT(varchar(100),d.IdSolicitud)
+                                  AND a.CodigoEvento='SEG_DIRECTORIO' AND a.Resultado='Fallido'
+                                  AND JSON_VALUE(a.Cambios,'$.definitivo')='true'
+                                  AND JSON_VALUE(a.Cambios,'$.entidad')=CONVERT(varchar(6),d.IdEntidad)) THEN 'Pendiente'
+                            ELSE 'Rechazado' END
+                FROM Seguridad.DirectorioPersonal d
+                WHERE d.IdEntidad=:e AND d.IdSolicitud=:s
+            """),
+                {"e": id_actual(), "s": solicitud},
+            )
+    except SQLAlchemyError:
+        estado = None
+    if estado == "Aplicado":
+        conteo.yaAplicados += 1
+        log_evento(
+            _logger,
+            "SEG_DIRECTORIO",
+            entidad=id_actual(),
+            solicitud=solicitud,
+            resultado="YaAplicado",
+        )
+    elif ocupado and estado == "Pendiente":
+        conteo.pendientesReintento += 1
+        _fallo("ASIGNACIONES_CAJA_OCUPADAS", solicitud, ejecutor=ejecutor)
+    else:
+        conteo.errores += 1
+        _fallo(
+            "VERIFICACION_FALLIDA" if estado is None else "SOLICITUD_NO_DISPONIBLE",
+            solicitud,
+            ejecutor=ejecutor,
+        )
+
+
 @en_traza_vigente()
-def sincronizar(ejecutor: str = SUJETO_SISTEMA) -> Conteo:
+def sincronizar(ejecutor: str = SUJETO_SISTEMA) -> ConteoDirectorio:
     """`ejecutor`: KeyUsuario de quien la lanza a mano; la tarea actúa como `sys`."""
     try:
         ids = _pendientes()
     except Exception:
         _fallo("LECTURA_FALLIDA", None, ejecutor=ejecutor)
         raise
-    conteo = Conteo(procesados=len(ids))
+    conteo = ConteoDirectorio(procesados=len(ids))
+    ocupadas: list[int] = []
     for solicitud in ids:
         try:
             aplicado = _sincronizar(solicitud, ejecutor)
+        except CorteOcupado:
+            ocupadas.append(solicitud)
         except (HTTPException, SQLAlchemyError, ValueError) as exc:
             conteo.errores += 1
             _fallo(_motivo(exc), solicitud, ejecutor=ejecutor)
@@ -743,6 +801,8 @@ def sincronizar(ejecutor: str = SUJETO_SISTEMA) -> Conteo:
                     solicitud=solicitud,
                     resultado="Exitoso",
                 )
+            else:
+                _reconciliar(solicitud, False, conteo, ejecutor)
     try:
         pendientes = acceso_personal.despachar()
     except Exception:
@@ -753,4 +813,9 @@ def sincronizar(ejecutor: str = SUJETO_SISTEMA) -> Conteo:
             "REVOCACION_PENDIENTE", None, pendientes, revocacion=True, ejecutor=ejecutor
         )
         conteo.errores += pendientes
+    if ocupadas:
+        # Una sola espera por lote, sin retener conexiones ni repetir efectos.
+        sleep(1)
+        for solicitud in ocupadas:
+            _reconciliar(solicitud, True, conteo, ejecutor)
     return conteo
