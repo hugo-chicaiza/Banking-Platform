@@ -1,5 +1,6 @@
 """Ensayo de multientidad: lo que se puede probar sin motor SQL."""
 
+import re
 import subprocess
 import sys
 from contextlib import contextmanager, nullcontext
@@ -421,7 +422,7 @@ def bajadas(registro: list[str]) -> list[str]:
     return [
         x
         for x in registro
-        if x.endswith(".down.sql") and " 2026" in x and x not in propias
+        if re.search(r" \d{12}_\w+\.down\.sql$", x) and x not in propias
     ]
 
 

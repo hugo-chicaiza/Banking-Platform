@@ -100,6 +100,9 @@ _TABLAS = f"""
         WHERE IdSolicitud IS NOT NULL;
     CREATE INDEX IX_Transaccion_Cuenta_Fecha
         ON Transacciones.Transaccion(IdCuenta, FechaHoraSistema);
+    CREATE TABLE Transacciones.TransaccionTipoEntidad({_ID}, IdTransaccion bigint NOT NULL,
+        Codigo varchar(30) NOT NULL, Nombre nvarchar(80) NOT NULL,
+        PRIMARY KEY (IdEntidad, IdTransaccion));
     ALTER TABLE Canal.Canal ADD PRIMARY KEY (IdCanal);
     CREATE TABLE Canal.HorarioAtencion(IdEntidad smallint, IdCanal int, DiaISO int,
         AbreMinuto int, CierraMinuto int);
