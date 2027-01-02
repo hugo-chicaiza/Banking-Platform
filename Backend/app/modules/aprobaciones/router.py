@@ -122,11 +122,7 @@ def accesos(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict[str, Any]
         ver_corte=ver_corte,
         delegaciones=delegaciones,
     )
-    operaciones = [
-        op
-        for op in cola.registro.operaciones()
-        if ver_corte or op.codigo != "CON-CORTE-E201"
-    ]
+    operaciones = cola.registro.operaciones()
     creador = any(set(actor.roles) & op.roles_ejecucion for op in operaciones)
     aprobador = any(
         op.permite_aprobar(actor)
@@ -154,13 +150,12 @@ def bandeja(
     actor: Actual,
     cola: Cola,
     usuario: UsuarioActual,
-    bandeja: Literal["pendientes", "mias", "resueltas", "aprobadas"] = "pendientes",
+    bandeja: Literal["pendientes", "mias", "resueltas"] = "pendientes",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     formato: Literal["csv"] | None = None,
     estado: Literal["Ejecutada", "Rechazada", "Cancelada", "Fallida"] | None = None,
 ) -> Bandeja | Response:
-    """La bandeja aprobadas muestra cortes E2-01 pendientes de aplicación en Matriz."""
     if formato == "csv":
         exportacion.autorizar(usuario)
     if estado is not None and bandeja != "resueltas":
@@ -414,19 +409,11 @@ def aprobar(
     usuario: UsuarioActual,
     request: Request,
 ) -> dict[str, Any]:
-    """Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.
+    """Aprueba una solicitud ajena.
     SEG-DIRECTORIO devuelve 409 COMPARACION_INCOMPLETA si faltan evidencias.
     Conservar la solicitud y usar solo las acciones autorizadas del detalle.
     """
     comprobar_agencia(id_, actor, cola, usuario)
-    if datos.hash_plan is not None:
-        return cola.aprobar(
-            actor,
-            id_,
-            datos.comentario,
-            contexto(request, usuario),
-            hash_plan=datos.hash_plan,
-        )
     return cola.aprobar(actor, id_, datos.comentario, contexto(request, usuario))
 
 
@@ -483,19 +470,3 @@ def cerrar_fallida(
     """
     comprobar_agencia(id_, actor, cola, usuario)
     return cola.cerrar_fallida(actor, id_, datos.comentario, contexto(request, usuario))
-
-
-@router.post("/{idSolicitud}/revocar", responses={200: {"model": ResolucionSolicitud}})
-def revocar(
-    id_: Id,
-    datos: Rechazo,
-    actor: Actual,
-    cola: Cola,
-    usuario: UsuarioActual,
-    request: Request,
-) -> dict[str, Any]:
-    """Revoca un corte E2-01 aprobado sin efecto. Devuelve Fallida con código CORTE_REVOCADO."""
-    comprobar_agencia(id_, actor, cola, usuario)
-    return cola.cerrar_fallida(
-        actor, id_, datos.comentario, contexto(request, usuario), revocar=True
-    )

@@ -51,8 +51,6 @@ NEGADOS_SI_EXISTEN = ("ALTER ANY EXTERNAL MODEL", "CREATE EXTERNAL MODEL")
 _BACKEND = Path(__file__).resolve().parents[1]
 # El ejecutor de migraciones usa otro login; las etiquetas de auditoría no son consultas
 _FUERA = {"core/migraciones", "modules/auditoria/tipos_objetivo.py"}
-# El corte E201 usa su propio principal y su propio rol
-_PRINCIPAL_PROPIO = {"modules/contabilidad/corte_workos.py": "e201"}
 
 _N = r"\[?([A-Za-z_]\w*)\]?\.\[?([A-Za-z_]\w*)\]?"
 _REF = re.compile(rf"(?<![\w.@#\]])(?={_N})")
@@ -172,9 +170,6 @@ def uso_del_codigo(
             r, e = analizar(sql, relativa == _INTERPOLADO)
             propios |= r
             escritos |= e
-        if esquema := _PRINCIPAL_PROPIO.get(relativa):
-            propios = {o for o in propios if o[0].lower() != esquema}
-            escritos = {x for x in escritos if x[1].lower() != esquema}
         refs |= propios
         escrituras |= escritos
     # La siembra por entidad arma su SQL desde estas listas

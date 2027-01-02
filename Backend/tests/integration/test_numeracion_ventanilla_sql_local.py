@@ -11,7 +11,7 @@ from sqlalchemy import Connection, text
 
 from app.modules.transacciones.contabilidad_ventanilla import DependenciasDeposito
 from app.modules.transacciones.dependencias import Numeracion
-from tests.integration.test_e201_auditoria_sql_lab import base_local, motor
+from tests.integration.e201_sql_lab import base_local, motor
 
 pytestmark = pytest.mark.skipif(
     os.getenv("E7_NUMERACION_SQL") != "1", reason="Laboratorio SQL Server local"

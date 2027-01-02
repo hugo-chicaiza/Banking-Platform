@@ -12,7 +12,6 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth.agencias import agencia_consulta_asientos, exigir_matriz
 from app.modules.contabilidad import (
     apertura,
-    corte_workos,
     filtros_asientos,
     importaciones,
     service,
@@ -722,4 +721,3 @@ def confirmar_inicio_sin_apertura(
 router.include_router(_asientos_manuales_router)
 
 router.include_router(importaciones.router)
-router.include_router(corte_workos.router)

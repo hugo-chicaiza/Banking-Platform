@@ -53,7 +53,7 @@ Completar el catálogo del segmento 1 y mantener la jerarquía del CUC. Admitir 
 
 **Tratamiento de la diferencia histórica**
 
-**Texto propuesto para E4-08 #386.** Conciliar el respaldo histórico del mayor de Dev respecto de los saldos fuente del corte E2-01. La diferencia de respaldo en las líneas del mayor es de USD 153.425,63 para `110105` y de USD 162.646,76 para `210135`. La verificación física del corte de efectivo se documentó por custodio y concilia con la distribución autorizada. Validar el origen y la integridad de la extracción anterior, documentar el tratamiento que proceda y verificar que el mayor y los saldos persistidos concilien. Conservar las líneas existentes y el corte `20261117-001-000001`. Cualquier asiento posterior exige soporte contable, contrapartida identificada y aprobación independiente. Adjuntar la salida de `010_conciliar_mayor_corte.sql`.
+**Texto propuesto para E4-08 #386.** Conciliar el respaldo histórico del mayor de Dev respecto de los saldos fuente del corte E2-01. La diferencia de respaldo en las líneas del mayor es de USD 153.425,63 para `110105` y de USD 162.646,76 para `210135`. La verificación física del corte de efectivo se documentó por custodio y concilia con la distribución autorizada. Validar el origen y la integridad de la extracción anterior, documentar el tratamiento que proceda y verificar que el mayor y los saldos persistidos concilien. Conservar las líneas existentes y el corte `20261117-001-000001`. Cualquier asiento posterior exige soporte contable, contrapartida identificada y aprobación independiente. Adjuntar las filas archivadas del corte (`Contabilidad.EvidenciaCorteE201`) y las líneas del asiento en el mayor.
 
 E2-01 puede acreditar su criterio 3 sobre el corte con el saldo fuente de la extracción previa, la distribución y el asiento autorizado comprobados. El cierre funcional queda sujeto a que Contabilidad acepte esa extracción como evidencia de origen del corte y confirme en #386 el seguimiento del mayor de Dev. Ambas decisiones permanecen pendientes.
 
@@ -69,7 +69,7 @@ Solo en **CooperativaDB**, en la misma conexión y sin una transacción externa.
 
 En `SeguridadDB` E2-01 no requiere scripts nuevos.
 
-La consulta `010_conciliar_mayor_corte.sql` es de solo lectura y puede ejecutarse por separado para adjuntar la evidencia del traslado a E4-08.
+El corte E2-01 se retiró (migración `202701011000_retirar_corte_e201`). Las filas de sus tablas quedan en `Contabilidad.EvidenciaCorteE201` (`Tabla`, `Filas`, `Sha256` y `Contenido` en JSON), de solo lectura, para adjuntarlas al traslado a E4-08.
 
 ## PR propuesto
 

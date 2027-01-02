@@ -11,7 +11,7 @@ Reglas:
   false se acepta siempre.
 - 409 TIPO_ASIENTO_PROTEGIDO: desactivar un tipo que el sistema usa por código
   (ASIENTO_MANUAL para E4-04, MANUAL_APERTURA para E4-08, MANUAL_RECLASIFICACION para
-  la reclasificación E201).
+  reclasificaciones manuales).
 - 409 TIPO_ASIENTO_CON_PLANTILLA_VIGENTE: desactivar un tipo automático con plantilla
   vigente (PlantillaAsiento aprobada y no vencida, o PlantillaBoveda).
 - 409 CONCEPTO_DUPLICADO: alta con un código que ya existe.
