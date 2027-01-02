@@ -1,5 +1,7 @@
 """Sobre de PIN (TAR-07): PDF, cifrado, almacenes (disco y MongoDB) y configuración."""
 
+import base64
+import json
 import re
 import zlib
 from datetime import UTC, datetime, timedelta
@@ -231,12 +233,25 @@ def test_disco_guarda_el_contenido_cifrado(tmp_path: Path):
         id_entidad=1,
     )
 
-    servicio.preparar(301, SecretStr("4821"), "Aprobacion")
+    id_sobre = servicio.preparar(301, SecretStr("4821"), "Aprobacion")
 
-    archivo = (tmp_path / "301.json").read_text(encoding="utf-8")
-    assert "4821" not in archivo and "JVBERi" not in archivo  # "%PDF" en base64
+    # Campo por campo: buscar "4821" en todo el archivo falla al azar, porque el id,
+    # las fechas y el texto cifrado pueden contener esas cifras.
+    guardado = json.loads((tmp_path / "301.json").read_text(encoding="utf-8"))
+    cifrado = base64.b64decode(guardado.pop("contenido"))
+    creado = datetime.fromisoformat(guardado.pop("creadoEn"))
+    expira = datetime.fromisoformat(guardado.pop("expiraEn"))
+    assert expira - creado == timedelta(days=30)
+    assert re.fullmatch(r"[0-9a-f]{32}", id_sobre)
+    assert guardado == {
+        "idSobre": id_sobre,
+        "idEntidad": 1,
+        "estado": "Pendiente",
+        "origen": "Aprobacion",
+    }
     pdf = servicio.entregar(301, 7)
     assert "(4 8 2 1)" in texto_pdf(pdf)
+    assert pdf not in cifrado
     # Entregado: el sobre cifrado ya no existe; solo queda quién y cuándo
     assert not (tmp_path / "301.json").exists()
     entrega = (tmp_path / "301.entregado").read_text(encoding="utf-8")
