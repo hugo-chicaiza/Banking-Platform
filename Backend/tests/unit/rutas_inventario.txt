@@ -658,6 +658,7 @@ entidad GET /api/v1/transacciones/{idTransaccion}/comprobante
 entidad POST /api/v1/transacciones/comprobantes/verificar
 entidad POST /api/v1/transacciones/{idTransaccion}/comprobante/envio-simulado
 entidad POST /api/v1/transacciones/{idTransaccion}/reverso
+entidad GET /api/v1/transacciones/{idTransaccion}/reverso/vista-previa
 entidad GET /api/v1/usuarios
 entidad POST /api/v1/usuarios
 entidad POST /api/v1/usuarios/busqueda

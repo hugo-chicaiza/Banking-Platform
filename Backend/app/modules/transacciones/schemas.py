@@ -103,6 +103,7 @@ class ReversoTransaccion(CamelModel):
     estado: str
     fecha_hora_sistema: FechaHoraEc
     motivo: str | None = None
+    fecha_valor: date | None = None
 
 
 class ImpresionesTransaccion(CamelModel):
@@ -112,9 +113,10 @@ class ImpresionesTransaccion(CamelModel):
 
 class TransaccionDetalle(Transaccion):
     """TRX-02 (E7-12). `reverso` es la transacción que reversó a esta; `motivoReverso`
-    solo tiene valor si esta transacción es un reverso."""
+    y `fechaValor` solo tienen valor si esta transacción es un reverso."""
 
     motivo_reverso: str | None = None
+    fecha_valor: date | None = None
     movimientos_cuenta: list[MovimientoCuentaTransaccion]
     movimientos_caja: list[MovimientoCajaTransaccion]
     comisiones: list[ComisionTransaccion]

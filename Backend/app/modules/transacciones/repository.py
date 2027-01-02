@@ -380,6 +380,19 @@ def registrar_motivo_reverso(
     )
 
 
+def registrar_fecha_valor(
+    conn: Connection, transacciones: list[int], fecha: date
+) -> None:
+    """PAR-I05: el reverso cuenta desde ese día para el interés de la cuenta."""
+    conn.execute(
+        text("""
+            INSERT Transacciones.ReversoFechaValor (IdTransaccion,FechaValor)
+            VALUES (:transaccion,:fecha)
+        """),
+        [{"transaccion": t, "fecha": fecha} for t in transacciones],
+    )
+
+
 @dataclass(frozen=True)
 class CapasAutorizacion:
     """Parámetros E7-01 del autorizador (202612021400). Sin ellos, la llamada es la anterior."""

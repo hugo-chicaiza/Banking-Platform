@@ -154,9 +154,12 @@ def _reverso(conn: Connection, id_transaccion: int) -> ReversoTransaccion | None
     filas = _filas(
         conn,
         """
-        SELECT IdTransaccion, NumeroComprobante, Estado, FechaHoraSistema, MotivoReverso
-        FROM Transacciones.Transaccion
-        WHERE IdTransaccionRelacionada = :id AND TipoOperacion = 'Reverso'
+        SELECT t.IdTransaccion, t.NumeroComprobante, t.Estado, t.FechaHoraSistema,
+               t.MotivoReverso, v.FechaValor
+        FROM Transacciones.Transaccion t
+        LEFT JOIN Transacciones.ReversoFechaValor v
+          ON v.IdEntidad = t.IdEntidad AND v.IdTransaccion = t.IdTransaccion
+        WHERE t.IdTransaccionRelacionada = :id AND t.TipoOperacion = 'Reverso'
         """,
         id_transaccion,
     )
@@ -169,6 +172,7 @@ def _reverso(conn: Connection, id_transaccion: int) -> ReversoTransaccion | None
         estado=fila["Estado"],
         fecha_hora_sistema=fila["FechaHoraSistema"],
         motivo=fila["MotivoReverso"],
+        fecha_valor=fila["FechaValor"],
     )
 
 
@@ -178,8 +182,13 @@ def consultar(
     """Campos que `TransaccionDetalle` agrega a `Transaccion`."""
     propias = _filas(
         conn,
-        "SELECT IdSolicitud, MotivoReverso FROM Transacciones.Transaccion"
-        " WHERE IdTransaccion = :id",
+        """
+        SELECT t.IdSolicitud, t.MotivoReverso, v.FechaValor
+        FROM Transacciones.Transaccion t
+        LEFT JOIN Transacciones.ReversoFechaValor v
+          ON v.IdEntidad = t.IdEntidad AND v.IdTransaccion = t.IdTransaccion
+        WHERE t.IdTransaccion = :id
+        """,
         id_transaccion,
     )
     if not propias:
@@ -187,6 +196,7 @@ def consultar(
     impuestos = _impuestos(conn, id_transaccion)
     return {
         "motivo_reverso": propias[0]["MotivoReverso"],
+        "fecha_valor": propias[0]["FechaValor"],
         "movimientos_cuenta": [
             MovimientoCuentaTransaccion(
                 id_movimiento=f["IdMovimiento"],

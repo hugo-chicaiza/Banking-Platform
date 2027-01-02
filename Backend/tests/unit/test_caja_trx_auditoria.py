@@ -671,7 +671,7 @@ def test_reverso_deposito_protege_cancelacion_en_efectivo(trx: Contexto) -> None
 
 def test_e708_reintegro_de_comision_cubre_debito_del_deposito(trx: Contexto) -> None:
     _reverso_de_deposito(trx, Saldo=Decimal("39.50"))
-    trx.fake("_cobros", [{"IdCuenta": 501, "Monto": Decimal("0.50")}], reversos)
+    trx.fake("cobros_de", [{"IdCuenta": 501, "Monto": Decimal("0.50")}], reversos)
     assert solicitar_reverso(trx).status_code == 202
     assert not trx.llamadas["aplicar_movimiento_cuenta"]
 
