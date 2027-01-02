@@ -2,7 +2,7 @@
 
 Base de trabajo de [STD-I06 #917](https://github.com/hugo-chicaiza/Banking-Platform/issues/917) y [STD-I06.1 #918](https://github.com/hugo-chicaiza/Banking-Platform/issues/918). Las filas siguen la fecha de arranque de `SPRINT-Planned.txt` y enlazan con los módulos de GitHub. A todas las filas programadas les corresponden los [controles comunes y sus verificaciones](controles-comunes-modulos.md). Los identificadores específicos se localizan en el índice del módulo y el cruce de fuentes de Enquo Estándares 1.0.0.
 
-El calendario identifica 39 módulos programados. GitHub también registra SEC como una iniciativa transversal cerrada fuera de planificación. El criterio de #918 enumera 36 módulos e incluye Comercio exterior como no programado. La matriz conserva los módulos publicados y registra Comercio exterior sin asignarle fecha. El equipo debe conciliar la lista de 36 antes de acreditar el criterio de alcance.
+El calendario identifica 39 módulos programados. GitHub también registra SEC como una iniciativa transversal cerrada fuera de planificación. Los criterios de #917 y #918 mencionan 36 módulos, cifra anterior al calendario vigente. La matriz cubre los 39 módulos programados y añade la fila de Comercio exterior, que no está entre ellos y no se programa: 40 filas.
 
 | Arranque | Módulo | Servicio y dependencias de planificación | Control específico o común | PCI Secure SLC |
 | --- | --- | --- | --- | --- |
@@ -45,6 +45,7 @@ El calendario identifica 39 módulos programados. GitHub también registra SEC c
 | 2027-02-23 | [ADM](https://github.com/hugo-chicaiza/Banking-Platform/issues/2063) | Administración del servicio y proveedores. SEG, STD, INT. | `K-CAN-68`, `K-CNS-62` | Ciclo de vida |
 | 2027-02-23 | [REC](https://github.com/hugo-chicaiza/Banking-Platform/issues/2113) | Reclamos, identidad y atención. CLI, CAN, NOT. | `K-ACC-54`, `K-CAN-35` | Evaluar |
 | 2027-03-01 | [CIE](https://github.com/hugo-chicaiza/Banking-Platform/issues/2132) | Aceptación de integración y cierre. Responsables de cada servicio. | Solo controles comunes | Ciclo de vida |
+| No programado | Comercio exterior | Fuera del calendario. Su alcance y mapeo se acuerdan antes de cualquier diseño. | Solo controles comunes | Evaluar |
 
 SEC [#2167](https://github.com/hugo-chicaiza/Banking-Platform/issues/2167) figura fuera del calendario como iniciativa transversal de ASVS 5.0 nivel 3. Comercio exterior queda **no programado**. Cualquier incorporación de esta última actividad exige acordar el alcance y el mapeo antes del diseño.
 
