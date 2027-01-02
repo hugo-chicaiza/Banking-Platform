@@ -89,7 +89,7 @@ from app.modules.parametros import denominaciones_serie
 from app.modules.parametros.general import valor as valor_parametro
 from app.modules.parametros.general import verificar_funcion
 from app.modules.parametros.service import hoy
-from app.modules.transacciones import nucleo
+from app.modules.transacciones import nucleo, tipos_propios
 from app.modules.transacciones import repository as trx_repo
 from app.modules.transacciones.contabilidad_ventanilla import DependenciasVentanilla
 from app.modules.transacciones.dependencias import (
@@ -2179,6 +2179,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante, nucleo.P]):
         self.fecha_hora: datetime | None = None
         self.denominaciones_con_serie: list[int] | None = None
         self.prevalidacion = False
+        self.tipo_propio: tipos_propios.TipoPropio | None = None
 
     def evento(self, tipo: str) -> str:
         return _EVENTO_VENTANILLA.get(tipo) or super().evento(tipo)
@@ -2232,8 +2233,26 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante, nucleo.P]):
             )
         _validar_repeticion(previa, self.id_jornada, self.cajero)
 
+    def _codigo_tipo_propio(self) -> str | None:
+        if isinstance(self.datos, DepositoVentanilla | RetiroVentanilla):
+            return self.datos.codigo_tipo_propio
+        return None
+
+    def _con_tipo_propio(self, comprobante: Comprobante) -> Comprobante:
+        if self.tipo_propio is None:
+            return comprobante
+        return comprobante.model_copy(
+            update={"nombre_tipo_propio": self.tipo_propio.nombre}
+        )
+
     def resultado_previo(self, conn: Connection, previa: Fila) -> Comprobante:
-        return _comprobante(conn, previa, None, "Repetición idempotente")
+        if self._codigo_tipo_propio() is not None:
+            self.tipo_propio = tipos_propios.de_transaccion(
+                conn, previa["IdTransaccion"]
+            )
+        return self._con_tipo_propio(
+            _comprobante(conn, previa, None, "Repetición idempotente")
+        )
 
     def leer_resultado(self, contenido: str) -> Comprobante:
         return Comprobante.model_validate_json(contenido)
@@ -2287,6 +2306,13 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante, nucleo.P]):
         if self.fecha_hora is None:
             raise RuntimeError("Estado interno incompleto de la operación.")
         self.ingreso = ingreso
+        codigo = self._codigo_tipo_propio()
+        if codigo is not None:
+            if peticion.id_canal is None:
+                raise RuntimeError("Estado interno incompleto de la operación.")
+            self.tipo_propio = tipos_propios.exigir_utilizable(
+                conn, codigo, self.tipo, peticion.id_canal, self.datos.id_cuenta
+            )
         self.validar_efectivo(conn, ingreso)
         if ingreso:
             self.denominaciones_con_serie = _denominaciones_con_serie(
@@ -2417,6 +2443,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante, nucleo.P]):
     ) -> None:
         if self.persona is not None:
             persona_ventanilla.registrar(conn, id_transaccion, self.persona)
+        if self.tipo_propio is not None:
+            tipos_propios.registrar(conn, id_transaccion, self.tipo_propio)
 
     def registrar_efectivo(
         self,
@@ -2468,8 +2496,10 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante, nucleo.P]):
     def resultado(
         self, conn: Connection, peticion: nucleo.Peticion, fila: Fila, descripcion: str
     ) -> Comprobante:
-        comprobante = _comprobante(
-            conn, fila, None if self.ingreso else self.datos.desglose, descripcion
+        comprobante = self._con_tipo_propio(
+            _comprobante(
+                conn, fila, None if self.ingreso else self.datos.desglose, descripcion
+            )
         )
         if self.denominaciones_con_serie:
             # Explícito para el frontend: qué quedó registrado en el acto y qué falta.

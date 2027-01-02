@@ -288,6 +288,7 @@ def test_main_expone_las_operaciones_de_caja() -> None:
         "CAJTransferenciaInterna",
         "CAJAporteCertificado",
         "CAJCertificadosConsulta",
+        "CAJTiposPropios",
     }
 
 

@@ -168,15 +168,16 @@ def _lineas(
     tipo = fila["TipoTransaccion"]
     # E7-08: el reverso devuelve en el mismo commit las comisiones de la original.
     reverso = _es_reverso(fila)
+    propio = fila.get("NombreTipoPropio")
     lineas: list[tuple[str, object]] = [
         ("Comprobante", numero),
         ("Agencia", agencia),
         ("Cajero", str(fila["Cajero"]).strip()),
         (
             "Operación",
-            f"Reverso de {_OPERACIONES[tipo].lower()}"
+            f"Reverso de {propio or _OPERACIONES[tipo].lower()}"
             if reverso
-            else _OPERACIONES[tipo],
+            else propio or _OPERACIONES[tipo],
         ),
     ]
     if reverso:
@@ -240,7 +241,7 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                        t.FechaHoraSistema, f.Fecha AS FechaContable,
                        RIGHT(RTRIM(c.NumeroCuenta), 4) AS Terminacion, LEN(c.NumeroCuenta)-4 AS Ocultos,
                        RIGHT(RTRIM(d.NumeroCuenta), 4) AS TerminacionDestino, LEN(d.NumeroCuenta)-4 AS OcultosDestino,
-                       t.CreadoPor,
+                       t.CreadoPor, tp.Nombre AS NombreTipoPropio,
                        p.Rol AS RolPersona, p.DocumentoVerificado,
                        COALESCE(p.Nombre, NULLIF(TRIM(cl.RazonSocial), ''),
                            NULLIF(TRIM(CONCAT_WS(' ', cl.Nombres, cl.Apellidos)), ''))
@@ -262,6 +263,10 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                 LEFT JOIN Transacciones.Transaccion AS o
                   ON o.IdTransaccion = t.IdTransaccionRelacionada
                  AND t.TipoOperacion = 'Reverso'
+                -- El reverso muestra el tipo propio de la operación que reversa.
+                LEFT JOIN Transacciones.TransaccionTipoEntidad AS tp
+                  ON tp.IdEntidad = t.IdEntidad
+                 AND tp.IdTransaccion = COALESCE(o.IdTransaccion, t.IdTransaccion)
                 WHERE t.IdTransaccion = :id AND t.IdAgencia = :agencia
                   AND j.IdAgencia = :agencia AND j.IdUsuario = :actor
                   AND t.Estado = 'Completada'

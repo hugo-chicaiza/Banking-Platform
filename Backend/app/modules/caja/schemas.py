@@ -559,11 +559,22 @@ class SeriesBilletesRequest(Entrada):
         return self
 
 
+CodigoTipoPropio = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{2,29}$")]
+_TIPO_PROPIO = Field(
+    default=None,
+    description=(
+        "Tipo de transacción propio de la cooperativa que se usa (PAR-I04). Sin él, la "
+        "operación es la del catálogo común."
+    ),
+)
+
+
 class DepositoVentanilla(OperacionVentanilla):
     """CAJ-09. Los campos nuevos son opcionales para no romper el contrato vigente."""
 
     depositante: DepositanteVentanilla | None = None
     declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+    codigo_tipo_propio: CodigoTipoPropio | None = _TIPO_PROPIO
     # Series de los billetes que exige CAJ_SERIES_DENOMINACIONES, en el mismo acto.
     # Sin piezas la huella idempotente no cambia (se omiten del cuerpo estable).
     piezas: list[SeriesBilletesRequest] = Field(
@@ -604,10 +615,19 @@ class AporteVentanilla(DepositoVentanilla):
         default=None,
         description="Tabla 33 de la SEPS: NS primer aporte del cliente, CA aumento.",
     )
+    # Un tipo propio nace de Depósito o Retiro: fuera del contrato del aporte.
+    codigo_tipo_propio: SkipJsonSchema[CodigoTipoPropio | None] = None
+
+    @model_validator(mode="after")
+    def _sin_tipo_propio(self) -> "AporteVentanilla":
+        if self.codigo_tipo_propio is not None:
+            raise ValueError("El aporte no admite un tipo de transacción propio.")
+        return self
 
 
 class RetiroVentanilla(OperacionVentanilla):
     id_cliente_presentante: IdInt | None = None
+    codigo_tipo_propio: CodigoTipoPropio | None = _TIPO_PROPIO
     tipo_documento_verificado: CodigoTipoDocumento | None = Field(
         default=None,
         description="Tipo del documento que el cajero revisó al presentante.",
@@ -638,6 +658,14 @@ class RetiroVentanilla(OperacionVentanilla):
         ),
     )
 
+    @model_validator(mode="after")
+    def _redencion_sin_tipo_propio(self) -> "RetiroVentanilla":
+        if self.id_redencion is not None and self.codigo_tipo_propio is not None:
+            raise ValueError(
+                "El pago de una redención no admite un tipo de transacción propio."
+            )
+        return self
+
 
 # Clave interna de la prevalidación: no se guarda ni se busca (no hay idempotencia).
 CLAVE_PREVALIDACION = "PREVALIDACIO"
@@ -651,6 +679,7 @@ class PrevalidacionVentanilla(Entrada):
     id_cuenta: IdInt
     monto: MontoPositivo
     desglose: DesgloseLista | None = None
+    codigo_tipo_propio: CodigoTipoPropio | None = _TIPO_PROPIO
     depositante: DepositanteVentanilla | None = None
     declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
     id_cliente_presentante: IdInt | None = None
@@ -680,6 +709,8 @@ class PrevalidacionVentanilla(Entrada):
         ajenos = de_deposito if self.tipo == "Retiro" else de_retiro
         if any(valor is not None for valor in ajenos):
             raise ValueError("Hay campos que no corresponden al tipo de operación")
+        if self.tipo == "Aporte_Certificado" and self.codigo_tipo_propio is not None:
+            raise ValueError("El aporte no admite un tipo de transacción propio.")
         return self
 
     def como_operacion(self) -> OperacionVentanilla:
@@ -748,9 +779,18 @@ class CertificadosVentanilla(CamelModel):
     )
 
 
+class TipoPropioVentanilla(CamelModel):
+    """Tipo de transacción propio que la cuenta admite en ventanilla (PAR-I04)."""
+
+    codigo: str
+    nombre: str
+    tipo_base: Literal["Deposito", "Retiro"]
+
+
 class TransferenciaVentanilla(RetiroVentanilla, ConsultaCuentaDestino):
     # La redención solo se paga en efectivo por el retiro: fuera del contrato de la transferencia.
     id_redencion: SkipJsonSchema[IdInt | None] = None
+    codigo_tipo_propio: SkipJsonSchema[CodigoTipoPropio | None] = None
 
     @model_validator(mode="after")
     def validar_transferencia(self) -> "TransferenciaVentanilla":
@@ -760,6 +800,10 @@ class TransferenciaVentanilla(RetiroVentanilla, ConsultaCuentaDestino):
             raise ValueError("La transferencia interna no admite desglose de efectivo.")
         if self.id_redencion is not None:
             raise ValueError("La transferencia no paga redenciones.")
+        if self.codigo_tipo_propio is not None:
+            raise ValueError(
+                "La transferencia no admite un tipo de transacción propio."
+            )
         return self
 
 
@@ -800,6 +844,7 @@ CAMPOS_OPCIONALES_HUELLA = (
     "tipo_documento_verificado",
     "numero_documento_verificado",
     "motivo",
+    "codigo_tipo_propio",
 )
 
 
@@ -826,6 +871,11 @@ class Comprobante(CamelModel):
     id_transaccion: int
     numero_comprobante: str
     tipo_transaccion: str | None = None
+    nombre_tipo_propio: str | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description="Nombre del tipo de transacción propio con el que se registró.",
+    )
     estado: str
     codigo_respuesta: str
     descripcion_respuesta: str | None = None

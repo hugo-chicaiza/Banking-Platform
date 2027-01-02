@@ -26,6 +26,11 @@ _ORIGEN = """
 FROM Transacciones.Transaccion t
 JOIN Cuentas.Cuenta c ON c.IdCuenta = t.IdCuenta
 """
+# PAR-I04: nombre del tipo propio con el que se registró, si fue con uno.
+_TIPO_PROPIO = """
+LEFT JOIN Transacciones.TransaccionTipoEntidad tp
+  ON tp.IdEntidad = t.IdEntidad AND tp.IdTransaccion = t.IdTransaccion
+"""
 
 # --- TRX-01 consulta -----------------------------------------------------------------
 
@@ -54,7 +59,7 @@ ORDEN = {
 _RECHAZOS_SIN_CUENTA = """
 SELECT NULL,NULL,NULL,NULL,NULL,NULL,'Normal',r.TipoTransaccion,r.CuentaSolicitada,
        NULL,NULL,canal.IdCanal,NULL,r.IdAgencia,r.IdJornada,NULL,r.Monto,
-       r.CodigoRespuesta,'Rechazada',NULL,r.FechaHora,r.IdCajero,NULL,r.IdAgencia,r.IdRechazo
+       r.CodigoRespuesta,'Rechazada',NULL,r.FechaHora,r.IdCajero,NULL,r.IdAgencia,r.IdRechazo,NULL
 FROM Transacciones.RechazoVentanillaSinCuenta r
 LEFT JOIN Canal.Canal canal ON canal.CodigoCanal='VENT'
 """
@@ -77,8 +82,9 @@ def listar_transacciones(
     origen = (
         " FROM (SELECT"
         + _COLUMNAS
-        + ", CAST(NULL AS bigint) AS IdRechazoSinCuenta"
+        + ", CAST(NULL AS bigint) AS IdRechazoSinCuenta, tp.Nombre AS NombreTipoPropio"
         + _ORIGEN
+        + _TIPO_PROPIO
         + " UNION ALL "
         + _RECHAZOS_SIN_CUENTA
         + ") t"
@@ -112,17 +118,22 @@ def obtener_transaccion(
         """
         FROM Transacciones.Transaccion t WITH (UPDLOCK, HOLDLOCK)
         JOIN Cuentas.Cuenta c ON c.IdCuenta = t.IdCuenta
-        WHERE t.IdTransaccion = :id
         """
         if bloquear
         else """
         FROM Transacciones.Transaccion t
         JOIN Cuentas.Cuenta c ON c.IdCuenta = t.IdCuenta
-        WHERE t.IdTransaccion = :id
         """
     )
 
-    consulta = "SELECT" + _COLUMNAS + origen
+    consulta = (
+        "SELECT"
+        + _COLUMNAS
+        + ", tp.Nombre AS NombreTipoPropio"
+        + origen
+        + _TIPO_PROPIO
+        + " WHERE t.IdTransaccion = :id"
+    )
 
     fila = (
         conn.execute(

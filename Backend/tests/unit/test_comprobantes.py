@@ -324,6 +324,23 @@ def test_comprobante_de_reverso_usa_la_original(
     assert "Saldo posterior" not in lineas
     assert "En ventanilla" not in lineas
 
+    # PAR-I04 (#872): con un tipo propio, la operación lleva el nombre de la cooperativa.
+    def operacion(tipo_operacion: str) -> object:
+        propia = {
+            **fila,
+            "TipoTransaccion": "Deposito",
+            "TipoOperacion": tipo_operacion,
+            "NombreTipoPropio": "Depósito de remesas",
+        }
+        return dict(
+            comprobantes._lineas(
+                MagicMock(), propia, 41, "1", "001", usuario("CAJERO"), True
+            )
+        )["Operación"]
+
+    assert operacion("Normal") == "Depósito de remesas"
+    assert operacion("Reverso") == "Reverso de Depósito de remesas"
+
 
 def test_la_consulta_de_cooperativa_no_une_tablas_de_seguridad(
     monkeypatch: pytest.MonkeyPatch,

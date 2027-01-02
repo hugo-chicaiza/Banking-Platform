@@ -194,6 +194,8 @@ class Monetaria:
             "monto": peticion["monto"],
             "idJornada": int(objetivo.id.split(":", 1)[0]),
         }
+        if peticion.get("codigo_tipo_propio"):
+            despues["tipoPropio"] = peticion["codigo_tipo_propio"]
         return Plan(contenido, {}, despues, self.version(conn, objetivo))
 
     def aplicar(

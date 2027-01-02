@@ -2,6 +2,8 @@
 
 from datetime import date
 
+from pydantic import Field
+
 from app.core.api.schemas import CamelModel, Money
 from app.modules.caja.schemas import FechaHoraEc
 
@@ -17,6 +19,10 @@ class Transaccion(CamelModel):
     rrn: str | None = None
     tipo_operacion: str | None = None
     tipo_transaccion: str | None = None
+    nombre_tipo_propio: str | None = Field(
+        default=None,
+        description="Tipo propio de la cooperativa con el que se registró (PAR-I04).",
+    )
     id_cuenta: int | None = None
     id_cuenta_destino: int | None = None
     id_tarjeta: int | None = None
