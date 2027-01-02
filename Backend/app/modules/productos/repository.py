@@ -723,6 +723,7 @@ def eliminar_producto(conn: Connection, id_producto: int) -> None:
                       FROM ProductosFinancieros.SubProducto WHERE IdProducto = @id)',
                 N'@id int', @id = :id
         """,
+        "DELETE FROM ProductosFinancieros.SubProductoRequisito WHERE IdSubProducto IN (SELECT IdSubProducto FROM ProductosFinancieros.SubProducto WHERE IdProducto = :id)",
         "DELETE FROM ProductosFinancieros.SubProductoCondicion WHERE IdSubProducto IN (SELECT IdSubProducto FROM ProductosFinancieros.SubProducto WHERE IdProducto = :id)",
         "DELETE FROM ProductosFinancieros.SubProducto WHERE IdProducto = :id",
     ):

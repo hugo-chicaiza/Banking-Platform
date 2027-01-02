@@ -200,6 +200,18 @@ FUNCIONES = (
         ("clientes.consultar",),
     ),
     _f(
+        "clientes.pedirExcepcion",
+        "Consultar requisitos por producto y pedir excepciones",
+        "Clientes",
+        GESTORES,
+        (
+            ("GET", C + "/{idCliente}/requisitos-producto/{idSubProducto}"),
+            ("POST", C + "/{idCliente}/excepciones-requisito"),
+        ),
+        "/clientes-busqueda",
+        ("clientes.consultar",),
+    ),
+    _f(
         "clientes.verHistorial",
         "Ver historial del cliente",
         "Clientes",
@@ -698,6 +710,7 @@ FUNCIONES = (
                 "/subproductos/{id_sub}/numeracion",
                 "/subproductos/{id_sub}/activacion",
                 "/subproductos/{id_sub}/regla-calendario",
+                "/subproductos/{id_sub}/requisitos",
                 "/subproductos/{id_sub}/condiciones",
             )
         )
@@ -752,6 +765,7 @@ FUNCIONES = (
             for s in (
                 "/{id_producto}/vinculos",
                 "/subproductos/{id_sub_producto}/vinculos",
+                "/subproductos/{id_sub}/requisitos",
             )
         ),
         "/productos",

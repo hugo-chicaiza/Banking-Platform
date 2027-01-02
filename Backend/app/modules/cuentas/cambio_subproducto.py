@@ -11,6 +11,7 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import repository as clientes
+from app.modules.clientes import requisitos_producto
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
 from app.modules.contabilidad.asientos import (
     ErrorContable,
@@ -116,6 +117,7 @@ def _validar(conn: Connection, actual, destino: int, fecha: date) -> int:
             "El cliente no reúne los requisitos del destino.",
             bloqueos=motivos,
         )
+    requisitos_producto.exigir(conn, actual["IdCliente"], destino, fecha)
     return fila["IdProducto"]
 
 

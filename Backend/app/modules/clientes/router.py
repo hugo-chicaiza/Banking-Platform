@@ -31,6 +31,7 @@ from app.modules.clientes import (
     consultas_externas,
     correos,
     documentos_identidad,
+    excepcion_requisito,
     ficha_unica,
     firmantes,
     fusion,
@@ -1340,6 +1341,7 @@ router.include_router(correos.router, prefix="/clientes")
 router.include_router(consultas_externas.router, prefix="/clientes")
 router.include_router(archivos.router, prefix="/clientes")
 router.include_router(campos_cliente.router, prefix="/clientes")
+router.include_router(excepcion_requisito.router, prefix="/clientes")
 router.include_router(firmantes.router, prefix="/clientes")
 router.include_router(tutores.router, prefix="/clientes")
 router.include_router(vinculos_personales.router, prefix="/clientes")
